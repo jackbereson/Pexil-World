@@ -1,0 +1,77 @@
+{
+  "chrome": "159.0.8154.59",
+  "measurements": [
+    {
+      "mode": "still",
+      "lots": 144,
+      "resident": 144,
+      "geometryMiB": 27.5,
+      "initialMs": 490.7,
+      "fps": 60,
+      "p95Ms": 16.9,
+      "calls": 124,
+      "triangles": 319542,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "mode": "pan",
+      "lots": 144,
+      "resident": 144,
+      "geometryMiB": 27.5,
+      "initialMs": 490.7,
+      "fps": 60,
+      "p95Ms": 16.8,
+      "calls": 123,
+      "triangles": 316414,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "mode": "still",
+      "lots": 576,
+      "resident": 576,
+      "geometryMiB": 101.7,
+      "initialMs": 535.2,
+      "fps": 60,
+      "p95Ms": 16.8,
+      "calls": 159,
+      "triangles": 405992,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "mode": "pan",
+      "lots": 576,
+      "resident": 576,
+      "geometryMiB": 101.7,
+      "initialMs": 535.2,
+      "fps": 60,
+      "p95Ms": 16.8,
+      "calls": 167,
+      "triangles": 427754,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "mode": "still",
+      "lots": 1024,
+      "resident": 1024,
+      "geometryMiB": 180.9,
+      "initialMs": 887.9,
+      "fps": 60,
+      "p95Ms": 16.8,
+      "calls": 161,
+      "triangles": 411090,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    },
+    {
+      "mode": "pan",
+      "lots": 1024,
+      "resident": 1024,
+      "geometryMiB": 180.9,
+      "initialMs": 887.9,
+      "fps": 60,
+      "p95Ms": 16.8,
+      "calls": 167,
+      "triangles": 430944,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    }
+  ]
+}

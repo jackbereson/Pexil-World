@@ -1,0 +1,1 @@
+https://www.jonashietala.se/blog/2026/12/14/pixel_art_for_an_incompetent_artist/?via=dailydev

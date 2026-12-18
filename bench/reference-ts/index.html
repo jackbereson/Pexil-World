@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Pixel City · Mars Colony</title>
+  </head>
+  <body>
+    <canvas id="world"></canvas>
+    <header class="panel">
+      <svg width="42" height="38" viewBox="0 0 42 38" fill="#ff8853">
+        <path
+          d="M1 35V18H5V14H13V33H16V7H20V2H23V7H27V33H30V19H34V13H38V19H41V35Z"
+        />
+        <path
+          stroke="#22202a"
+          stroke-width="4"
+          stroke-dasharray="3 3"
+          d="M8 20v13M21 11v22M35 22v11"
+        />
+      </svg>
+      <div><b>PIXEL CITY</b><small>MARS COLONY</small></div>
+    </header>
+    <nav class="panel">
+      <button id="undo" title="Undo"><i data-lucide="undo-2"></i></button>
+      <button id="open" title="Load project">
+        <i data-lucide="folder-open"></i></button
+      ><input hidden type="file" id="file" accept=".json" />
+      <button id="save" title="Save project"><i data-lucide="save"></i></button>
+      <button id="hide" title="Hide controls (H)">
+        <i data-lucide="maximize"></i>
+      </button>
+      <button id="export" class="pale" title="Export PNG">
+        <i data-lucide="download"></i><span>Export PNG</span>
+      </button>
+    </nav>
+    <section id="tools" class="panel">
+      <label class="seed"
+        ><small>CITY SEED</small
+        ><input type="number" id="seed" min="0" max="999999999" value="1842"
+      /></label>
+      <button id="dice" title="Random seed"><i data-lucide="dices"></i></button>
+      <button class="primary" id="generate">
+        <i data-lucide="refresh-cw"></i>Generate
+      </button>
+      <hr />
+      <button id="settings" title="Generator settings">
+        <i data-lucide="sliders-horizontal"></i>
+      </button>
+    </section>
+    <section id="clock" class="panel">
+      <button id="play" title="Play or pause">Ⅱ</button>
+      <hr />
+      <button id="day" class="active" title="Day">
+        <i data-lucide="sun"></i>
+      </button>
+      <button id="sunset" title="Dusk"><i data-lucide="sunset"></i></button>
+      <button id="night" title="Night"><i data-lucide="moon"></i></button>
+    </section>
+    <section id="zoom" class="panel">
+      <button id="out" title="Zoom out"><i data-lucide="minus"></i></button
+      ><output id="scale"></output
+      ><button id="in" title="Zoom in"><i data-lucide="plus"></i></button>
+      <hr />
+      <button id="home" title="Center city"><i data-lucide="scan"></i></button>
+    </section>
+    <aside class="panel" hidden id="edit">
+      <div class="row">
+        <strong id="name"></strong
+        ><button id="close" title="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div id="citySettings">
+        <small>TEST MAPS · NEW TAB ↗</small>
+        <div id="sizes"></div>
+        <label
+          >Density <output id="densityText"></output
+          ><input id="density" type="range" min="20" max="100" /></label
+        ><label
+          >Height limit <output id="limitText"></output
+          ><input id="limit" type="range" min="1" max="7"
+        /></label>
+      </div>
+      <div id="lotSettings">
+        <label>Building<select id="kind"></select></label
+        ><label id="floorLabel"
+          >Floors <output id="floorText"></output
+          ><input id="floor" type="range" min="1" max="7" /></label
+        ><label
+          ><input type="checkbox" id="lock" /> Lock during generation</label
+        ><button class="primary" id="reroll">Cycle building</button>
+      </div>
+    </aside>
+    <button hidden id="show" class="panel" title="Show controls">
+      <i data-lucide="minimize"></i>
+    </button>
+    <div hidden id="notice" class="panel"></div>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

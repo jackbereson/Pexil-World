@@ -1,0 +1,49 @@
+// Rust owns these offsets. Never retain a typed view across a call that
+// allocates, or transfer an instance's backing memory to another worker.
+type Engine = {
+  memory: WebAssembly.Memory;
+  seed_for(id: number, seed: number): number;
+  make_lot(
+    id: number,
+    size: number,
+    seed: number,
+    density: number,
+    limit: number,
+  ): number;
+  palette_ptr(): number;
+  plot(
+    kind: number,
+    levels: number,
+    variant: number,
+    seed: number,
+    x: number,
+    y: number,
+    step: number,
+  ): number;
+  positions_ptr(): number;
+  normals_ptr(): number;
+  indices_ptr(): number;
+  colors_ptr(): number;
+  kinds_ptr(size: number): number;
+  init_population(count: number, seed: number, size: number): void;
+  tick_population(): number;
+};
+const url = new URL("./pixel_core.wasm", import.meta.url);
+async function compile() {
+  if (url.protocol === "file:") {
+    // Node's test runner loads the same artifact as Vite.
+    const fs = "node:fs/promises";
+    const { readFile } = await import(/* @vite-ignore */ fs);
+    return WebAssembly.compile(await readFile(url));
+  }
+  const response = await fetch(url);
+  if (!response.ok)
+    throw new Error("Cannot load Pixel City core: " + response.status);
+  return response.headers.get("content-type")?.split(";")[0] ===
+    "application/wasm"
+    ? WebAssembly.compileStreaming(response)
+    : WebAssembly.compile(await response.arrayBuffer());
+}
+const module = await compile();
+export const createEngine = () =>
+  new WebAssembly.Instance(module).exports as unknown as Engine;

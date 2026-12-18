@@ -1,0 +1,43 @@
+{
+  "name": "pixelcity",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node verify.mjs",
+    "bench": "node bench/run.mjs",
+    "lint": "oxlint --deny-warnings main.ts traffic.ts city.ts vite.config.ts scripts src bench check.mjs verify.mjs",
+    "unit": "node --test bench/*.test.mjs",
+    "test:large": "node bench/large.mjs",
+    "bench:100k": "node bench/workload.mjs",
+    "wasm": "node scripts/wasm.mjs",
+    "prebuild": "npm run wasm",
+    "predev": "npm run wasm",
+    "preunit": "npm run wasm",
+    "prebench": "npm run wasm",
+    "prebench:100k": "npm run wasm",
+    "bench:ts": "node bench/workload.mjs --typescript",
+    "parity": "npm run wasm && node bench/parity.mjs && node bench/visual.mjs",
+    "compare": "npm run wasm && node bench/workload.mjs --typescript && node bench/workload.mjs && node bench/ticks.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/space-grotesk": "^5.3.1",
+    "@types/three": "^0.187.0",
+    "lucide": "^1.94.0",
+    "playwright-core": "^1.66.1",
+    "three": "^0.187.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  },
+  "devDependencies": {
+    "oxlint": "^1.98.0",
+    "prettier": "^3.10.3"
+  }
+}

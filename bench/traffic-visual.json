@@ -1,0 +1,62 @@
+[
+  {
+    "name": "day",
+    "size": 12,
+    "zoom": 4,
+    "time": 0,
+    "typescript": "d8f5d886fce33a79dee36486fcbacdb823d181ca50ef22cdcbaa7079c9b6b46b",
+    "png": "62a0e17c109b4c33732902c9c81025f7f7f432b00b76a586437f81880f425868",
+    "rust": "d8f5d886fce33a79dee36486fcbacdb823d181ca50ef22cdcbaa7079c9b6b46b",
+    "equal": true
+  },
+  {
+    "name": "sunset",
+    "size": 12,
+    "zoom": 6,
+    "time": 1,
+    "typescript": "cd50f102be0c2fd8c3526df834fe6e9e1a9bc380e6f41b39977c97ed15f2d11d",
+    "png": "40d213f34cdafee3a95c85f089586e7436a188df936101af63a97b3feabd0143",
+    "rust": "cd50f102be0c2fd8c3526df834fe6e9e1a9bc380e6f41b39977c97ed15f2d11d",
+    "equal": true
+  },
+  {
+    "name": "night",
+    "size": 12,
+    "zoom": 3,
+    "time": 2,
+    "typescript": "2513b81385306ac7f04dcbe556f04ac0b78838d28a2258f5b48a204b84390736",
+    "png": "a6fe1dbb75b75803fe08393a4a5d3496da4a487debc887bd29ffa30aa3d0e55d",
+    "rust": "2513b81385306ac7f04dcbe556f04ac0b78838d28a2258f5b48a204b84390736",
+    "equal": true
+  },
+  {
+    "name": "large",
+    "size": 128,
+    "zoom": 4,
+    "time": 0,
+    "typescript": "255c9a45e9e67d7bbb65f39b7c58e466191ea043c17b84980227100fcd5ecf77",
+    "png": "b7ce7184f1116e87a1903edf54dad935d77e65f7845ee136b15960a44cb2d017",
+    "rust": "255c9a45e9e67d7bbb65f39b7c58e466191ea043c17b84980227100fcd5ecf77",
+    "equal": true
+  },
+  {
+    "name": "wide",
+    "size": 128,
+    "zoom": 0,
+    "time": 0,
+    "typescript": "a959e5020556d8b35c69985de1f0e813158fc840feb936ea9f2d8aee100e02b2",
+    "png": "632e0080bc3ad67838a0e8219e0766eba69562a150a9022085bcbec9bd52ab7d",
+    "rust": "a959e5020556d8b35c69985de1f0e813158fc840feb936ea9f2d8aee100e02b2",
+    "equal": true
+  },
+  {
+    "name": "large-night",
+    "size": 128,
+    "zoom": 2,
+    "time": 2,
+    "typescript": "4de16827661067345f7f6aad60dbd2d7bcb800ae25ea76240df112029bd54de4",
+    "png": "73b1185e30695b2d34aee7e8efd260bb616290fd83c350f3ffc28ea6b8c40836",
+    "rust": "4de16827661067345f7f6aad60dbd2d7bcb800ae25ea76240df112029bd54de4",
+    "equal": true
+  }
+]

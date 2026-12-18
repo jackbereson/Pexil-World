@@ -1,0 +1,62 @@
+[
+  {
+    "name": "day",
+    "size": 12,
+    "zoom": 4,
+    "time": 0,
+    "typescript": "fa4908f515ad22b078fe34cee33d0944c15f81999fcec47205acce4826eb2f15",
+    "png": "677d2280866d1c1fc63cae1dcc39b24b91e4f35ac80615c7a48cf831029ddcb2",
+    "rust": "fa4908f515ad22b078fe34cee33d0944c15f81999fcec47205acce4826eb2f15",
+    "equal": true
+  },
+  {
+    "name": "sunset",
+    "size": 12,
+    "zoom": 6,
+    "time": 1,
+    "typescript": "f295c2004650761c23d34a1c704ab8b956bddf36b7c9a4193ad571c48946d3ce",
+    "png": "f00339d295502df6f0027717d9249de992e8d77dfcd38e650ac158224628990c",
+    "rust": "f295c2004650761c23d34a1c704ab8b956bddf36b7c9a4193ad571c48946d3ce",
+    "equal": true
+  },
+  {
+    "name": "night",
+    "size": 12,
+    "zoom": 3,
+    "time": 2,
+    "typescript": "4af077c608a86b5b816c12551113f6bcfaf5827116109ad1ea3ade09ff07b440",
+    "png": "c5973b12d3bcdb6ac14427aa6c4216be33a595329dc1c4ec7f329c4032716e29",
+    "rust": "4af077c608a86b5b816c12551113f6bcfaf5827116109ad1ea3ade09ff07b440",
+    "equal": true
+  },
+  {
+    "name": "large",
+    "size": 128,
+    "zoom": 4,
+    "time": 0,
+    "typescript": "de9d1a21a1bcd323699567e96bbb753875b2d0fe19283dd62dea1d8293a19737",
+    "png": "cdcb4880faf76c3c4e99bd7e7b758f7d99f2fac1b09103316b32773e0dcb07af",
+    "rust": "de9d1a21a1bcd323699567e96bbb753875b2d0fe19283dd62dea1d8293a19737",
+    "equal": true
+  },
+  {
+    "name": "wide",
+    "size": 128,
+    "zoom": 0,
+    "time": 0,
+    "typescript": "d6ea6e3c75fd7ab2c68c7bb5d9689bac09c1fcda6536d453574e0816b3983355",
+    "png": "42dedb3359e3ea027301ac6f3a0930b123b61e59f03c8a3949a24a2a3aad0e29",
+    "rust": "d6ea6e3c75fd7ab2c68c7bb5d9689bac09c1fcda6536d453574e0816b3983355",
+    "equal": true
+  },
+  {
+    "name": "large-night",
+    "size": 128,
+    "zoom": 2,
+    "time": 2,
+    "typescript": "c431c6591bcb21a50c9e746346d17e52d71fed5cebc5a78015481de83b78c8d3",
+    "png": "4be21b9b486b0e2a40ca63b471e395eea671598f03976a0d0dfdf6312ddff64f",
+    "rust": "c431c6591bcb21a50c9e746346d17e52d71fed5cebc5a78015481de83b78c8d3",
+    "equal": true
+  }
+]

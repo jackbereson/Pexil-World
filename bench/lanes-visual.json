@@ -1,0 +1,62 @@
+[
+  {
+    "name": "day",
+    "size": 12,
+    "zoom": 4,
+    "time": 0,
+    "before": "23238c06de78acb89ba385c70caaf070724938b41ca064fc2d67d83c15f8f5e0",
+    "png": "ad7004f5b84b29765c348d45c1240564b391af6f609cecd6453e81fc536225fc",
+    "after": "23238c06de78acb89ba385c70caaf070724938b41ca064fc2d67d83c15f8f5e0",
+    "equal": true
+  },
+  {
+    "name": "sunset",
+    "size": 12,
+    "zoom": 6,
+    "time": 1,
+    "before": "6e47051e68267ccada0617c0c989adeb1ea5a516a2f1e053b649cf575c7808eb",
+    "png": "d34052efde639266679849dc39bbd499f5324b50a6488670cc9f789789506a67",
+    "after": "6e47051e68267ccada0617c0c989adeb1ea5a516a2f1e053b649cf575c7808eb",
+    "equal": true
+  },
+  {
+    "name": "night",
+    "size": 12,
+    "zoom": 3,
+    "time": 2,
+    "before": "c144f84186821dd362eddf8a72c1fa07038d4093f6f9f252c8ed601e524da419",
+    "png": "c44a8e74ff1301458f8d2836bf1e65062c438de655e5d741abfa9bad6f0ae037",
+    "after": "c144f84186821dd362eddf8a72c1fa07038d4093f6f9f252c8ed601e524da419",
+    "equal": true
+  },
+  {
+    "name": "large",
+    "size": 128,
+    "zoom": 4,
+    "time": 0,
+    "before": "23f5db2a63b68bfe159ccd260200f15a92eb2f0499d404cc60052a022e6fefa9",
+    "png": "e1f05884d3a28dd57bf01ce318df7ef7191ffa883b24b538abe414c261eb0774",
+    "after": "23f5db2a63b68bfe159ccd260200f15a92eb2f0499d404cc60052a022e6fefa9",
+    "equal": true
+  },
+  {
+    "name": "wide",
+    "size": 128,
+    "zoom": 0,
+    "time": 0,
+    "before": "45bb5bcb033e876df55ef478607cf5f49c365090f6946100053d9a8e8df0f623",
+    "png": "2fa37d8d480491b4ad0c3becec9334cf2a7e370f2d82ada0591917b3eed7769e",
+    "after": "45bb5bcb033e876df55ef478607cf5f49c365090f6946100053d9a8e8df0f623",
+    "equal": true
+  },
+  {
+    "name": "large-night",
+    "size": 128,
+    "zoom": 2,
+    "time": 2,
+    "before": "8336e1cc7d6a40199b3ca04887a2cbe86501aebcc2b87844e45edcf125986858",
+    "png": "e4b5b220dcce91c2f81922767961979dc76c8e0c321092c9e510f82eea71bbbf",
+    "after": "8336e1cc7d6a40199b3ca04887a2cbe86501aebcc2b87844e45edcf125986858",
+    "equal": true
+  }
+]
