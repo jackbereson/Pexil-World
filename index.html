@@ -23,35 +23,107 @@
       <div><b>PIXEL CITY</b><small>MARS COLONY</small></div>
     </header>
     <section class="panel" id="rail">
-      <button id="follow" title="Follow a commuter to work (R)" aria-pressed="false">
+      <button
+        id="follow"
+        title="Follow a commuter to work (R)"
+        aria-pressed="false"
+      >
         <span id="line">R</span><span id="railText">Metro</span>
       </button>
     </section>
     <section id="roadDock" class="panel">
-      <button id="roads" title="Road editor (B)" aria-pressed="false"><i data-lucide="route"></i>Roads</button>
-      <button id="heat" title="Traffic heatmap (T)" aria-pressed="false"><i data-lucide="chart-no-axes-column"></i>Traffic</button>
+      <button id="roads" title="Road editor (B)" aria-pressed="false">
+        <img
+          class="ui-icon"
+          src="/ui-icons/road.png"
+          alt=""
+          width="24"
+          height="24"
+        />Roads
+      </button>
+      <button id="heat" title="Traffic heatmap (T)" aria-pressed="false">
+        <img
+          class="ui-icon"
+          src="/ui-icons/traffic.png"
+          alt=""
+          width="24"
+          height="24"
+        />Traffic
+      </button>
     </section>
     <aside id="roadPanel" class="panel" hidden>
-      <div><small>STREET NETWORK</small><button id="roadClose" title="Close roads (Esc)">×</button></div>
+      <div>
+        <small>STREET NETWORK</small
+        ><button id="roadClose" title="Close roads (Esc)">
+          <img
+            class="ui-icon"
+            src="/ui-icons/x.png"
+            alt=""
+            width="24"
+            height="24"
+          />
+        </button>
+      </div>
       <output id="roadInfo"></output>
-      <div id="roadLegend"><span>Empty</span><span>&lt;35%</span><span>35–64%</span><span>65%+</span></div>
+      <div id="roadLegend">
+        <span>Empty</span><span>&lt;35%</span><span>35–64%</span
+        ><span>65%+</span>
+      </div>
       <div id="roadControls">
         <select id="roadMode" aria-label="Lane directions"></select>
         <p id="roadHint"></p>
-        <div><button id="roadReset">Reset all</button><button class="primary" id="roadApply">Apply</button></div>
+        <div>
+          <button id="roadReset">Reset all</button
+          ><button class="primary" id="roadApply">Apply</button>
+        </div>
       </div>
     </aside>
     <nav class="panel">
-      <button id="undo" title="Undo"><i data-lucide="undo-2"></i></button>
+      <button id="undo" title="Undo">
+        <img
+          class="ui-icon"
+          src="/ui-icons/undo-2.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
       <button id="open" title="Load project">
-        <i data-lucide="folder-open"></i></button
+        <img
+          class="ui-icon"
+          src="/ui-icons/folder-open.png"
+          alt=""
+          width="24"
+          height="24"
+        /></button
       ><input hidden type="file" id="file" accept=".json" />
-      <button id="save" title="Save project"><i data-lucide="save"></i></button>
+      <button id="save" title="Save project">
+        <img
+          class="ui-icon"
+          src="/ui-icons/save.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
+      <button id="saveSimulation" title="Save full simulation">State</button>
       <button id="hide" title="Hide controls (H)">
-        <i data-lucide="maximize"></i>
+        <img
+          class="ui-icon"
+          src="/ui-icons/maximize.png"
+          alt=""
+          width="24"
+          height="24"
+        />
       </button>
       <button id="export" class="pale" title="Export PNG">
-        <i data-lucide="download"></i><span>Export PNG</span>
+        <img
+          class="ui-icon"
+          src="/ui-icons/download.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span>Export PNG</span>
       </button>
     </nav>
     <section id="tools" class="panel">
@@ -59,35 +131,117 @@
         ><small>CITY SEED</small
         ><input type="number" id="seed" min="0" max="999999999" value="1842"
       /></label>
-      <button id="dice" title="Random seed"><i data-lucide="dices"></i></button>
+      <button id="dice" title="Random seed">
+        <img
+          class="ui-icon"
+          src="/ui-icons/dices.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
       <button class="primary" id="generate">
-        <i data-lucide="refresh-cw"></i>Generate
+        <img
+          class="ui-icon"
+          src="/ui-icons/refresh-cw.png"
+          alt=""
+          width="24"
+          height="24"
+        />Generate
       </button>
       <hr />
       <button id="settings" title="Generator settings">
-        <i data-lucide="sliders-horizontal"></i>
+        <img
+          class="ui-icon"
+          src="/ui-icons/sliders-horizontal.png"
+          alt=""
+          width="24"
+          height="24"
+        />
       </button>
     </section>
     <section id="clock" class="panel">
-      <button id="play" title="Play or pause">Ⅱ</button>
+      <button id="play" title="Play or pause">
+        <img
+          class="ui-icon"
+          id="playIcon"
+          src="/ui-icons/pause.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
       <hr />
       <button id="day" class="active" title="Day">
-        <i data-lucide="sun"></i>
+        <img
+          class="ui-icon"
+          src="/ui-icons/sun.png"
+          alt=""
+          width="24"
+          height="24"
+        />
       </button>
-      <button id="sunset" title="Dusk"><i data-lucide="sunset"></i></button>
-      <button id="night" title="Night"><i data-lucide="moon"></i></button>
+      <button id="sunset" title="Dusk">
+        <img
+          class="ui-icon"
+          src="/ui-icons/sunset.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
+      <button id="night" title="Night">
+        <img
+          class="ui-icon"
+          src="/ui-icons/moon.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
     </section>
     <section id="zoom" class="panel">
-      <button id="out" title="Zoom out"><i data-lucide="minus"></i></button
+      <button id="out" title="Zoom out">
+        <img
+          class="ui-icon"
+          src="/ui-icons/minus.png"
+          alt=""
+          width="24"
+          height="24"
+        /></button
       ><output id="scale"></output
-      ><button id="in" title="Zoom in"><i data-lucide="plus"></i></button>
+      ><button id="in" title="Zoom in">
+        <img
+          class="ui-icon"
+          src="/ui-icons/plus.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
       <hr />
-      <button id="home" title="Center city"><i data-lucide="scan"></i></button>
+      <button id="home" title="Center city">
+        <img
+          class="ui-icon"
+          src="/ui-icons/scan.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
     </section>
     <aside class="panel" hidden id="edit">
       <div class="row">
         <strong id="name"></strong
-        ><button id="close" title="Close"><i data-lucide="x"></i></button>
+        ><button id="close" title="Close">
+          <img
+            class="ui-icon"
+            src="/ui-icons/x.png"
+            alt=""
+            width="24"
+            height="24"
+          />
+        </button>
       </div>
       <div id="citySettings">
         <small>TEST MAPS · NEW TAB ↗</small>
@@ -99,6 +253,40 @@
           >Height limit <output id="limitText"></output
           ><input id="limit" type="range" min="1" max="7"
         /></label>
+        <div id="sandboxLayoutControls">
+          <h3>Urban layout</h3>
+          <label
+            >Street pattern<select id="sandboxLayoutStyle">
+              <option value="">Classic sandbox generator</option>
+            </select></label
+          >
+          <label
+            >Block spacing<select id="sandboxBlockSize">
+              <option value="1">Compact</option>
+              <option value="2" selected>Standard</option>
+              <option value="3">Wide</option>
+              <option value="4">Extra wide</option>
+            </select></label
+          >
+          <label
+            >Orientation<select id="sandboxRotation">
+              <option value="0">0°</option>
+              <option value="15">15°</option>
+              <option value="30">30°</option>
+              <option value="45">45°</option>
+              <option value="60">60°</option>
+              <option value="90">90°</option>
+            </select></label
+          >
+          <div id="sandboxAlternatives"></div>
+          <div class="area-tools">
+            <button id="previewSandboxLayout">Preview</button
+            ><button id="applySandboxLayout" class="primary" disabled>
+              Apply</button
+            ><button id="cancelSandboxLayout">Clear</button>
+          </div>
+          <small id="sandboxLayoutSummary"></small>
+        </div>
       </div>
       <div id="lotSettings">
         <label>Building<select id="kind"></select></label
@@ -111,9 +299,1569 @@
       </div>
     </aside>
     <button hidden id="show" class="panel" title="Show controls">
-      <i data-lucide="minimize"></i>
+      <img
+        class="ui-icon"
+        src="/ui-icons/minimize.png"
+        alt=""
+        width="24"
+        height="24"
+      />
     </button>
     <div hidden id="notice" class="panel"></div>
+    <a id="planningEntry" class="panel" href="?mode=planning"
+      >Plan a settlement →</a
+    >
+    <div id="planningBar" hidden>
+      <strong>PEXIL WORLD</strong><span id="cityTitle">UNDEVELOPED WORLD</span>
+      <output id="calendar">Year 1 · Day 1</output
+      ><output id="clockTime" title="Simulation time">00:00</output
+      ><output id="cityResidents">0 residents</output
+      ><output id="cityTreasury" hidden
+        ><img
+          class="ui-icon"
+          src="/ui-icons/treasury.png"
+          alt=""
+          width="24"
+          height="24" /><span id="cityTreasuryText"></span
+      ></output>
+      <button id="planPause" aria-label="Play or pause simulation">
+        <img
+          class="ui-icon"
+          id="planPauseIcon"
+          src="/ui-icons/pause.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span id="planPauseText">Pause</span>
+      </button>
+      <button id="speed1" aria-pressed="true">1×</button
+      ><button id="speed2" aria-pressed="false">2×</button
+      ><button id="speed4" aria-pressed="false">4×</button
+      ><button id="nextDay" title="Optional: skip ahead one simulation day">
+        <img
+          class="ui-icon"
+          src="/ui-icons/skip-day.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span id="nextDayText">Skip day</span>
+      </button>
+      <button id="planSave" title="Save managed city">
+        <img
+          class="ui-icon"
+          src="/ui-icons/save.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span>Save</span>
+      </button>
+      <button id="planLoad" title="Load managed city">
+        <img
+          class="ui-icon"
+          src="/ui-icons/folder-open.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span>Load</span>
+      </button>
+      <button id="planUndo" title="Undo changes">
+        <img
+          class="ui-icon"
+          src="/ui-icons/undo-2.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span>Undo</span>
+      </button>
+      <button id="regionTool" hidden>
+        <img
+          class="ui-icon"
+          id="regionIcon"
+          src="/ui-icons/region.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span id="regionToolText">Region</span>
+      </button>
+      <details id="worldMenu">
+        <summary>Worlds</summary>
+        <div class="world-menu-options">
+          <a href="?mode=planning&size=12" id="newWorldLink"
+            ><strong>New city</strong><span>Start on empty land</span></a
+          >
+          <a href="?mode=planning&map=organic&size=32" id="organicLink"
+            ><strong>Neon Bay</strong><span>Organic river and terrain</span></a
+          >
+          <a href="?mode=planning&map=canals&size=32"
+            ><strong>Canal Basin</strong><span>Surveyed canal network</span></a
+          >
+          <a href="?mode=planning&map=archipelago&size=32"
+            ><strong>Archipelago</strong><span>Island development</span></a
+          >
+          <a href="?mode=planning&map=hillside&size=32"
+            ><strong>Terrace Hills</strong><span>Sloped land survey</span></a
+          >
+          <a href="?mode=planning&map=canyon&size=32"
+            ><strong>Canyon</strong><span>Cross-bank development</span></a
+          >
+          <a href="?mode=planning&map=crater&size=32"
+            ><strong>Crater Basin</strong
+            ><span>Enclosed terrain survey</span></a
+          >
+          <a href="?mode=planning&scenario=city" id="scenarioLink"
+            ><strong>Demo city</strong><span>Explore a populated city</span></a
+          >
+          <a href="?mode=sandbox" id="sandboxLink"
+            ><strong>Sandbox</strong><span>Free building editor</span></a
+          >
+        </div>
+      </details>
+    </div>
+    <section id="planningRail" role="toolbar" aria-label="City tools" hidden>
+      <div
+        id="mapToolGroup"
+        class="tool-group"
+        role="group"
+        aria-label="Map tools"
+        style="--tool-color: #75d8d1"
+      >
+        <button
+          class="category-toggle"
+          id="mapToolGroupToggle"
+          aria-expanded="false"
+          aria-pressed="false"
+          aria-controls="planningPanel"
+          data-catalog="mapToolGroupPalette"
+        >
+          <img
+            class="ui-icon"
+            src="/ui-icons/map.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Map</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
+      <div
+        id="buildToolGroup"
+        class="tool-group"
+        role="group"
+        aria-label="Zoning tools"
+        style="--tool-color: #9ddd9d"
+        hidden
+      >
+        <button
+          class="category-toggle"
+          id="buildToolGroupToggle"
+          aria-expanded="false"
+          aria-pressed="false"
+          aria-controls="planningPanel"
+          data-catalog="buildToolGroupPalette"
+        >
+          <img
+            class="ui-icon"
+            src="/ui-icons/zoning.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Zoning</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
+      <div
+        id="networkToolGroup"
+        class="tool-group"
+        role="group"
+        aria-label="Transport tools"
+        style="--tool-color: #dca1cb"
+        hidden
+      >
+        <button
+          class="category-toggle"
+          id="networkToolGroupToggle"
+          aria-expanded="false"
+          aria-pressed="false"
+          aria-controls="planningPanel"
+          data-catalog="networkToolGroupPalette"
+        >
+          <img
+            class="ui-icon"
+            src="/ui-icons/transport.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Transport</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
+      <div
+        id="utilityToolGroup"
+        class="tool-group"
+        role="group"
+        aria-label="Utilities tools"
+        style="--tool-color: #f3ce75"
+        hidden
+      >
+        <button
+          class="category-toggle"
+          id="utilityToolGroupToggle"
+          aria-expanded="false"
+          aria-pressed="false"
+          aria-controls="planningPanel"
+          data-catalog="utilityToolGroupPalette"
+        >
+          <img
+            class="ui-icon"
+            src="/ui-icons/utilities.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Utilities</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
+      <div
+        id="serviceToolGroup"
+        class="tool-group"
+        role="group"
+        aria-label="Services tools"
+        style="--tool-color: #f4ae83"
+        hidden
+      >
+        <button
+          class="category-toggle"
+          id="serviceToolGroupToggle"
+          aria-expanded="false"
+          aria-pressed="false"
+          aria-controls="planningPanel"
+          data-catalog="serviceToolGroupPalette"
+        >
+          <img
+            class="ui-icon"
+            src="/ui-icons/services.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Services</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
+      <div
+        id="safetyToolGroup"
+        class="tool-group"
+        role="group"
+        aria-label="Safety tools"
+        style="--tool-color: #ed9988"
+        hidden
+      >
+        <button
+          class="category-toggle"
+          id="safetyToolGroupToggle"
+          aria-expanded="false"
+          aria-pressed="false"
+          aria-controls="planningPanel"
+          data-catalog="safetyToolGroupPalette"
+        >
+          <img
+            class="ui-icon"
+            src="/ui-icons/safety.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Safety</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
+      <div
+        id="manageToolGroup"
+        class="tool-group"
+        role="group"
+        aria-label="Manage tools"
+        style="--tool-color: #c0b7ef"
+        hidden
+      >
+        <button
+          class="category-toggle"
+          id="manageToolGroupToggle"
+          aria-expanded="false"
+          aria-pressed="false"
+          aria-controls="planningPanel"
+          data-catalog="manageToolGroupPalette"
+        >
+          <img
+            class="ui-icon"
+            src="/ui-icons/manage.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Manage</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
+    </section>
+    <div id="placementLegend" hidden>
+      <span><i></i> Available</span><span><i></i> Blocked</span>
+    </div>
+    <div id="placementCursor" hidden>
+      <strong id="placementCursorTitle"></strong
+      ><span id="placementCursorDetail"></span>
+    </div>
+    <div id="mapBrushStatus" hidden>
+      <div>
+        <strong id="brushLabel"></strong><span id="brushFeedback"></span>
+      </div>
+      <button id="cancelBrush" title="Stop zoning">
+        <img
+          class="ui-icon"
+          src="/ui-icons/x.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
+    </div>
+    <canvas
+      id="regionalCanvas"
+      hidden
+      aria-label="Regional settlement map"
+    ></canvas>
+    <aside id="regionalPanel" hidden>
+      <small>CAMPAIGN</small>
+      <h2 id="regionTitle">Regional planning</h2>
+      <p id="campaignOverview"></p>
+      <div class="area-tools">
+        <button id="regionScale">Region</button
+        ><button id="planetScale">Planet</button>
+      </div>
+      <label>Location<select id="regionLocation"></select></label>
+      <div id="regionSummary" class="metrics"></div>
+      <section id="regionFounding" hidden>
+        <h3>Designate settlement</h3>
+        <label>Settlement name<input id="regionName" maxlength="100" /></label>
+        <label
+          >Founding allocation<select id="regionBudget">
+            <option value="150000">150,000</option>
+            <option value="250000" selected>250,000</option>
+            <option value="500000">500,000</option>
+          </select></label
+        >
+        <label id="regionSpeciesField" hidden
+          >Residents<select id="regionSpecies">
+            <option value="human">Human</option>
+            <option value="nymari">Nymari</option>
+            <option value="kharuun">Kharuun</option>
+          </select></label
+        >
+        <p id="landingReadiness" hidden></p>
+        <button id="regionLicense" hidden>
+          Negotiate settlement license · 20,000
+        </button>
+        <p>
+          Approve starter housing, employment, access and utility works
+          together.
+        </p>
+        <button id="regionFound" class="primary">
+          Authorize settlement plan
+        </button>
+      </section>
+      <section id="regionCity" hidden>
+        <button id="regionEnter" class="primary">Open settlement map</button>
+        <button id="regionConnect">Commission regional corridor</button>
+        <p id="regionRouteStatus"></p>
+        <section id="regionTrade" hidden>
+          <h3>Regional supply contract</h3>
+          <label
+            >Direction<select id="regionDirection">
+              <option value="export">Export from current city</option>
+              <option value="import">Import to current city</option>
+            </select></label
+          >
+          <label
+            >Cargo<select id="regionCargo">
+              <option value="material">Construction material</option>
+              <option value="goods">Consumer goods</option>
+              <option value="raw">Raw inputs</option>
+            </select></label
+          >
+          <label
+            >Quantity<input
+              id="regionQuantity"
+              type="number"
+              min="1"
+              max="160"
+              value="40"
+          /></label>
+          <button id="regionShip">Authorize shipment</button>
+        </section>
+      </section>
+      <h3>Regional shipments</h3>
+      <div id="regionDeliveries"></div>
+      <section id="spaceProgram">
+        <h3>Space program</h3>
+        <div id="spaceStats" class="metrics"></div>
+        <div class="area-tools">
+          <button id="planResearch">Research lab</button
+          ><button id="planSpaceport">Launch pad</button>
+          <button id="planLifeSupport" hidden>Life support</button>
+        </div>
+        <label
+          >Survey destination<select id="launchTarget">
+            <option value="earth_orbit">Earth orbit</option>
+            <option value="moon">Moon</option>
+            <option value="mars">Mars</option>
+            <option value="tide_garden">Tide Garden · interstellar</option>
+            <option value="stone_ring">Stone Ring · interstellar</option>
+          </select></label
+        >
+        <label
+          >Payload<select id="launchCargo">
+            <option value="material">Construction material</option>
+            <option value="life_support">Life-support kits</option>
+            <option value="raw">Raw inputs</option>
+          </select></label
+        >
+        <label
+          >Orbital cargo units<input
+            id="launchPayload"
+            type="number"
+            min="1"
+            max="100"
+            value="20"
+        /></label>
+        <button id="launchMission" class="primary">
+          Authorize orbital mission
+        </button>
+        <div id="missionList"></div>
+      </section>
+      <button id="regionReturn">Return to current city</button>
+    </aside>
+    <div id="placeLabels" hidden></div>
+    <div id="buildingStatusLabels" aria-label="Building problems" hidden>
+      <div id="buildingStatusTooltip" role="tooltip" hidden></div>
+    </div>
+    <aside id="planningPanel" hidden>
+      <div id="panelCatalogHeading">
+        <div>
+          <small id="activeCategoryLabel">CITY TOOLS</small>
+          <h2 id="activeCategoryTitle">District</h2>
+        </div>
+        <button id="categoryBack" hidden>‹ Tools</button>
+      </div>
+      <div id="firstCityGuide" hidden>
+        <div id="guideSteps" aria-label="Settlement progress">
+          <span>Found</span><span>Plan</span><span>Build</span><span>Live</span>
+        </div>
+        <h2 id="guideTitle">Start your first city</h2>
+        <p id="guideText"></p>
+        <button id="guideStarter" class="primary" hidden>
+          Review starter plan →
+        </button>
+        <button id="guideAdvance" class="primary" hidden>
+          <img
+            class="ui-icon"
+            src="/ui-icons/play.png"
+            alt=""
+            width="24"
+            height="24"
+          /><span>Play simulation</span>
+        </button>
+        <a id="guideNewCity" href="?mode=planning&size=12" hidden
+          >Start on empty land →</a
+        >
+      </div>
+      <div class="area-heading">
+        <small id="areaMode">SURVEY</small>
+        <h2 id="areaTitle">Establish a settlement</h2>
+      </div>
+      <label id="districtScopeField"
+        ><span id="districtScopeLabel">Selected district</span>
+        <select id="areaPicker" aria-label="Planning area"></select
+      ></label>
+      <p id="freePlacementScope" hidden>
+        Anywhere in the city · unobstructed land
+      </p>
+      <div id="categoryCatalog" hidden>
+        <div class="tool-group-buttons" id="mapToolGroupPalette" hidden>
+          <button id="exploreArea" aria-pressed="true" data-tool="explore">
+            <img
+              class="ui-icon"
+              src="/ui-icons/map.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>District overview</strong
+              ><small>Residents, jobs and vacant homes</small></span
+            >
+          </button>
+          <button id="planningLayers" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/layers.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Map data</strong
+              ><small>Traffic and service overlays</small></span
+            >
+          </button>
+          <button id="terrainTool" hidden>
+            <img
+              class="ui-icon"
+              src="/ui-icons/terrain.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Terrain survey</strong
+              ><small>Elevation and flood risk</small></span
+            >
+          </button>
+          <button id="paletteGrade" hidden>
+            <img
+              class="ui-icon"
+              src="/ui-icons/grade.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Level land</strong
+              ><small>Prepare a site for construction</small></span
+            >
+          </button>
+        </div>
+        <div class="tool-group-buttons" id="buildToolGroupPalette" hidden>
+          <button id="buildHomes" data-family="residential" class="zone-plan">
+            <span class="tool-copy"
+              ><strong>Residential</strong
+              ><small>Homes for residents</small></span
+            ><span class="plan-link">Plan ›</span>
+          </button>
+          <div class="zone-density-row" data-zone-type="residential">
+            <button
+              id="zone-residential-1"
+              data-zone-family="residential"
+              data-zone-density="1"
+              title="Residential low density · drag to zone"
+            >
+              <img
+                src="/build-templates/home-1.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>Low</strong><small>6 homes/plot</small>
+            </button>
+            <button
+              id="zone-residential-2"
+              data-zone-family="residential"
+              data-zone-density="2"
+              title="Residential medium density · drag to zone"
+            >
+              <img
+                src="/build-templates/home-2.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>Medium</strong><small>12 homes/plot</small>
+            </button>
+            <button
+              id="zone-residential-4"
+              data-zone-family="residential"
+              data-zone-density="4"
+              title="Residential high density · drag to zone"
+            >
+              <img
+                src="/build-templates/home-4.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>High</strong><small>24 homes/plot</small>
+            </button>
+          </div>
+          <button id="buildJobs" data-family="employment" class="zone-plan">
+            <span class="tool-copy"
+              ><strong>Commercial</strong><small>Shops and offices</small></span
+            ><span class="plan-link">Plan ›</span>
+          </button>
+          <div class="zone-density-row" data-zone-type="employment">
+            <button
+              id="zone-employment-1"
+              data-zone-family="employment"
+              data-zone-density="1"
+              title="Commercial low density · drag to zone"
+            >
+              <img
+                src="/build-templates/commercial-1.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>Low</strong><small>8 jobs/plot</small>
+            </button>
+            <button
+              id="zone-employment-2"
+              data-zone-family="employment"
+              data-zone-density="2"
+              title="Commercial medium density · drag to zone"
+            >
+              <img
+                src="/build-templates/commercial-2.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>Medium</strong><small>16 jobs/plot</small>
+            </button>
+            <button
+              id="zone-employment-4"
+              data-zone-family="employment"
+              data-zone-density="4"
+              title="Commercial high density · drag to zone"
+            >
+              <img
+                src="/build-templates/commercial-4.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>High</strong><small>32 jobs/plot</small>
+            </button>
+          </div>
+          <button id="buildIndustry" data-family="industry" class="zone-plan">
+            <span class="tool-copy"
+              ><strong>Industrial</strong
+              ><small>Factories and workshops</small></span
+            ><span class="plan-link">Plan ›</span>
+          </button>
+          <div class="zone-density-row" data-zone-type="industry">
+            <button
+              id="zone-industry-1"
+              data-zone-family="industry"
+              data-zone-density="1"
+              title="Industrial low density · drag to zone"
+            >
+              <img
+                src="/build-templates/industry-1.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>Low</strong><small>24 jobs/plot</small>
+            </button>
+            <button
+              id="zone-industry-2"
+              data-zone-family="industry"
+              data-zone-density="2"
+              title="Industrial medium density · drag to zone"
+            >
+              <img
+                src="/build-templates/industry-2.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>Medium</strong><small>24 jobs/plot</small>
+            </button>
+            <button
+              id="zone-industry-4"
+              data-zone-family="industry"
+              data-zone-density="4"
+              title="Industrial high density · drag to zone"
+            >
+              <img
+                src="/build-templates/industry-4.webp"
+                alt=""
+                width="80"
+                height="60"
+              /><strong>High</strong><small>24 jobs/plot</small>
+            </button>
+          </div>
+          <button id="paletteWarehouse" class="template-tool">
+            <img
+              src="/build-templates/warehouse.webp"
+              alt=""
+              width="64"
+              height="48"
+            />
+            <span class="tool-copy"
+              ><strong>Warehouse</strong
+              ><small>24 storage capacity per depot</small></span
+            >
+          </button>
+          <button id="palettePaint">
+            <img
+              class="ui-icon"
+              src="/ui-icons/paint.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Custom zone plan</strong
+              ><small>Choose exact plots and review cost</small></span
+            >
+          </button>
+        </div>
+        <div class="tool-group-buttons" id="networkToolGroupPalette" hidden>
+          <button id="paletteStreets">
+            <img
+              class="ui-icon"
+              src="/ui-icons/road.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Draw streets</strong
+              ><small>Mark the road alignment on the map</small></span
+            >
+          </button>
+          <button id="planRoads">
+            <img
+              class="ui-icon"
+              src="/ui-icons/road.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Edit roads</strong
+              ><small>Change existing street directions</small></span
+            >
+          </button>
+          <button id="paletteBus">
+            <img
+              class="ui-icon"
+              src="/ui-icons/bus.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Create bus route</strong
+              ><small>Connect homes and workplaces</small></span
+            >
+          </button>
+          <button id="transitTool" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/traffic.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Transit report</strong
+              ><small>Routes and passengers</small></span
+            >
+          </button>
+        </div>
+        <div class="tool-group-buttons" id="utilityToolGroupPalette" hidden>
+          <button id="palettePower">
+            <img
+              class="ui-icon"
+              src="/ui-icons/utilities.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Electricity</strong
+              ><small>Extend power capacity and coverage</small></span
+            >
+          </button>
+          <button id="paletteWater">
+            <img
+              class="ui-icon"
+              src="/ui-icons/water.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Water supply</strong
+              ><small>Connect and expand the water network</small></span
+            >
+          </button>
+          <button id="paletteWaste" class="template-tool">
+            <img
+              src="/build-templates/waste.webp"
+              alt=""
+              width="64"
+              height="48"
+            /><span class="tool-copy"
+              ><strong>Waste collection</strong
+              ><small>Collect and process waste</small></span
+            >
+          </button>
+          <button id="utilityTool" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/network.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Network report</strong
+              ><small>Supply, demand and outages</small></span
+            >
+          </button>
+        </div>
+        <div class="tool-group-buttons" id="serviceToolGroupPalette" hidden>
+          <button id="paletteSchool" class="template-tool">
+            <img
+              src="/build-templates/school.webp"
+              alt=""
+              width="64"
+              height="48"
+            /><span class="tool-copy"
+              ><strong>School</strong
+              ><small>Education and student seats</small></span
+            >
+          </button>
+          <button id="paletteClinic" class="template-tool">
+            <img
+              src="/build-templates/clinic.webp"
+              alt=""
+              width="64"
+              height="48"
+            /><span class="tool-copy"
+              ><strong>Clinic</strong><small>Health and treatment</small></span
+            >
+          </button>
+          <button id="paletteFire" class="template-tool">
+            <img
+              src="/build-templates/fire.webp"
+              alt=""
+              width="64"
+              height="48"
+            /><span class="tool-copy"
+              ><strong>Fire station</strong
+              ><small>Fire emergency response</small></span
+            >
+          </button>
+          <button id="palettePolice" class="template-tool">
+            <img
+              src="/build-templates/police.webp"
+              alt=""
+              width="64"
+              height="48"
+            /><span class="tool-copy"
+              ><strong>Police station</strong
+              ><small>Safety and police response</small></span
+            >
+          </button>
+          <button id="palettePark" class="template-tool">
+            <img
+              src="/build-templates/park.webp"
+              alt=""
+              width="64"
+              height="48"
+            /><span class="tool-copy"
+              ><strong>Park</strong><small>Amenities and leisure</small></span
+            >
+          </button>
+          <button id="servicesTool" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/service-report.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Service report</strong
+              ><small>Coverage, staffing and incidents</small></span
+            >
+          </button>
+        </div>
+        <div class="tool-group-buttons" id="safetyToolGroupPalette" hidden>
+          <button id="paletteRepair">
+            <img
+              class="ui-icon"
+              src="/ui-icons/repair.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Repair buildings</strong
+              ><small>Restore damaged structures</small></span
+            >
+          </button>
+          <button id="paletteEmergency">
+            <img
+              class="ui-icon"
+              src="/ui-icons/safety.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Emergency report</strong
+              ><small>Inspect active incidents</small></span
+            >
+          </button>
+          <button id="paletteRecovery" hidden>
+            <img
+              class="ui-icon"
+              src="/ui-icons/recovery.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Flood recovery</strong
+              ><small>Repair flood damage</small></span
+            >
+          </button>
+        </div>
+        <div class="tool-group-buttons" id="manageToolGroupPalette" hidden>
+          <button id="planPortfolio" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/construction.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Construction progress</strong
+              ><small>Track jobs, costs and priorities</small></span
+            >
+          </button>
+          <button id="logisticsTool" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/logistics.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Goods and deliveries</strong
+              ><small>Businesses, inventory and shipments</small></span
+            >
+          </button>
+          <button id="financeTool" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/finance.png"
+              alt=""
+              width="24"
+              height="24"
+            /><span class="tool-copy"
+              ><strong>Budget and policies</strong
+              ><small>City income, expenses and goals</small></span
+            >
+          </button>
+        </div>
+      </div>
+      <div id="districtDetails">
+        <div class="area-tools">
+          <button id="captureArea" title="Save the visible map as a district">
+            Capture view</button
+          ><button id="drawArea" title="Draw a district boundary on the map">
+            Draw district
+          </button>
+        </div>
+        <div id="draftControls" hidden>
+          <p id="draftHint">Click points on the map to draw a boundary.</p>
+          <label
+            >Area name <input id="areaName" maxlength="100" value="Survey area"
+          /></label>
+          <div class="area-tools">
+            <button id="discardArea">Cancel</button
+            ><button id="confirmArea" class="primary">Save area</button>
+          </div>
+        </div>
+        <div id="districtStatsTitle" class="panel-subheading">
+          District population and jobs
+        </div>
+        <div id="areaMetrics" class="metrics"></div>
+        <section id="urbanExpansionPanel" hidden>
+          <h3>City expansion</h3>
+          <label
+            >Growth mode<select id="expansionMode">
+              <option value="directional">Directional expansion</option>
+              <option value="continuation">Continue district pattern</option>
+              <option value="ring">Outer ring</option>
+              <option value="corridor">Transport corridor</option>
+              <option value="satellite">Satellite district</option>
+              <option value="infill">Infill</option>
+              <option value="redevelopment">Renovate existing buildings</option>
+              <option value="road_redevelopment">Widen existing streets</option>
+              <option value="demolition">Clear vacant housing</option>
+            </select></label
+          >
+          <label
+            >Direction<select id="expansionDirection">
+              <option value="east">East</option>
+              <option value="west">West</option>
+              <option value="north">North</option>
+              <option value="south">South</option>
+              <option value="north_east">North-east</option>
+              <option value="south_east">South-east</option>
+              <option value="south_west">South-west</option>
+              <option value="north_west">North-west</option>
+            </select></label
+          >
+          <label
+            >Expansion scale<select id="expansionExtent">
+              <option value="2">Small</option>
+              <option value="4" selected>Standard</option>
+              <option value="6">Large</option>
+            </select></label
+          >
+          <button id="surveyExpansion" class="primary">Plan expansion</button>
+          <h3>Master plan</h3>
+          <label
+            ><input id="showMasterPlan" type="checkbox" checked /> Show future
+            layouts</label
+          >
+          <div id="urbanMasterEntries"></div>
+        </section>
+        <section id="terrainPanel" hidden>
+          <h3>Terrain tools</h3>
+          <div id="terrainSummary" class="metrics"></div>
+          <canvas
+            id="terrainProfileChart"
+            aria-label="Selected area terrain elevation profile"
+          ></canvas>
+          <p id="terrainProfileLegend">Terrain profile A–B</p>
+          <p class="muted">Protected land · river corridor · floodplain</p>
+          <div class="area-tools">
+            <button id="gradeDirective">Level / grade</button
+            ><button id="floodEvent">Simulate flood</button>
+          </div>
+          <button id="recoveryDirective">Plan flood recovery</button>
+        </section>
+        <div id="layerOptions" hidden>
+          <h3>Map layers</h3>
+          <label
+            ><input type="checkbox" id="showBoundary" checked /> Planning
+            boundaries</label
+          >
+          <label
+            ><input type="checkbox" id="showLabels" checked /> Place
+            labels</label
+          >
+          <label><input type="checkbox" id="showTraffic" /> Traffic</label>
+          <label
+            >Simulation data<select id="dataLayer">
+              <option value="none">None</option>
+              <option value="residents">Residents by home plot</option>
+              <option value="jobs">Filled jobs by plot</option>
+              <option value="school_access">School coverage</option>
+              <option value="clinic_access">Clinic coverage</option>
+              <option value="pollution">Pollution</option>
+              <option value="noise">Road noise</option>
+              <option value="land_value">Land value</option>
+              <option value="health">Resident health</option>
+              <option value="satisfaction">Satisfaction</option>
+            </select></label
+          >
+          <p id="dataLegend"></p>
+        </div>
+      </div>
+      <section id="foundingForm" hidden>
+        <h3>Establish settlement</h3>
+        <label
+          >City name<input id="settlementName" maxlength="100" value="Neon Bay"
+        /></label>
+        <label
+          >Starting budget<select id="startingBudget">
+            <option value="250000">250,000</option>
+            <option value="500000" selected>500,000</option>
+            <option value="1000000">1,000,000</option>
+          </select></label
+        >
+        <button id="foundSettlement" class="primary">
+          Establish settlement
+        </button>
+      </section>
+      <section id="buildEmpty" hidden>
+        <h3>Choose a district</h3>
+        <p>Select an area on the map before creating a construction plan.</p>
+        <button id="buildSelectDistrict">Go to districts</button>
+      </section>
+      <section id="zoneBrushPanel" hidden>
+        <div class="selected-template">
+          <img id="brushPreview" alt="" width="112" height="84" />
+          <div>
+            <small id="brushCategory">Zoning</small>
+            <h3 id="brushPanelTitle"></h3>
+          </div>
+        </div>
+        <p id="brushPanelCapacity"></p>
+        <p>
+          Drag across vacant plots anywhere. Connect roads, electricity and
+          water for buildings to operate.
+        </p>
+        <button id="brushPanelCancel">Finish zoning</button>
+      </section>
+      <section id="directiveForm" data-settings-page="plan" hidden>
+        <div class="selected-template" id="buildHeader">
+          <img id="buildPreview" alt="" width="112" height="84" hidden /><img
+            id="buildSymbol"
+            class="ui-icon"
+            alt=""
+            width="75"
+            height="66"
+            hidden
+          />
+          <div>
+            <small id="buildCategory"></small>
+            <h3 id="buildTitle"></h3>
+          </div>
+        </div>
+        <div
+          id="planFormTabs"
+          class="area-tools"
+          aria-label="Planning settings"
+        >
+          <button id="planSettingsTab" type="button" aria-pressed="true">
+            Plan
+          </button>
+          <button id="layoutSettingsTab" type="button" aria-pressed="false">
+            Layout
+          </button>
+          <button
+            id="layoutDetailsTab"
+            type="button"
+            aria-pressed="false"
+            hidden
+          >
+            Details
+          </button>
+          <button id="typeSettingsTab" type="button" aria-pressed="false">
+            Type
+          </button>
+          <button id="advancedSettingsTab" type="button" aria-pressed="false">
+            Advanced
+          </button>
+        </div>
+        <p id="buildDescription"></p>
+        <p id="directPlacementInstructions" hidden>
+          Click any available plot to place this building. Connect streets and
+          utilities for operation.
+        </p>
+        <button id="finishDirectPlacement" hidden>
+          Finish placing buildings
+        </button>
+        <button id="planDistrictInstead" hidden>Plan an entire district</button>
+        <details id="projectTypePicker">
+          <summary>Choose another project type</summary>
+          <label
+            >Construction type<select id="directiveFamily">
+              <optgroup label="Land development">
+                <option value="residential">Homes (residential)</option>
+                <option value="employment">
+                  Shops and offices (commercial)
+                </option>
+                <option value="industry">Factories (industry)</option>
+                <option value="logistics">Warehouse capacity</option>
+              </optgroup>
+              <optgroup label="Networks and services">
+                <option value="transport">Street network</option>
+                <option value="utility">Utility reinforcement</option>
+                <option value="waste">Waste collection</option>
+                <option value="repair">Building maintenance</option>
+                <option value="transit">Bus route</option>
+                <option value="service">Public services</option>
+              </optgroup>
+              <optgroup label="Terrain and space program">
+                <option value="grade" id="gradeOption" hidden>
+                  Terrain grading
+                </option>
+                <option value="life_support" id="lifeSupportOption" hidden>
+                  Life-support recycling
+                </option>
+                <option value="research" id="researchOption" hidden>
+                  Research laboratory
+                </option>
+                <option value="spaceport" id="spaceportOption" hidden>
+                  Spaceport construction
+                </option>
+                <option value="corridor" id="corridorOption" hidden>
+                  Diagonal corridor
+                </option>
+                <option value="recovery" id="recoveryOption" hidden>
+                  Flood recovery
+                </option>
+              </optgroup>
+            </select></label
+          >
+        </details>
+        <div id="capacityTemplates" class="capacity-templates">
+          <div class="panel-subheading">Suggested project size</div>
+          <div id="templateChoices"></div>
+        </div>
+        <label id="directiveTargetField"
+          ><span id="directiveTargetLabel">Housing units</span
+          ><input
+            id="directiveTarget"
+            type="number"
+            min="1"
+            max="100000"
+            value="48"
+        /></label>
+        <label id="starterJobsField" hidden
+          >Starter jobs<input
+            id="starterJobs"
+            type="number"
+            min="0"
+            max="100000"
+            value="32"
+        /></label>
+        <label id="busIntervalField" hidden
+          >Departure interval (minutes)<input
+            id="busInterval"
+            type="number"
+            min="16"
+            max="240"
+            step="0.4"
+            value="48"
+        /></label>
+        <label id="busCapacityField" hidden
+          >Shuttle seats<input
+            id="busCapacity"
+            type="number"
+            min="8"
+            max="60"
+            value="24"
+        /></label>
+        <label id="serviceField" hidden
+          >Facility<select id="directiveService">
+            <option value="school">School seats</option>
+            <option value="clinic">Clinic visits</option>
+            <option value="fire">Fire response</option>
+            <option value="police">Police coverage</option>
+            <option value="park">Park access</option>
+          </select></label
+        >
+        <label id="utilityField" hidden
+          >Network<select id="directiveUtility">
+            <option value="power">Electricity</option>
+            <option value="water">Water</option>
+            <option value="both">Both</option>
+          </select></label
+        >
+        <label id="densityField"
+          ><span id="densityLabel">Building density</span
+          ><select id="directiveDensity">
+            <option value="1">Low</option>
+            <option value="2" selected>Medium</option>
+            <option value="4">High</option>
+            <option value="6" id="denseOption" disabled>
+              High-rise · Town
+            </option>
+            <option value="7" id="towerOption" disabled>
+              Towers · City
+            </option></select
+          ><small id="densityHelp" class="field-help"></small
+        ></label>
+        <div id="layoutControls" hidden>
+          <label
+            >Urban layout<select id="layoutStyle">
+              <option value="">Automatic / manual alignment</option>
+            </select></label
+          >
+          <div id="layoutParameters" hidden>
+            <label
+              >Block spacing<select id="layoutBlockSize">
+                <option value="1">Compact</option>
+                <option value="2">Standard</option>
+                <option value="3">Spacious</option>
+              </select></label
+            >
+            <label
+              >Orientation<select id="layoutRotation">
+                <option value="0">East–west</option>
+                <option value="15">15°</option>
+                <option value="30">30°</option>
+                <option value="45">45°</option>
+                <option value="60">60°</option>
+                <option value="90">North–south</option>
+                <option value="135">135°</option>
+              </select></label
+            >
+            <label
+              >Variation seed<input
+                id="layoutSeed"
+                type="number"
+                min="0"
+                max="4294967295"
+                value="1842"
+            /></label>
+            <small class="field-help"
+              >Compare up to three connected alternatives within the selected
+              area.</small
+            >
+            <div id="hybridFields" hidden>
+              <label>First district<select id="hybridFirst"></select></label>
+              <label>Second district<select id="hybridSecond"></select></label>
+            </div>
+          </div>
+        </div>
+        <details id="advancedPlanSettings">
+          <summary>Advanced planning settings</summary>
+          <div class="advanced-plan-fields">
+            <div class="section-tabs" aria-label="Advanced settings">
+              <button
+                id="investmentSettingsTab"
+                type="button"
+                aria-pressed="true"
+              >
+                Investment
+              </button>
+              <button
+                id="placementSettingsTab"
+                type="button"
+                aria-pressed="false"
+              >
+                Map placement
+              </button>
+            </div>
+            <div id="investmentSettings">
+              <div class="panel-subheading">Schedule and investment</div>
+              <label id="privateGrowthField"
+                ><input id="privateGrowth" type="checkbox" /> Allow
+                business-funded expansion<small class="field-help"
+                  >Local businesses can fund future growth on vacant
+                  zones.</small
+                ></label
+              >
+              <label
+                >Construction priority<select id="directivePriority">
+                  <option value="1">Low</option>
+                  <option value="3" selected>Normal</option>
+                  <option value="5">High</option>
+                </select></label
+              >
+            </div>
+            <div id="placementSettings">
+              <div class="panel-subheading" id="layoutSettingsTitle">
+                Map placement
+              </div>
+              <label id="reserveServiceField"
+                ><input id="reserveService" type="checkbox" /> Reserve land for
+                a public facility<small class="field-help"
+                  >Keep one plot free for a later civic service.</small
+                ></label
+              >
+              <label id="roadModeField"
+                >Road direction<select id="directiveRoadMode">
+                  <option value="0">Two-way</option>
+                  <option value="1">Both forward</option>
+                  <option value="2">Both reverse</option>
+                  <option value="4">Forward only</option>
+                  <option value="5">Reverse only</option>
+                </select></label
+              >
+              <div id="draftTools" class="area-tools">
+                <button id="draftRoads">Draw alignment</button>
+                <button id="draftZones">Select plots</button>
+              </div>
+              <p id="toolHint"></p>
+              <button id="clearTools">Clear map drafts</button>
+            </div>
+          </div>
+        </details>
+      </section>
+      <section id="directiveActions" hidden>
+        <label id="directiveBudgetField"
+          >Maximum budget<input
+            id="directiveBudget"
+            type="number"
+            min="1"
+            value="150000"
+          /><small class="field-help">Maximum amount to commit</small></label
+        >
+        <button id="assessDirective" class="primary">
+          Review cost & construction →
+        </button>
+      </section>
+      <section id="proposalReview" hidden>
+        <small id="reviewCategory">CONSTRUCTION REVIEW</small>
+        <h3 id="reviewTitle">Review plan</h3>
+        <p>Confirm the estimated cost and work before construction begins.</p>
+        <div id="layoutAlternatives" hidden></div>
+        <div id="proposalNumbers" class="metrics"></div>
+        <div id="proposalBlockers"></div>
+        <div id="masterPlanActions" hidden>
+          <label
+            ><input id="reserveFutureLand" type="checkbox" /> Reserve future
+            road and public-space land</label
+          >
+          <button id="saveMasterPlan">Save as future master plan</button>
+        </div>
+        <div class="area-tools">
+          <button id="reviseProposal">Revise</button
+          ><button id="approveProposal" class="primary">Approve</button>
+        </div>
+        <ol id="proposalProjects"></ol>
+      </section>
+      <section id="portfolio" hidden>
+        <h3>Approved plans</h3>
+        <p id="projectResources"></p>
+        <div id="planList"></div>
+      </section>
+      <section id="utilityPanel" hidden>
+        <h3>Utility networks</h3>
+        <label
+          >Network<select id="utilityNetwork">
+            <option value="power">Electricity · kW</option>
+            <option value="water">Water · m³/h</option>
+          </select></label
+        >
+        <div id="utilitySummary" class="metrics"></div>
+        <p id="branchStatus">Select a commissioned branch on the map.</p>
+        <button id="switchBranch" disabled>Interrupt branch</button
+        ><button id="utilityDirective" class="primary">
+          Plan reinforcement
+        </button>
+        <h3>Waste & maintenance</h3>
+        <div id="wasteSummary" class="metrics"></div>
+        <button id="wasteDirective">Plan waste facility</button
+        ><button id="repairDirective">Repair buildings</button>
+      </section>
+      <section id="financePanel" hidden>
+        <h3>City management</h3>
+        <div
+          class="area-tools finance-tabs"
+          role="group"
+          aria-label="City management views"
+        >
+          <button id="budgetTab" type="button" aria-pressed="true">
+            <img
+              class="ui-icon"
+              src="/ui-icons/finance.png"
+              alt=""
+              width="24"
+              height="24"
+            />Budget
+          </button>
+          <button id="policyTab" type="button" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/sliders-horizontal.png"
+              alt=""
+              width="24"
+              height="24"
+            />Policies
+          </button>
+          <button id="goalTab" type="button" aria-pressed="false">
+            <img
+              class="ui-icon"
+              src="/ui-icons/goals.png"
+              alt=""
+              width="24"
+              height="24"
+            />Goals
+          </button>
+        </div>
+        <div id="budgetView">
+          <div id="financeMetrics" class="metrics"></div>
+          <div id="financeHistory"></div>
+          <p id="financeAlert"></p>
+          <label
+            >Municipal financing<input
+              id="loanAmount"
+              type="number"
+              min="1"
+              max="200000"
+              value="25000"
+          /></label>
+          <div class="area-tools">
+            <button id="borrowLoan">Borrow</button
+            ><button id="repayLoan">Repay</button>
+          </div>
+          <p id="creditHint"></p>
+        </div>
+        <div id="policyView" hidden>
+          <label
+            >Income tax (%)<input
+              id="taxRate"
+              type="number"
+              min="0"
+              max="30" /></label
+          ><label
+            >Rent ceiling (0 = off)<input
+              id="rentCap"
+              type="number"
+              min="0"
+              max="100" /></label
+          ><label
+            >Transit fare<input
+              id="transitFare"
+              type="number"
+              min="0"
+              max="10" /></label
+          ><label
+            >Emission limit (0 = off)<input
+              id="emissionLimit"
+              type="number"
+              min="0"
+              max="100" /></label
+          ><label
+            ><input id="allocationEnabled" type="checkbox" /> Set investment
+            allocations</label
+          >
+          <div id="policyAllocations"></div>
+          <button id="applyPolicy" class="primary">Apply policies</button>
+        </div>
+        <div id="goalsView" hidden>
+          <h3 id="cityStage"></h3>
+          <div id="goalList"></div>
+          <div id="milestoneList"></div>
+        </div>
+        <button id="financePlans" class="primary">
+          Review plans and priorities
+        </button>
+      </section>
+      <section id="servicesPanel" hidden>
+        <h3>Public services</h3>
+        <div id="serviceSummary" class="metrics"></div>
+        <div id="facilityList"></div>
+        <h3>Safety & response</h3>
+        <div id="incidentList"></div>
+        <button id="serviceDirective" class="primary">
+          Plan service expansion
+        </button>
+      </section>
+      <section id="transitPanel" hidden>
+        <h3>Public transport</h3>
+        <div id="transitSummary" class="metrics"></div>
+        <div id="transitRoutes"></div>
+        <button id="transitDirective" class="primary">
+          Design bus shuttle
+        </button>
+      </section>
+      <section id="logisticsPanel" hidden>
+        <h3>Goods & freight</h3>
+        <div id="freightSummary" class="metrics"></div>
+        <h3>Businesses</h3>
+        <div id="businessList"></div>
+        <h3>Deliveries</h3>
+        <div id="shipmentList"></div>
+      </section>
+      <section id="impactPanel" hidden>
+        <h3>Resident impact</h3>
+        <div id="impactMetrics" class="metrics"></div>
+        <button id="backToDirective" class="primary">New directive</button>
+      </section>
+      <button id="showImpact" hidden>View resident impact</button>
+      <button id="followResident" hidden>Follow commuter</button>
+      <p id="planningHint">
+        Survey the terrain and capture or draw a permanent planning area.
+      </p>
+    </aside>
+    <aside id="pexiAdvisor" aria-label="PEXI city advisor" hidden>
+      <button
+        id="pexiToggle"
+        type="button"
+        aria-expanded="true"
+        aria-controls="pexiBubble"
+        title="Toggle PEXI guidance"
+      >
+        <img src="/advisor/pexi.png" alt="" width="96" height="96" />
+        <span>PEXI</span>
+      </button>
+      <div id="pexiBubble" role="region" aria-label="Current recommendation">
+        <div class="pexi-heading">
+          <small id="pexiPhase"></small>
+          <button id="pexiMinimize" type="button" aria-label="Minimize PEXI">
+            −
+          </button>
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <h3 id="pexiTitle"></h3>
+          <p id="pexiMessage"></p>
+        </div>
+        <button id="pexiLocate" type="button" hidden>
+          Locate next action →
+        </button>
+      </div>
+    </aside>
+    <div id="pexiMarker" aria-hidden="true" hidden>!</div>
     <script type="module" src="/main.ts"></script>
   </body>
 </html>

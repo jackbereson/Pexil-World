@@ -1,6 +1,7 @@
 import * as T from "three";
 import { createEngine } from "./engine";
 import type { Population } from "./population";
+import { setOptionValue } from "./option-grid";
 
 const modes = [
   "Two-way",
@@ -62,8 +63,9 @@ export function roadEditor(
   scene: T.Scene,
   population: Population,
   read: () => number[],
-  commit: (plan: number[]) => void,
+  commit: (plan: number[]) => Promise<void>,
   redraw: () => void,
+  commissioned: (id: number) => boolean = () => true,
 ) {
   const core = createEngine();
   const count = size * (size / 2 - 1);
@@ -109,11 +111,11 @@ export function roadEditor(
       ].map((s, k) => new Option(s, String(k))),
     );
     picker.disabled = apply.disabled = selected < 0;
-    picker.value = String(read()[selected] ?? 0);
+    setOptionValue(picker, String(read()[selected] ?? 0));
     hint.textContent =
       selected < 0
         ? "Select a street between junctions."
-        : "Applying restarts commuter trips.";
+        : "Live edit · occupied lanes drain before reversing.";
     dirty = true;
   }
   function toggle(edit: boolean, map: boolean) {
@@ -130,7 +132,7 @@ export function roadEditor(
     selection();
     redraw();
   }
-  function change(plan: number[]) {
+  async function change(plan: number[]) {
     if (!valid(plan)) {
       hint.textContent = "Blocked · every junction needs a route both ways.";
       return;
@@ -139,7 +141,8 @@ export function roadEditor(
       plan.some((m, i) => m !== (read()[i] ?? 0)) ||
       (!plan.length && read().length)
     ) {
-      commit(plan.some(Boolean) ? plan : []);
+      apply.disabled = true;
+      await commit(plan.some(Boolean) ? plan : []);
     }
     selection();
     redraw();
@@ -157,6 +160,7 @@ export function roadEditor(
     let nearest = -1,
       best = 14;
     for (let k = 0; k < count; k++) {
+      if (!commissioned(k)) continue;
       const i = k * 5;
       const dx = x - T.MathUtils.clamp(x, coords[i], coords[i + 2]);
       const dz = z - T.MathUtils.clamp(z, coords[i + 1], coords[i + 3]);
@@ -190,7 +194,9 @@ export function roadEditor(
       info.textContent =
         selected < 0
           ? loads
-            ? "Surface lanes"
+            ? population.latest?.draining
+              ? "Draining lanes…"
+              : "Surface lanes"
             : "No live data · run simulation"
           : "Street " +
             (selected + 1) +
@@ -206,6 +212,7 @@ export function roadEditor(
               : modes[plan[selected] ?? 0]);
     }
     for (let k = 0; k < count; k++) {
+      if (!commissioned(k)) continue;
       const mode = plan[k] ?? 0;
       if (!active && !mode) continue;
       const i = 5 * k,

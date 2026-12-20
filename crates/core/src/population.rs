@@ -4,19 +4,34 @@ use crate::{
 };
 const DAY: usize = HALF_DAY * 2;
 const TRAVELLING: u16 = u16::MAX;
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Population {
     tick: u32,
+    seed: u32,
+    size: usize,
+    kinds: Vec<i8>,
+    road_modes: Vec<u8>,
+    pub management: Option<crate::management::City>,
     pub rail: crate::rail::Railway,
     plots: Vec<[u16; 2]>,
     home: Vec<u16>,
     work: Vec<u16>,
     at: Vec<u16>,
     phase: Vec<u16>,
-    balance: Vec<i32>,
+    balance: Vec<i64>,
+    employed: Vec<bool>,
+    active: Vec<bool>,
+    active_count: usize,
+    attendance: Vec<u16>,
+    completed: Vec<u32>,
+    travel_ticks: Vec<u64>,
+    people: Vec<crate::services::Person>,
+    bus_walks: std::collections::BTreeMap<usize, crate::bus::PassengerWalk>,
+    pub visible_walkers: Vec<[f32; 5]>,
     trips: Vec<Trip>,
     arrivals: Vec<usize>,
     pub traffic: Traffic,
-    report: [f64; 44],
+    report: Vec<f64>,
 }
 impl Population {
     pub fn new(count: usize, seed: u32, size: usize, kinds: &[i8]) -> Self {
@@ -53,6 +68,11 @@ impl Population {
         let mut job_rng = Random(seed ^ 0xc9e8_4521);
         let mut s = Self {
             tick: 0,
+            seed,
+            size,
+            kinds: kinds.to_vec(),
+            road_modes: vec![0; crate::plan::segments(size)],
+            management: None,
             rail: crate::rail::Railway::new(size),
             plots: vec![[0; 2]; count],
             home: vec![0; count],
@@ -60,10 +80,23 @@ impl Population {
             at: vec![0; count],
             phase: vec![0; count],
             balance: vec![0; count],
+            employed: vec![true; count],
+            active: vec![true; count],
+            active_count: count,
+            attendance: vec![0; count],
+            completed: vec![0; count],
+            travel_ticks: vec![0; count],
+            people: (0..count)
+                .map(|id| {
+                    crate::services::Person::adult(seed ^ (id as u32).wrapping_mul(2654435761))
+                })
+                .collect(),
+            bus_walks: std::collections::BTreeMap::new(),
+            visible_walkers: Vec::new(),
             trips: (0..count).map(|_| Trip::default()).collect(),
             arrivals: vec![],
             traffic: Traffic::new(size),
-            report: [0.0; 44],
+            report: vec![0.0; 52],
         };
         let node_for = |p: u16| ((p as usize / size / 2) * side + (p as usize % size) / 2) as u16;
         for i in 0..count {
@@ -95,36 +128,1718 @@ impl Population {
                 s.home[i]
             };
         }
+        s.report[1] = count as f64;
+        s.report[4] = count as f64;
+        s.report[8] = s.traffic.net.nodes.len() as f64;
+        s.report[9] = s.traffic.net.links.len() as f64;
+        s.report[18] = DAY as f64;
+        s.report[30] = -1.;
         s
     }
-    pub fn step(&mut self, view: [f32; 4]) -> &[f64; 44] {
+    pub fn install_roads(&mut self, mut net: crate::roads::Network, modes: &[u8]) {
+        self.road_modes.copy_from_slice(modes);
+        if let Some(city) = self.management.as_mut() {
+            city.road_modes.copy_from_slice(modes);
+            city.revision += 1;
+            net = city.surface_network(self.size);
+        }
+        self.report[9] = (net.links.len() - net.closed) as f64;
+        self.traffic.install(net);
+    }
+    pub fn apply_lots(&mut self, kinds: &[i8]) -> bool {
+        if kinds.len() != self.size * self.size || kinds.iter().any(|k| !(-1..=29).contains(k)) {
+            return false;
+        }
+        let is_home = |k: i8| matches!(k, 0 | 5 | 19 | 25);
+        let is_job = |k: i8| k >= 0 && !matches!(k, 0 | 5 | 9 | 11 | 18 | 19 | 25);
+        let size = self.size;
+        let sandbox = self.management.as_ref().filter(|c| c.urban.sandbox);
+        if let Some(city) = sandbox {
+            if kinds.iter().enumerate().any(|(site, &kind)| {
+                kind >= 0
+                    && kind != self.kinds[site]
+                    && !city.urban.parcels.contains_key(&site)
+                    && !city.sites[site].locked
+            }) {
+                return false;
+            }
+        }
+        let node = |p: usize| {
+            sandbox.map_or((p / size / 2) * (size / 2) + (p % size) / 2, |c| {
+                c.site_node(p, size)
+            })
+        };
+        let replacement = |predicate: fn(i8) -> bool| {
+            let candidates: Vec<_> = kinds
+                .iter()
+                .enumerate()
+                .filter_map(|(id, &kind)| predicate(kind).then_some(id))
+                .collect();
+            let mut result = vec![None; kinds.len()];
+            if !candidates.is_empty() {
+                for (id, &kind) in kinds.iter().enumerate() {
+                    if kind == self.kinds[id] || predicate(kind) {
+                        continue;
+                    }
+                    result[id] = candidates
+                        .iter()
+                        .min_by_key(|&&candidate| {
+                            (id / size).abs_diff(candidate / size)
+                                + (id % size).abs_diff(candidate % size)
+                        })
+                        .copied();
+                }
+            }
+            result
+        };
+        let homes = replacement(is_home);
+        let jobs = replacement(is_job);
+        for (id, plots) in self.plots.iter_mut().enumerate() {
+            if let Some(home) = homes[plots[0] as usize] {
+                plots[0] = home as u16;
+                self.home[id] = node(home) as u16;
+            }
+            if let Some(job) = jobs[plots[1] as usize] {
+                plots[1] = job as u16;
+                self.work[id] = node(job) as u16;
+            }
+        }
+        self.kinds.copy_from_slice(kinds);
+        if let Some(city) = self.management.as_mut().filter(|c| c.urban.sandbox) {
+            for (site, &kind) in kinds.iter().enumerate() {
+                if city.sites[site].kind != kind {
+                    city.sites[site].kind = kind;
+                    city.sites[site].building =
+                        (kind >= 0).then(|| format!("sandbox/building/{site}"));
+                }
+            }
+        }
+        true
+    }
+    fn node_for(&self, plot: usize) -> u16 {
+        self.management.as_ref().map_or_else(
+            || crate::utilities::node_for(plot, self.size),
+            |c| c.site_node(plot, self.size),
+        ) as u16
+    }
+
+    fn sync_management_roads(&mut self) {
+        let city = self.management.as_ref().unwrap();
+        let net = city.surface_network(self.size);
+        self.road_modes.clone_from(&city.road_modes);
+        self.report[9] = (net.links.len() - net.closed) as f64;
+        self.traffic.install(net);
+    }
+
+    fn sandbox_layout(
+        &mut self,
+        settings: crate::urban_layout::Settings,
+        kinds: Vec<i8>,
+        levels: Vec<u8>,
+        locks: Vec<bool>,
+        candidate: Option<crate::urban_layout::Candidate>,
+    ) -> Result<serde_json::Value, String> {
+        use crate::management::{Area, City, Directive, Metrics, Status};
+        use crate::terrain::SurveyKind;
+        use crate::urban_layout::Style;
+        let size = self.size;
+        if kinds.len() != size * size
+            || levels.len() != kinds.len()
+            || locks.len() != kinds.len()
+            || kinds.iter().any(|&k| !(-1..=29).contains(&k))
+            || levels.iter().any(|&l| !(1..=7).contains(&l))
+        {
+            return Err("Invalid sandbox plot settings".into());
+        }
+        if self.management.as_ref().is_some_and(|c| !c.urban.sandbox) {
+            return Err("Sandbox layouts require the sandbox editor".into());
+        }
+        let mut city = City::new(
+            "sandbox".into(),
+            false,
+            &vec![-1; kinds.len()],
+            levels.clone(),
+            vec![false; kinds.len()],
+            vec![0; crate::plan::segments(size)],
+        )?;
+        let (survey, bounds) = match settings.style {
+            Style::Waterfront | Style::Organic => {
+                (Some(SurveyKind::River), [-650., -500., 550., 500.])
+            }
+            Style::CanalCity => (Some(SurveyKind::Canals), [-350., -350., 500., 500.]),
+            Style::Archipelago => (Some(SurveyKind::Archipelago), [-350., -350., 500., 500.]),
+            Style::HillsideTerraces => (Some(SurveyKind::Hillside), [-400., -400., 400., 400.]),
+            Style::Canyon => (Some(SurveyKind::Canyon), [-350., -350., 500., 500.]),
+            Style::CraterHabitat => (Some(SurveyKind::Crater), [-400., -400., 500., 500.]),
+            _ => (None, [-400., -400., 400., 400.]),
+        };
+        if let Some(kind) = survey {
+            city.survey_terrain(size, settings.seed, kind)?;
+        }
+        for (site, locked) in locks.iter().copied().enumerate() {
+            if locked {
+                if kinds[site] >= 0
+                    && city
+                        .terrain
+                        .as_ref()
+                        .is_some_and(|terrain| !terrain.buildable(site))
+                {
+                    return Err(
+                        "A locked building conflicts with the selected terrain survey".into(),
+                    );
+                }
+                city.sites[site].locked = true;
+                city.sites[site].kind = kinds[site];
+                if kinds[site] >= 0 {
+                    city.sites[site].building = Some(format!("sandbox/building/{site}"));
+                }
+            }
+        }
+        let low = (1. - size as f64 / 2.) * 50.;
+        let high = low + size as f64 * 50.;
+        let [x, z, xx, zz] = bounds.map(|v: f64| v.clamp(low + 10., high - 10.));
+        let area = Area {
+            id: "sandbox-layout".into(),
+            name: "Sandbox layout".into(),
+            polygon: vec![[x, z], [xx, z], [xx, zz], [x, zz]],
+        };
+        city.found("Sandbox".into(), 2_000_000, area.clone(), size)?;
+        let directive: Directive = serde_json::from_value(serde_json::json!({"area":area,"family":"transport","target":1,"levels":1,"budget":2000000,"priority":3,"reserve_service":false,"zone":[],"roads":[],"road_mode":0})).unwrap();
+        let Some(candidate) = candidate else {
+            return Ok(serde_json::to_value(crate::urban_design::generate(
+                &city, directive, settings, size, 0,
+            )?)
+            .unwrap());
+        };
+        let access = candidate
+            .proposal
+            .projects
+            .first()
+            .ok_or("Sandbox layout has no access project")?
+            .id;
+        crate::urban_design::approve(
+            &mut city,
+            directive,
+            settings,
+            candidate,
+            size,
+            0,
+            Metrics::default(),
+        )?;
+        city.urban.commission_access(access, size, 0);
+        for p in city.plans.iter_mut().flat_map(|p| &mut p.projects) {
+            p.status = Status::Complete;
+        }
+        city.committed = 0;
+        city.urban.sandbox = true;
+        for &site in city.urban.parcels.keys() {
+            if locks[site] {
+                continue;
+            }
+            // A sandbox parcel accepts the original single-tile voxel styles.
+            let kind = kinds[site];
+            if (0..26).contains(&kind) {
+                city.sites[site].kind = kind;
+                city.sites[site].building = Some(format!("sandbox/building/{site}"));
+            }
+        }
+        let actual: Vec<_> = city.sites.iter().map(|s| s.kind).collect();
+        let mut next = Population::new(self.active_count, settings.seed, size, &actual);
+        next.management = Some(city);
+        for id in 0..next.plots.len() {
+            let [home, work] = next.plots[id];
+            next.home[id] = next.node_for(home as usize);
+            next.work[id] = next.node_for(work as usize);
+            next.at[id] = if (next.phase[id] as usize) < HALF_DAY {
+                next.work[id]
+            } else {
+                next.home[id]
+            };
+        }
+        next.sync_management_roads();
+        let result = next.management.as_ref().unwrap().ui_state();
+        *self = next;
+        Ok(result)
+    }
+
+    pub fn management_command(
+        &mut self,
+        command: crate::management::Command,
+    ) -> Result<serde_json::Value, String> {
+        use crate::management::{City, Command, Household};
+        if let Command::SandboxLayout {
+            settings,
+            kinds,
+            levels,
+            locks,
+            candidate,
+        } = command
+        {
+            return self.sandbox_layout(settings, kinds, levels, locks, candidate.map(|c| *c));
+        }
+        if let Command::Initialize {
+            id,
+            founded,
+            levels,
+            locks,
+            view_only,
+        } = command
+        {
+            if self.management.is_some() {
+                return Err("City already initialized".into());
+            }
+            let mut city = City::new(
+                id,
+                founded,
+                &self.kinds,
+                levels,
+                locks,
+                self.road_modes.clone(),
+            )?;
+            let mut homes = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+            for (id, &[home, _]) in self.plots.iter().enumerate() {
+                homes.entry(home as usize).or_default().push(id);
+            }
+            for (home, members) in homes {
+                for pair in members.chunks(2) {
+                    city.households.push(Household {
+                        id: city.households.len(),
+                        home,
+                        members: pair.to_vec(),
+                        active: true,
+                        unpaid_days: 0,
+                    });
+                }
+            }
+            city.economy.initial_total += self.balance.iter().sum::<i64>();
+            city.open_businesses(self.tick);
+            self.management = Some(city);
+            self.sync_management_roads();
+            return Ok(if view_only {
+                self.management.as_ref().unwrap().ui_state()
+            } else {
+                self.management.as_ref().unwrap().state_json()
+            });
+        }
+        let city = self.management.as_mut().ok_or("City not initialized")?;
+        let sync = matches!(
+            &command,
+            Command::SurveyTerrain { .. } | Command::Flood { .. } | Command::ApproveLayout { .. }
+        );
+        match command {
+            Command::SurveyTerrain { seed, kind } => city.survey_terrain(self.size, seed, kind)?,
+            Command::Flood { area } => {
+                city.flood(&area, self.size)?;
+                let flooded = &city.terrain.as_ref().unwrap().flooded;
+                for (person, (&active, plots)) in self
+                    .people
+                    .iter_mut()
+                    .zip(self.active.iter().zip(&self.plots))
+                {
+                    if active && flooded.contains(&(plots[0] as usize)) {
+                        person.health = person.health.saturating_sub(10);
+                        person.satisfaction = person.satisfaction.saturating_sub(15);
+                    }
+                }
+            }
+            Command::Found { name, budget, area } => city.found(name, budget, area, self.size)?,
+            Command::Assess { directive } => {
+                if directive.family == crate::management::Family::Launch {
+                    return Err(
+                        "Authorize spacecraft assembly through the campaign launch program".into(),
+                    );
+                }
+                return Ok(
+                    serde_json::to_value(city.assess(directive, self.size, self.tick)?).unwrap(),
+                );
+            }
+            Command::GenerateLayout {
+                directive,
+                settings,
+            } => {
+                return Ok(serde_json::to_value(crate::urban_layout::generate(
+                    city, directive, settings, self.size, self.tick,
+                )?)
+                .unwrap());
+            }
+            Command::ApproveLayout {
+                directive,
+                settings,
+                candidate,
+            } => {
+                let baseline = city.measure(
+                    &directive.area,
+                    self.size,
+                    crate::management::PeopleView {
+                        plots: &self.plots,
+                        employed: &self.employed,
+                        active: &self.active,
+                        trips: &self.completed,
+                        travel_ticks: &self.travel_ticks,
+                        people: &self.people,
+                    },
+                    &self.traffic.net,
+                )?;
+                if candidate.geometry.is_some() {
+                    crate::urban_design::approve(
+                        city, directive, settings, *candidate, self.size, self.tick, baseline,
+                    )?;
+                } else {
+                    if candidate.proposal.revision != city.revision
+                        || !crate::urban_layout::generate(
+                            city,
+                            directive,
+                            settings,
+                            self.size,
+                            candidate.proposal.tick,
+                        )?
+                        .iter()
+                        .any(|c| c == candidate.as_ref())
+                    {
+                        return Err("Layout changed since assessment".into());
+                    }
+                    if !candidate.proposal.blockers.is_empty()
+                        || candidate.proposal.projects.is_empty()
+                    {
+                        return Err("Proposal has unresolved blockers".into());
+                    }
+                    city.commit_verified(candidate.proposal.clone(), self.tick, baseline);
+                    crate::urban_expansion::record_grid(
+                        city,
+                        city.plans.last().unwrap().id,
+                        &candidate,
+                        settings,
+                    );
+                }
+            }
+            Command::SurveyExpansion {
+                source,
+                mode,
+                direction,
+                extent,
+            } => {
+                return Ok(serde_json::to_value(crate::urban_expansion::suggest(
+                    city, source, mode, direction, extent, self.size,
+                )?)
+                .unwrap());
+            }
+            Command::SaveMasterPlan {
+                directive,
+                settings,
+                candidate,
+                reserve,
+            } => crate::urban_expansion::save(
+                city, directive, settings, *candidate, reserve, self.size,
+            )?,
+            Command::RemoveMasterPlan { id, revision } => {
+                crate::urban_expansion::remove(city, id, revision)?
+            }
+            Command::Approve { proposal } => {
+                if proposal.directive.family == crate::management::Family::Launch {
+                    return Err(
+                        "Authorize spacecraft assembly through the campaign launch program".into(),
+                    );
+                }
+                let baseline = city.measure(
+                    &proposal.directive.area,
+                    self.size,
+                    crate::management::PeopleView {
+                        plots: &self.plots,
+                        employed: &self.employed,
+                        active: &self.active,
+                        trips: &self.completed,
+                        travel_ticks: &self.travel_ticks,
+                        people: &self.people,
+                    },
+                    &self.traffic.net,
+                )?;
+                city.approve(proposal, self.size, self.tick, baseline)?;
+            }
+            Command::Query { area } => {
+                return Ok(serde_json::to_value(city.measure(
+                    &area,
+                    self.size,
+                    crate::management::PeopleView {
+                        plots: &self.plots,
+                        employed: &self.employed,
+                        active: &self.active,
+                        trips: &self.completed,
+                        travel_ticks: &self.travel_ticks,
+                        people: &self.people,
+                    },
+                    &self.traffic.net,
+                )?)
+                .unwrap())
+            }
+            Command::UtilityBranch {
+                utility,
+                segment,
+                open,
+            } => {
+                city.utilities.set_branch(utility, segment, open)?;
+                city.solve_utilities(self.size, false);
+                city.revision += 1;
+            }
+            Command::Cancel { plan_id } => city.cancel(plan_id)?,
+            Command::Policy { revision, policy } => city.set_policy(revision, policy)?,
+            Command::Borrow { amount } => city.borrow(amount, self.tick)?,
+            Command::Repay { amount } => city.repay(amount, self.tick)?,
+            Command::Prioritize {
+                plan_id,
+                priority,
+                revision,
+            } => city.prioritize(plan_id, priority, revision)?,
+            Command::State => (),
+            Command::UiState => return Ok(city.ui_state()),
+            Command::Summary => {
+                return Ok(serde_json::json!({"revision":city.revision,"treasury":city.treasury}))
+            }
+            Command::Initialize { .. } | Command::SandboxLayout { .. } => unreachable!(),
+        }
+        let result = city.state_json();
+        if sync {
+            self.sync_management_roads();
+        }
+        Ok(result)
+    }
+
+    fn migrate(&mut self, migration_cap: usize) {
+        use crate::management::Household;
+        let Some(city) = self.management.as_ref() else {
+            return;
+        };
+        if !city.founded || !city.utility_available {
+            return;
+        }
+        let mut used_homes = vec![0; self.kinds.len()];
+        let mut used_jobs = vec![0; self.kinds.len()];
+        for household in &city.households {
+            if household.active {
+                used_homes[household.home] += 1;
+            }
+        }
+        for (id, &[_, work]) in self.plots.iter().enumerate() {
+            if self.active[id] && self.employed[id] {
+                used_jobs[work as usize] += 1;
+            }
+        }
+        let mut available: Vec<_> = city
+            .sites
+            .iter()
+            .enumerate()
+            .filter(|(id, _)| {
+                city.job_capacity(*id) > used_jobs[*id]
+                    && city.utilities.coverage[*id].supplied()
+                    && (if city.services.facilities.contains_key(id) {
+                        city.treasury.saturating_sub(city.committed) >= 120
+                    } else {
+                        city.logistics
+                            .businesses
+                            .get(id)
+                            .map_or(city.economy.employers >= 120, |firm| firm.balance >= 120)
+                    })
+            })
+            .map(|(id, _)| (id, city.job_capacity(id) - used_jobs[id]))
+            .collect();
+        let mut arrivals = Vec::new();
+        let demolition = city.demolition_sites();
+        let mut limit = 12;
+        for (home, site) in city.sites.iter().enumerate() {
+            if limit == 0
+                || self.plots.len() + arrivals.len() * 2 >= 100_000
+                || self.active_count + arrivals.len() * 2 + 2 > migration_cap
+            {
+                break;
+            }
+            if demolition.contains(&home)
+                || site.housing() <= used_homes[home]
+                || available.is_empty()
+                || !city.utilities.coverage[home].supplied()
+            {
+                continue;
+            }
+            let home_node = self.node_for(home) as usize;
+            if self.traffic.net.nodes[home_node].outgoing.is_empty() {
+                continue;
+            }
+            let reachable = self.traffic.net.round_trip_reachable(home_node);
+            for _ in used_homes[home]..site.housing() {
+                if limit == 0 || self.plots.len() + arrivals.len() * 2 >= 100_000 {
+                    break;
+                }
+                let nearest = available
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (work, capacity))| {
+                        *capacity > 0 && reachable[self.node_for(*work) as usize]
+                    })
+                    .min_by_key(|(_, (work, _))| {
+                        (home / self.size).abs_diff(*work / self.size)
+                            + (home % self.size).abs_diff(*work % self.size)
+                    })
+                    .map(|(index, _)| index);
+                let Some(index) = nearest else { break };
+                let work = available[index].0;
+                available[index].1 -= 1;
+                arrivals.push((home, work));
+                limit -= 1;
+            }
+        }
+        for (home, work) in arrivals {
+            let first = self.plots.len();
+            for (job, employed) in [(work, true), (home, false)] {
+                let id = self.plots.len();
+                self.plots.push([home as u16, job as u16]);
+                self.home.push(self.node_for(home));
+                self.work.push(self.node_for(job));
+                self.at.push(self.node_for(home));
+                self.phase.push(
+                    Random(self.seed ^ (id as u32).wrapping_mul(2654435761)).pick(DAY) as u16,
+                );
+                self.balance.push(0);
+                self.employed.push(employed);
+                self.active.push(true);
+                self.active_count += 1;
+                self.attendance.push(0);
+                self.completed.push(0);
+                self.travel_ticks.push(0);
+                let seed = self.seed ^ (id as u32).wrapping_mul(2654435761);
+                self.people.push(if employed {
+                    crate::services::Person::adult(seed)
+                } else {
+                    crate::services::Person::child(seed)
+                });
+                if id >= self.trips.len() {
+                    self.trips.resize_with(id + 1, Trip::default);
+                }
+            }
+            let city = self.management.as_mut().unwrap();
+            city.households.push(Household {
+                id: city.households.len(),
+                home,
+                members: vec![first, first + 1],
+                active: true,
+                unpaid_days: 0,
+            });
+        }
+    }
+
+    fn dispatch_cargo(&mut self) {
+        use crate::logistics::CargoState;
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let old_count = city.logistics.shipments.len();
+        city.prepare_cargo(self.tick, self.size, &self.traffic.net);
+        city.prepare_waste(self.tick, self.size);
+        let mut changed = old_count != city.logistics.shipments.len();
+        let active = city
+            .logistics
+            .active_shipments
+            .iter()
+            .filter(|&&id| city.logistics.shipments[id].state == CargoState::InTransit)
+            .count();
+        let mut slots = 64usize.saturating_sub(active);
+        let mut local = vec![];
+        let pending: Vec<_> = city.logistics.active_shipments.iter().copied().collect();
+        for id in pending {
+            let ship = &mut city.logistics.shipments[id];
+            if !matches!(ship.state, CargoState::Reserved | CargoState::Blocked) || slots == 0 {
+                continue;
+            }
+            if ship.origin == ship.destination {
+                ship.state = CargoState::Reserved;
+                local.push(ship.id);
+                continue;
+            }
+            if ship.id >= self.trips.len() {
+                self.trips.resize_with(ship.id + 1, Trip::default);
+            }
+            let trip = &mut self.trips[ship.id];
+            trip.goal = ship.destination;
+            trip.started = self.tick;
+            if self.traffic.depart(ship.id, ship.origin, trip) {
+                changed = true;
+                ship.state = CargoState::InTransit;
+                ship.departed = Some(self.tick);
+                slots -= 1;
+            } else {
+                if ship.state != CargoState::Blocked {
+                    changed = true;
+                }
+                ship.state = CargoState::Blocked;
+            }
+        }
+        for id in local {
+            city.receive_cargo(id, self.tick);
+        }
+        if changed {
+            city.revision += 1;
+        }
+    }
+
+    fn staff_services(&mut self) {
+        let Some(city) = self.management.as_ref() else {
+            return;
+        };
+        if city.services.facilities.is_empty() {
+            return;
+        }
+        let mut counts = vec![0u32; self.kinds.len()];
+        for (id, &[_, work]) in self.plots.iter().enumerate() {
+            if self.active[id] && self.employed[id] {
+                counts[work as usize] += 1;
+            }
+        }
+        for facility in city.services.facilities.values() {
+            let site = facility.site;
+            if !city.utilities.coverage[site].supplied() {
+                continue;
+            }
+            let node = self.node_for(site);
+            let reachable = self.traffic.net.round_trip_reachable(node as usize);
+            while counts[site] < facility.staff_needed() {
+                let candidate = (0..self.plots.len())
+                    .filter(|&id| {
+                        self.active[id]
+                            && self.people[id].age >= 18
+                            && self.people[id].age < 65
+                            && self.at[id] == self.home[id]
+                            && reachable[self.home[id] as usize]
+                            && !(self.employed[id]
+                                && city
+                                    .services
+                                    .facilities
+                                    .contains_key(&(self.plots[id][1] as usize)))
+                    })
+                    .min_by_key(|&id| {
+                        let home = self.plots[id][0] as usize;
+                        (
+                            self.employed[id],
+                            (home / self.size).abs_diff(site / self.size)
+                                + (home % self.size).abs_diff(site % self.size),
+                        )
+                    });
+                let Some(id) = candidate else { break };
+                if self.employed[id] {
+                    counts[self.plots[id][1] as usize] =
+                        counts[self.plots[id][1] as usize].saturating_sub(1);
+                }
+                self.work[id] = node;
+                self.plots[id][1] = site as u16;
+                self.employed[id] = true;
+                counts[site] += 1;
+            }
+        }
+        if let Some(city) = self.management.as_mut() {
+            for facility in city.services.facilities.values_mut() {
+                facility.staff = counts[facility.site].min(facility.staff_needed());
+                facility.staffed_capacity = if !city.utilities.coverage[facility.site].supplied() {
+                    0
+                } else if facility.kind == crate::services::ServiceKind::Park {
+                    facility.capacity
+                } else {
+                    facility
+                        .capacity
+                        .min(facility.staff * facility.kind.ratio())
+                };
+            }
+        }
+    }
+
+    fn match_jobs(&mut self) {
+        let Some(city) = self.management.as_ref() else {
+            return;
+        };
+        let mut used = vec![0u32; self.kinds.len()];
+        for (id, &[_, work]) in self.plots.iter().enumerate() {
+            if self.active[id] && self.employed[id] {
+                used[work as usize] += 1;
+            }
+        }
+        for id in 0..self.plots.len() {
+            if !self.active[id]
+                || self.employed[id]
+                || !(18..65).contains(&self.people[id].age)
+                || self.at[id] != self.home[id]
+                || self.people[id].appointment.is_some()
+            {
+                continue;
+            }
+            let home = self.plots[id][0] as usize;
+            let reachable = self
+                .traffic
+                .net
+                .round_trip_reachable(self.home[id] as usize);
+            let site = city
+                .sites
+                .iter()
+                .enumerate()
+                .filter(|(site, _)| {
+                    city.job_capacity(*site) > used[*site]
+                        && city.utilities.coverage[*site].supplied()
+                        && reachable[self.node_for(*site) as usize]
+                })
+                .min_by_key(|(site, _)| {
+                    (home / self.size).abs_diff(*site / self.size)
+                        + (home % self.size).abs_diff(*site % self.size)
+                })
+                .map(|(site, _)| site);
+            let Some(site) = site else { continue };
+            self.work[id] = self.node_for(site);
+            self.plots[id][1] = site as u16;
+            self.employed[id] = true;
+            used[site] += 1;
+        }
+    }
+    fn assign_service_visits(&mut self) {
+        use crate::services::{Appointment, ServiceKind};
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let mut workers = vec![0; self.kinds.len()];
+        let mut outstanding = std::collections::BTreeMap::new();
+        for (id, &[_, work]) in self.plots.iter().enumerate() {
+            if !self.active[id] {
+                continue;
+            }
+            if self.employed[id] {
+                workers[work as usize] += 1;
+            }
+            if let Some(a) = &self.people[id].appointment {
+                *outstanding.entry(a.site).or_default() += 1;
+            }
+        }
+        city.services
+            .begin_day(&workers, &city.utilities.coverage, &outstanding);
+        let mut reachable = std::collections::BTreeMap::<usize, Vec<bool>>::new();
+        for (id, person) in self.people.iter_mut().enumerate() {
+            if !self.active[id] {
+                continue;
+            }
+            let student = (6..18).contains(&person.age);
+            let patient = person.health < 85;
+            city.services.students += u32::from(student);
+            city.services.patients += u32::from(patient);
+            if person.appointment.is_some() {
+                if let Some(a) = &person.appointment {
+                    city.services.school_bookings += u32::from(a.kind == ServiceKind::School);
+                    city.services.clinic_bookings += u32::from(a.kind == ServiceKind::Clinic);
+                }
+                continue;
+            }
+            if !student && !patient {
+                continue;
+            }
+            let clinic_available = city
+                .services
+                .facilities
+                .values()
+                .any(|f| f.kind == ServiceKind::Clinic && f.available() > 0);
+            let kind = if patient && (!student || person.health < 75) && clinic_available {
+                ServiceKind::Clinic
+            } else if student && person.health >= 30 {
+                ServiceKind::School
+            } else {
+                ServiceKind::Clinic
+            };
+            let home = self.plots[id][0] as usize;
+            if !city
+                .services
+                .facilities
+                .values()
+                .any(|f| f.kind == kind && f.available() > 0)
+            {
+                continue;
+            }
+            let accessible = reachable.entry(self.home[id] as usize).or_insert_with(|| {
+                self.traffic
+                    .net
+                    .round_trip_reachable(self.home[id] as usize)
+            });
+            let facility = city
+                .services
+                .facilities
+                .values_mut()
+                .filter(|f| {
+                    f.kind == kind
+                        && f.available() > 0
+                        && (home / self.size).abs_diff(f.site / self.size)
+                            + (home % self.size).abs_diff(f.site % self.size)
+                            <= 10
+                        && accessible[city.urban.site_node(f.site, self.size)]
+                })
+                .min_by_key(|f| {
+                    (home / self.size).abs_diff(f.site / self.size)
+                        + (home % self.size).abs_diff(f.site % self.size)
+                });
+            if let Some(f) = facility {
+                f.bookings += 1;
+                if kind == ServiceKind::School {
+                    city.services.school_bookings += 1
+                } else {
+                    city.services.clinic_bookings += 1
+                }
+                person.appointment = Some(Appointment {
+                    site: f.site,
+                    kind,
+                    booked: self.tick,
+                    arrived: None,
+                });
+            }
+        }
+    }
+
+    fn update_wellbeing(&mut self) {
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let loads = self.traffic.lane_snapshot();
+        city.update_environment(self.size, &loads, &self.traffic.net);
+        for (id, person) in self.people.iter_mut().enumerate() {
+            if !self.active[id] {
+                continue;
+            }
+            let home = self.plots[id][0] as usize;
+            let env = &city.services.fields[home];
+            let served = city.utilities.coverage[home].supplied();
+            let exposure = u32::from(env.pollution) / 20
+                + u32::from(env.noise) / 40
+                + if served { 0 } else { 5 };
+            let illness = if (id as u32 + self.tick / 3600).is_multiple_of(17) {
+                18
+            } else {
+                0
+            };
+            person.health = person
+                .health
+                .saturating_add(1)
+                .min(100)
+                .saturating_sub((exposure + illness).min(100) as u8);
+            let commute = if self.completed[id] > 0 {
+                (self.travel_ticks[id] / u64::from(self.completed[id])).min(180) as i32 / 3
+            } else {
+                0
+            };
+            let satisfaction = 85 + i32::from(env.amenity) / 3 + i32::from(env.safety) / 5
+                - i32::from(env.noise) / 2
+                - i32::from(env.pollution) / 2
+                - commute
+                - (env.rent as i32 - 25).max(0) / 2
+                - if served { 0 } else { 20 };
+            person.satisfaction = satisfaction.clamp(0, 100) as u8;
+            if self.tick.is_multiple_of(3600 * 365) {
+                person.age = person.age.saturating_add(1);
+            }
+            if person.age >= 65 && self.at[id] == self.home[id] && self.employed[id] {
+                self.employed[id] = false;
+                self.work[id] = self.home[id];
+                self.plots[id][1] = self.plots[id][0];
+            }
+        }
+        let mut totals = vec![[0u32; 3]; self.kinds.len()];
+        for (id, person) in self.people.iter().enumerate() {
+            if !self.active[id] {
+                continue;
+            }
+            let home = self.plots[id][0] as usize;
+            totals[home][0] += u32::from(person.health);
+            totals[home][1] += u32::from(person.satisfaction);
+            totals[home][2] += 1;
+            if (6..18).contains(&person.age) {
+                city.services.fields[home].students += 1;
+            }
+        }
+        for (field, [health, satisfaction, count]) in city.services.fields.iter_mut().zip(totals) {
+            field.health = health.checked_div(count).unwrap_or(0) as u8;
+            field.satisfaction = satisfaction.checked_div(count).unwrap_or(0) as u8;
+        }
+        city.generate_incidents(self.tick);
+    }
+
+    fn dispatch_emergency(&mut self) {
+        use crate::services::{IncidentKind, IncidentStatus, ServiceKind};
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let mut local = vec![];
+        let mut responders: std::collections::BTreeSet<_> = city
+            .services
+            .incidents
+            .iter()
+            .filter(|i| i.status == IncidentStatus::Responding)
+            .filter_map(|i| i.station)
+            .collect();
+        for incident in city
+            .services
+            .incidents
+            .iter_mut()
+            .filter(|i| i.status == IncidentStatus::Waiting)
+        {
+            let kind = if incident.kind == IncidentKind::Fire {
+                ServiceKind::Fire
+            } else {
+                ServiceKind::Police
+            };
+            let responder = city
+                .services
+                .facilities
+                .values()
+                .filter(|f| {
+                    f.kind == kind
+                        && f.staffed_capacity > 0
+                        && city.utilities.coverage[f.site].supplied()
+                        && !responders.contains(&f.site)
+                })
+                .min_by_key(|f| {
+                    (incident.site / self.size).abs_diff(f.site / self.size)
+                        + (incident.site % self.size).abs_diff(f.site % self.size)
+                });
+            let Some(station) = responder else { continue };
+            let from = city.urban.site_node(station.site, self.size);
+            let goal = city.urban.site_node(incident.site, self.size);
+            if from == goal {
+                local.push(incident.id);
+                incident.station = Some(station.site);
+                continue;
+            }
+            if incident.id >= self.trips.len() {
+                self.trips.resize_with(incident.id + 1, Trip::default);
+            }
+            let trip = &mut self.trips[incident.id];
+            trip.goal = goal;
+            trip.started = self.tick;
+            if self.traffic.depart(incident.id, from, trip) {
+                incident.status = IncidentStatus::Responding;
+                incident.station = Some(station.site);
+                responders.insert(station.site);
+            }
+        }
+        for id in local {
+            city.resolve_incident(id, self.tick);
+        }
+    }
+    fn pay_transit_fare(&mut self, id: usize) {
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let fare = u64::from(city.strategy.policy.transit_fare).min(self.balance[id].max(0) as u64);
+        self.balance[id] -= fare as i64;
+        city.treasury += fare;
+        city.economy
+            .post(self.tick, "households/transit fares", "treasury", fare);
+    }
+    fn start_bus_walk(&mut self, id: usize, from: usize, to: usize) -> bool {
+        use crate::bus::WalkingStage;
+        let Some(city) = self.management.as_mut() else {
+            return false;
+        };
+        let Some(walk) = city.buses.itinerary(from, to, self.size, &self.traffic.net) else {
+            return false;
+        };
+        if walk.stage == WalkingStage::Queued && !city.buses.queue(id, walk.board, walk.alight) {
+            return false;
+        }
+        self.bus_walks.insert(id, walk);
+        true
+    }
+
+    fn advance_bus_walks(&mut self) {
+        use crate::bus::WalkingStage;
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let mut finished = vec![];
+        for (&id, walk) in &mut self.bus_walks {
+            match walk.stage {
+                WalkingStage::ToStop => {
+                    walk.remaining = walk.remaining.saturating_sub(1);
+                    if walk.remaining == 0 && city.buses.queue(id, walk.board, walk.alight) {
+                        walk.stage = WalkingStage::Queued;
+                    }
+                }
+                WalkingStage::FromStop => {
+                    walk.remaining = walk.remaining.saturating_sub(1);
+                    if walk.remaining == 0 {
+                        finished.push(id);
+                    }
+                }
+                WalkingStage::Queued => (),
+            }
+        }
+        for id in finished {
+            self.bus_walks.remove(&id);
+            self.at[id] = self.trips[id].goal as u16;
+            self.completed[id] += 1;
+            self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+            self.pay_transit_fare(id);
+        }
+    }
+
+    fn sample_walks(&mut self, view: [f32; 4]) {
+        use crate::bus::WalkingStage;
+        self.visible_walkers.clone_from(&self.rail.people);
+        let Some(city) = self.management.as_ref() else {
+            return;
+        };
+        for (&id, walk) in &self.bus_walks {
+            if self.visible_walkers.len() >= 512 {
+                break;
+            }
+            let (from, to, t) = match walk.stage {
+                WalkingStage::ToStop => (
+                    walk.origin,
+                    walk.board,
+                    1. - walk.remaining as f32 / walk.before.max(1) as f32,
+                ),
+                WalkingStage::FromStop => (
+                    walk.alight,
+                    walk.destination,
+                    1. - walk.remaining as f32 / walk.after.max(1) as f32,
+                ),
+                WalkingStage::Queued => {
+                    if city
+                        .buses
+                        .routes
+                        .iter()
+                        .any(|route| route.onboard.contains(&id))
+                    {
+                        continue;
+                    }
+                    (walk.board, walk.board, 0.)
+                }
+            };
+            let a = self.traffic.net.nodes[from].pos;
+            let b = self.traffic.net.nodes[to].pos;
+            let x = a.0 as f32 + (b.0 - a.0) as f32 * t + 7.;
+            let z = a.1 as f32 + (b.1 - a.1) as f32 * t + 4.;
+            let dx = x - view[0];
+            let dz = z - view[1];
+            if (dx - dz).abs() < view[2] * 1.42 + 60. && (dx + dz).abs() < view[3] * 2.84 + 200. {
+                self.visible_walkers.push([
+                    id as f32,
+                    x,
+                    z,
+                    1.2,
+                    if walk.stage == WalkingStage::Queued {
+                        1.
+                    } else {
+                        0.
+                    },
+                ]);
+            }
+        }
+    }
+
+    fn dispatch_buses(&mut self) {
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        for route in &mut city.buses.routes {
+            if route.moving
+                || self.tick < route.next_departure
+                || route.queues.iter().all(|q| q.is_empty())
+            {
+                continue;
+            }
+            let from = route.stops[route.at];
+            let goal = route.stops[1 - route.at];
+            if route.id >= self.trips.len() {
+                self.trips.resize_with(route.id + 1, Trip::default);
+            }
+            let trip = &mut self.trips[route.id];
+            trip.goal = goal;
+            trip.started = self.tick;
+            if self.traffic.depart(route.id, from, trip) {
+                let count = route.capacity.min(route.queues[route.at].len());
+                route.onboard.extend(route.queues[route.at].drain(..count));
+                route.boarded += count as u64;
+                route.moving = true;
+                route.blocked = false;
+            } else {
+                route.blocked = true;
+                route.next_departure = self.tick + 20;
+            }
+        }
+    }
+    fn settle_day(&mut self) {
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let mut wages = 0;
+        let mut attendance = std::collections::BTreeMap::<usize, u64>::new();
+        let mut firm_wages = std::collections::BTreeMap::<usize, u64>::new();
+        let mut rents = 0;
+        let mut sales = 0;
+        let mut taxes = 0;
+        for (id, ticks) in self.attendance.iter_mut().enumerate() {
+            if !self.active[id] {
+                continue;
+            }
+            let site = self.plots[id][1] as usize;
+            *attendance.entry(site).or_default() += u64::from(*ticks);
+            let owed = u64::from(*ticks) * 120 / HALF_DAY as u64;
+            let wage = if city.services.facilities.contains_key(&site) {
+                let paid = owed.min(city.treasury.saturating_sub(city.committed));
+                city.treasury -= paid;
+                if let Some(f) = city.services.facilities.get_mut(&site) {
+                    f.operating += paid;
+                }
+                city.economy
+                    .post(self.tick, "treasury", "public service staff", paid);
+                paid
+            } else if let Some(firm) = city.logistics.businesses.get_mut(&site) {
+                let paid = owed.min(firm.balance);
+                firm.balance -= paid;
+                *firm_wages.entry(site).or_default() += paid;
+                paid
+            } else {
+                let paid = owed.min(city.economy.employers);
+                city.economy.employers -= paid;
+                wages += paid;
+                paid
+            };
+            self.balance[id] += wage as i64;
+            *ticks = 0;
+            let tax = wage * u64::from(city.strategy.policy.tax_rate) / 100;
+            self.balance[id] -= tax as i64;
+            city.treasury += tax;
+            taxes += tax;
+        }
+        for household in &mut city.households {
+            if !household.active {
+                continue;
+            }
+            let id = household.members[0];
+            let due = u64::from(city.services.fields[household.home].rent.max(10));
+            let rent = (self.balance[id].max(0) as u64).min(due);
+            self.balance[id] -= rent as i64;
+            if let Some(owner) = city.sites[household.home]
+                .owner
+                .and_then(|id| city.logistics.businesses.get_mut(&id))
+            {
+                owner.balance += rent;
+                city.economy.post(
+                    self.tick,
+                    "households",
+                    &format!("business/{}", owner.site),
+                    rent,
+                );
+            } else {
+                city.economy.landlords += rent;
+                rents += rent;
+            }
+            household.unpaid_days = if rent == due {
+                0
+            } else {
+                household.unpaid_days + 1
+            };
+            let home = household.home;
+            let market = city
+                .logistics
+                .businesses
+                .values_mut()
+                .filter(|firm| {
+                    firm.kind == crate::logistics::BusinessKind::Market && firm.goods > 0
+                })
+                .min_by_key(|firm| {
+                    (firm.site / self.size).abs_diff(home / self.size)
+                        + (firm.site % self.size).abs_diff(home % self.size)
+                });
+            if let Some(market) = market {
+                if self.balance[id] >= 15 {
+                    self.balance[id] -= 15;
+                    market.goods -= 1;
+                    market.balance += 15;
+                    market.sold += 1;
+                    city.logistics.goods_sold += 1;
+                    city.economy.post(
+                        self.tick,
+                        "households",
+                        &format!("business/{}", market.site),
+                        15,
+                    );
+                }
+            } else if city
+                .logistics
+                .businesses
+                .values()
+                .all(|b| b.kind != crate::logistics::BusinessKind::Market)
+            {
+                let purchase = (self.balance[id].max(0) as u64).min(15);
+                self.balance[id] -= purchase as i64;
+                city.economy.shops += purchase;
+                sales += purchase;
+            }
+        }
+        for (site, amount) in firm_wages {
+            city.economy
+                .post(self.tick, &format!("business/{site}"), "households", amount);
+        }
+        city.produce(&attendance);
+        city.generate_and_process_waste(self.tick);
+        for site in &mut city.sites {
+            if site.kind >= 0 {
+                site.condition = site.condition.saturating_sub(1);
+            }
+        }
+        let employed = self
+            .employed
+            .iter()
+            .zip(&self.active)
+            .filter(|&(&a, &b)| a && b)
+            .count() as u32;
+        city.private_invest(self.tick, self.size, employed, &self.traffic.net);
+        for (from, to, amount) in [
+            ("employers", "households", wages),
+            ("households", "landlords", rents),
+            ("households", "retail", sales),
+            ("households", "treasury", taxes),
+        ] {
+            city.economy.post(self.tick, from, to, amount);
+        }
+    }
+    fn depart_households(&mut self) {
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let mut savings = 0;
+        let demolition = city.demolition_sites();
+        let mut occupancy = vec![0u32; self.kinds.len()];
+        for household in &city.households {
+            if household.active {
+                occupancy[household.home] += 1;
+            }
+        }
+        for household in &mut city.households {
+            if !household.active
+                || household.unpaid_days < 3
+                || !household
+                    .members
+                    .iter()
+                    .all(|&id| self.at[id] == self.home[id] && self.balance[id] >= 0)
+            {
+                continue;
+            }
+            let alternative = city
+                .sites
+                .iter()
+                .enumerate()
+                .filter(|(site, lot)| {
+                    !demolition.contains(site)
+                        && lot.housing() > occupancy[*site]
+                        && city.utilities.coverage[*site].supplied()
+                        && city.services.fields[*site].rent
+                            < city.services.fields[household.home].rent
+                })
+                .filter(|(site, _)| {
+                    let node = city.urban.site_node(*site, self.size);
+                    let reachable = self.traffic.net.round_trip_reachable(node);
+                    household
+                        .members
+                        .iter()
+                        .all(|&id| !self.employed[id] || reachable[self.work[id] as usize])
+                })
+                .min_by_key(|(site, _)| city.services.fields[*site].rent)
+                .map(|(id, _)| id);
+            if let Some(site) = alternative {
+                occupancy[household.home] -= 1;
+                occupancy[site] += 1;
+                household.home = site;
+                household.unpaid_days = 0;
+                let node = city.urban.site_node(site, self.size) as u16;
+                for &id in &household.members {
+                    self.home[id] = node;
+                    self.plots[id][0] = site as u16;
+                    if !self.employed[id] {
+                        self.work[id] = node;
+                        self.plots[id][1] = site as u16;
+                    }
+                }
+                city.revision += 1;
+                continue;
+            }
+            for &id in &household.members {
+                self.active[id] = false;
+                self.active_count -= 1;
+                savings += self.balance[id].max(0) as u64;
+                self.balance[id] = 0;
+            }
+            household.active = false;
+            city.revision += 1;
+        }
+        city.economy.departed += savings;
+        city.economy
+            .post(self.tick, "households", "departed households", savings);
+    }
+    pub fn recycler_staff(&self) -> u32 {
+        let Some(city) = self.management.as_ref() else {
+            return 0;
+        };
+        if !city.sites.iter().any(|s| s.kind == 2) {
+            return 0;
+        }
+        (0..self.plots.len())
+            .filter(|&id| {
+                let site = self.plots[id][1] as usize;
+                self.active[id]
+                    && self.employed[id]
+                    && self.at[id] == self.work[id]
+                    && city.sites[site].kind == 2
+                    && city.utilities.coverage[site].supplied()
+                    && city.sites[site].condition >= 50
+            })
+            .count() as u32
+    }
+    pub fn space_staff(&self) -> std::collections::BTreeMap<usize, u32> {
+        let mut staff = std::collections::BTreeMap::new();
+        let Some(city) = self.management.as_ref() else {
+            return staff;
+        };
+        if !city.sites.iter().any(|s| matches!(s.kind, 8 | 23)) {
+            return staff;
+        }
+        for id in 0..self.plots.len() {
+            let site = self.plots[id][1] as usize;
+            if self.active[id]
+                && self.employed[id]
+                && self.at[id] == self.work[id]
+                && self.people[id].skill >= 100
+                && matches!(city.sites[site].kind, 8 | 23)
+                && city.utilities.coverage[site].supplied()
+                && city.sites[site].condition >= 50
+            {
+                *staff.entry(site).or_default() += 1;
+            }
+        }
+        staff
+    }
+    pub fn approve_launch(&mut self, proposal: crate::management::Proposal) -> Result<(), String> {
+        let city = self.management.as_mut().ok_or("City not initialized")?;
+        let baseline = city.measure(
+            &proposal.directive.area,
+            self.size,
+            crate::management::PeopleView {
+                plots: &self.plots,
+                employed: &self.employed,
+                active: &self.active,
+                trips: &self.completed,
+                travel_ticks: &self.travel_ticks,
+                people: &self.people,
+            },
+            &self.traffic.net,
+        )?;
+        city.approve(proposal, self.size, self.tick, baseline)
+    }
+    pub fn clock(&self) -> u32 {
+        self.tick
+    }
+    pub fn motion_layout(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.seed.hash(&mut hash);
+        self.kinds.hash(&mut hash);
+        self.road_modes.hash(&mut hash);
+        self.active_count.hash(&mut hash);
+        self.plots.len().hash(&mut hash);
+        if let Some(city) = &self.management {
+            city.id.hash(&mut hash);
+            city.greenfield.hash(&mut hash);
+            city.serviced.hash(&mut hash);
+            if let Some(terrain) = &city.terrain {
+                terrain.seed.hash(&mut hash);
+                terrain.closed.hash(&mut hash);
+                terrain.corridors.len().hash(&mut hash);
+            }
+            for route in &city.buses.routes {
+                (route.id, route.stops, route.headway, route.capacity).hash(&mut hash);
+            }
+        }
+        hash.finish()
+    }
+    pub fn world_seed(&self) -> u32 {
+        self.seed
+    }
+    pub fn world_size(&self) -> usize {
+        self.size
+    }
+    pub fn resident_count(&self) -> usize {
+        self.active_count
+    }
+    pub fn align_clock(&mut self, tick: u32) {
+        self.tick = tick;
+        self.report[0] = tick as f64;
+    }
+    pub fn total_funds(&self) -> i64 {
+        let Some(c) = self.management.as_ref() else {
+            return self.balance.iter().sum();
+        };
+        let e = &c.economy;
+        let l = &c.logistics;
+        (c.treasury
+            + e.employers
+            + e.landlords
+            + e.shops
+            + e.contractors
+            + e.departed
+            + l.external_cash
+            + l.escrow
+            + l.private_escrow
+            + l.businesses.values().map(|b| b.balance).sum::<u64>()
+            + c.strategy.bank
+            + c.strategy.grant_fund) as i64
+            + self.balance.iter().sum::<i64>()
+    }
+    pub fn report(&self) -> &[f64] {
+        &self.report
+    }
+    pub fn matches(&self, size: usize, count: usize) -> bool {
+        let length = self.plots.len();
+        self.size == size
+            && self.active_count == count
+            && count == self.active.iter().filter(|&&active| active).count()
+            && self.home.len() == length
+            && self.work.len() == length
+            && self.at.len() == length
+            && self.trips.len() >= length
+            && self.balance.len() == length
+            && self.phase.len() == length
+            && self.report.len() == 52
+            && self.kinds.len() == size * size
+            && self.employed.len() == length
+            && self.active.len() == length
+            && self.attendance.len() == length
+            && self.completed.len() == length
+            && self.travel_ticks.len() == length
+            && self.people.len() == length
+    }
+    pub fn lot_counts(&self, output: &mut Vec<[u32; 2]>) {
+        output.clear();
+        output.resize(self.size * self.size, [0; 2]);
+        for (id, &[home, work]) in self.plots.iter().enumerate() {
+            if !self.active[id] {
+                continue;
+            }
+            output[home as usize][0] += 1;
+            if self.employed[id] {
+                output[work as usize][1] += 1;
+            }
+        }
+    }
+
+    pub fn step(&mut self, view: [f32; 4]) -> &[f64] {
+        self.step_with_habitat(view, 100_000, true)
+    }
+    pub fn step_with_habitat(
+        &mut self,
+        view: [f32; 4],
+        migration_cap: usize,
+        habitat_operational: bool,
+    ) -> &[f64] {
+        let management = !self
+            .management
+            .as_ref()
+            .is_some_and(|city| city.urban.sandbox);
+        self.step_with_management(view, migration_cap, habitat_operational, management)
+    }
+    // A detached presentation copy keeps its streets and commissioned sites
+    // fixed while their occupants, vehicles and signals move at viewing speed.
+    pub fn step_motion(&mut self, view: [f32; 4]) -> &[f64] {
+        self.step_with_management(view, 0, true, false)
+    }
+    fn step_with_management(
+        &mut self,
+        view: [f32; 4],
+        migration_cap: usize,
+        habitat_operational: bool,
+        advance_management: bool,
+    ) -> &[f64] {
+        if advance_management && self.tick.is_multiple_of(150) {
+            if let Some(city) = self.management.as_mut() {
+                city.operate_utilities(self.tick, self.size);
+            }
+        }
+        if advance_management && self.tick.is_multiple_of(60) {
+            self.depart_households();
+            self.staff_services();
+            self.match_jobs();
+            self.dispatch_emergency();
+            self.dispatch_cargo();
+            let launch_ready = if habitat_operational
+                && self.management.as_ref().is_some_and(|city| {
+                    city.plans.iter().flat_map(|p| &p.projects).any(|p| {
+                        p.work == crate::management::Work::Launch
+                            && !matches!(
+                                p.status,
+                                crate::management::Status::Complete
+                                    | crate::management::Status::Cancelled
+                            )
+                    })
+                }) {
+                self.space_staff()
+                    .into_iter()
+                    .filter_map(|(site, count)| (count >= 2).then_some(site))
+                    .collect()
+            } else {
+                std::collections::BTreeSet::new()
+            };
+            if let Some(city) = self.management.as_mut() {
+                let roads = city.serviced.clone();
+                let modes = city.road_modes.clone();
+                let flooded_roads = city.terrain.as_ref().map(|t| t.closed.clone());
+                let corridors = city.terrain.as_ref().map(|t| t.corridors.len());
+                let urban_revision = city.urban.revision;
+                let changed = city.advance(self.tick, self.size, &launch_ready);
+                let network_changed = roads != city.serviced
+                    || modes != city.road_modes
+                    || flooded_roads != city.terrain.as_ref().map(|t| t.closed.clone())
+                    || corridors != city.terrain.as_ref().map(|t| t.corridors.len())
+                    || urban_revision != city.urban.revision;
+                if changed {
+                    city.open_businesses(self.tick);
+                    for (kind, site) in self.kinds.iter_mut().zip(&city.sites) {
+                        *kind = site.kind;
+                    }
+                }
+                if network_changed {
+                    self.sync_management_roads();
+                }
+                if habitat_operational && (changed || (self.tick as usize).is_multiple_of(DAY)) {
+                    self.migrate(migration_cap);
+                }
+            }
+        } else if self.tick.is_multiple_of(60) {
+            self.dispatch_emergency();
+            self.dispatch_cargo();
+        }
+        self.advance_bus_walks();
+        if self.tick.is_multiple_of(10) {
+            self.dispatch_buses();
+        }
         let now = self.tick as usize % DAY;
-        let count = self.at.len();
+        let count = self.active_count;
         self.arrivals.clear();
         self.rail.step(self.tick, view, &mut self.arrivals);
+        let rail_arrivals = self.arrivals.len();
         for (hold, &phase) in self.traffic.protected.iter_mut().zip(&self.rail.crossings) {
             *hold = phase > 0;
         }
         self.traffic
             .step(self.tick, &mut self.trips, &mut self.arrivals);
 
-        for &id in &self.arrivals {
+        let mut bus_arrivals = vec![];
+        let mut fare_payers = vec![];
+        for (arrival_index, &id) in self.arrivals.iter().enumerate() {
+            if id >= crate::logistics::FREIGHT_BASE {
+                if let Some(city) = self.management.as_mut() {
+                    match (id - crate::logistics::FREIGHT_BASE) % 3 {
+                        0 => city.receive_cargo(id, self.tick),
+                        1 => city.buses.arrive(id, self.tick, &mut bus_arrivals),
+                        _ => city.resolve_incident(id, self.tick),
+                    }
+                }
+                continue;
+            }
             self.at[id] = self.trips[id].goal as u16;
+            self.completed[id] += 1;
+            self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+            if arrival_index < rail_arrivals {
+                fare_payers.push(id);
+            }
+        }
+        for id in bus_arrivals {
+            if let Some(walk) = self.bus_walks.get_mut(&id) {
+                if !walk.next_stops.is_empty() {
+                    walk.board = walk.alight;
+                    walk.alight = walk.next_stops.remove(0);
+                    walk.stage = crate::bus::WalkingStage::ToStop;
+                    walk.remaining = 0;
+                    if let Some(city) = self.management.as_mut() {
+                        city.buses.transfers += 1;
+                    }
+                    continue;
+                }
+                if walk.after > 0 {
+                    walk.stage = crate::bus::WalkingStage::FromStop;
+                    walk.remaining = walk.after;
+                    continue;
+                }
+            }
+            self.bus_walks.remove(&id);
+            self.at[id] = self.trips[id].goal as u16;
+            self.completed[id] += 1;
+            self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+            fare_payers.push(id);
+        }
+        for id in fare_payers {
+            self.pay_transit_fare(id);
         }
         let (mut moving, mut working, mut net) = (0usize, 0usize, 0i64);
-        for i in 0..count {
-            let shift = (now + self.phase[i] as usize) % DAY < HALF_DAY;
-            let dest = if shift { self.work[i] } else { self.home[i] };
+        for i in 0..self.at.len() {
+            if !self.active[i] {
+                continue;
+            }
+            let mut appointment_dest = None;
+            if let Some(appointment) = self
+                .management
+                .as_ref()
+                .and(self.people[i].appointment.as_mut())
+            {
+                let dest = self.management.as_ref().map_or_else(
+                    || crate::utilities::node_for(appointment.site, self.size),
+                    |city| city.site_node(appointment.site, self.size),
+                ) as u16;
+                appointment_dest = Some(dest);
+                if self.at[i] == dest
+                    && self
+                        .management
+                        .as_ref()
+                        .is_some_and(|city| city.utilities.coverage[appointment.site].supplied())
+                {
+                    let arrived = *appointment.arrived.get_or_insert(self.tick);
+                    let duration = if appointment.kind == crate::services::ServiceKind::School {
+                        180
+                    } else {
+                        60
+                    };
+                    if self.tick - arrived >= duration {
+                        let site = appointment.site;
+                        let kind = appointment.kind;
+                        if let Some(city) = self.management.as_mut() {
+                            city.services.finish_visit(site, kind);
+                        }
+                        let person = &mut self.people[i];
+                        if kind == crate::services::ServiceKind::School {
+                            person.skill = person.skill.saturating_add(1);
+                            person.school_visits += 1;
+                        }
+                        if kind == crate::services::ServiceKind::Clinic {
+                            person.health = person.health.saturating_add(18).min(100);
+                            person.clinic_visits += 1;
+                        }
+                        person.appointment = None;
+                        appointment_dest = None;
+                    }
+                }
+            }
+            let shift = appointment_dest.is_none()
+                && self.employed[i]
+                && (now + self.phase[i] as usize) % DAY < HALF_DAY;
+            let dest = appointment_dest.unwrap_or(if shift { self.work[i] } else { self.home[i] });
             let node = self.at[i];
             if node != TRAVELLING && node != dest {
-                let trip = &mut self.trips[i];
-                trip.goal = dest as usize;
-                trip.started = self.tick;
-                trip.wait = 0;
+                self.trips[i].goal = dest as usize;
+                self.trips[i].started = self.tick;
+                self.trips[i].wait = 0;
                 let [home, work] = self.plots[i];
                 let (start, end) = if shift { (home, work) } else { (work, home) };
-                if (i % 4 != 0 && self.rail.depart(i, start, end, self.tick, shift))
-                    || self.traffic.depart(i, node as usize, trip)
+                if self.start_bus_walk(i, node as usize, dest as usize)
+                    || (appointment_dest.is_none()
+                        && i % 4 != 0
+                        && self.management.as_ref().is_none_or(|city| !city.greenfield)
+                        && node == if shift { self.home[i] } else { self.work[i] }
+                        && self.rail.depart(i, start, end, self.tick, shift))
+                    || self.traffic.depart(i, node as usize, &mut self.trips[i])
                 {
                     self.at[i] = TRAVELLING
                 }
@@ -132,21 +1847,68 @@ impl Population {
             let wage = if self.at[i] == TRAVELLING {
                 moving += 1;
                 -1
-            } else if shift && self.at[i] == dest {
+            } else if shift
+                && habitat_operational
+                && self.at[i] == dest
+                && self.management.as_ref().is_none_or(|city| {
+                    city.utilities.coverage[self.plots[i][1] as usize].supplied()
+                })
+            {
                 working += 1;
+                if advance_management && self.management.is_some() {
+                    self.attendance[i] += 1;
+                }
                 4
             } else {
                 -1
             };
-            self.balance[i] = self.balance[i].wrapping_add(wage);
-            net += i64::from(self.balance[i]);
+            if self.management.is_none() {
+                self.balance[i] = self.balance[i].wrapping_add(wage);
+            }
+            net += self.balance[i];
         }
         self.tick += 1;
+        if advance_management
+            && self.management.is_some()
+            && (self.tick as usize).is_multiple_of(DAY)
+        {
+            self.settle_day();
+            self.update_wellbeing();
+            if !habitat_operational {
+                for (person, active) in self.people.iter_mut().zip(&self.active) {
+                    if *active {
+                        person.health = person.health.saturating_sub(10);
+                        person.satisfaction = person.satisfaction.saturating_sub(12);
+                    }
+                }
+            }
+            self.assign_service_visits();
+            if let Some(city) = self.management.as_mut() {
+                let employed = self
+                    .active
+                    .iter()
+                    .zip(&self.employed)
+                    .filter(|&(&a, &b)| a && b)
+                    .count() as u32;
+                let satisfaction = self
+                    .people
+                    .iter()
+                    .zip(&self.active)
+                    .filter(|(_, active)| **active)
+                    .map(|(p, _)| u32::from(p.satisfaction))
+                    .sum::<u32>()
+                    .checked_div(self.active_count as u32)
+                    .unwrap_or(0);
+                city.record_day(self.tick, self.active_count as u32, employed, satisfaction);
+            }
+            net = self.balance.iter().sum();
+        }
+        self.sample_walks(view);
         let t = &mut self.traffic;
         t.sample(view);
         let lanes = t.net.links.len() - t.net.closed;
         let nodes = t.net.nodes.len();
-        let bytes = count * (16 + std::mem::size_of::<Trip>()) + t.storage();
+        let bytes = count * (27 + std::mem::size_of::<Trip>()) + t.storage();
         self.report[..30].copy_from_slice(&[
             self.tick as f64,
             count as f64,
@@ -167,7 +1929,7 @@ impl Population {
             t.travel_ticks as f64,
             t.visible.len() as f64,
             DAY as f64,
-            self.rail.people.len() as f64,
+            self.visible_walkers.len() as f64,
             self.rail.fleet.len() as f64,
             self.rail.active() as f64,
             self.rail.queued as f64,
@@ -180,7 +1942,7 @@ impl Population {
             t.elevated as f64,
         ]);
         self.report[30..37].copy_from_slice(&self.rail.focus);
-        self.report[37..].copy_from_slice(&[
+        self.report[37..44].copy_from_slice(&[
             self.rail.line as f64,
             self.rail.transfers as f64,
             self.rail.through_jobs as f64,
@@ -189,6 +1951,259 @@ impl Population {
             t.yields as f64,
             t.ramps as f64,
         ]);
+        if let Some(city) = &self.management {
+            use crate::logistics::CargoState;
+            let ships = city
+                .logistics
+                .active_shipments
+                .iter()
+                .map(|&id| &city.logistics.shipments[id]);
+            let (mut active, mut blocked, mut units) = (0, 0, 0);
+            for ship in ships {
+                if ship.state == CargoState::InTransit {
+                    active += 1;
+                    units += ship.quantity;
+                }
+                if ship.state == CargoState::Blocked {
+                    blocked += 1;
+                }
+            }
+            self.report[44] = active as f64;
+            self.report[45] = city.logistics.delivered_shipments as f64;
+            self.report[46] = blocked as f64;
+            self.report[47] = units as f64;
+            self.report[48] = city
+                .buses
+                .routes
+                .iter()
+                .map(|r| r.queues[0].len() + r.queues[1].len())
+                .sum::<usize>() as f64;
+            self.report[49] = city
+                .buses
+                .routes
+                .iter()
+                .map(|r| r.onboard.len())
+                .sum::<usize>() as f64;
+            self.report[50] = city.buses.routes.iter().map(|r| r.completed).sum::<u64>() as f64;
+            self.report[51] = city.buses.routes.len() as f64;
+        }
         &self.report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::management::Command;
+
+    // Synthetic stress fixture: identical 100k commuters, followed by a live
+    // geometric extension and a portion of workplaces reassigned to its pads.
+    #[test]
+    #[ignore = "release-mode 100k motion benchmark"]
+    fn hybrid_100k_motion_benchmark() {
+        use crate::management::{City, Directive, Metrics};
+        let size = 128;
+        let mut kinds = vec![-1; size * size];
+        for (site, kind) in kinds.iter_mut().enumerate() {
+            if site % size < 56 {
+                *kind = (site % 3 != 0) as i8;
+            }
+        }
+        let mut population = Population::new(100_000, 1842, size, &kinds);
+        let mut city = City::new(
+            "stress".into(),
+            true,
+            &kinds,
+            vec![1; kinds.len()],
+            vec![false; kinds.len()],
+            population.road_modes.clone(),
+        )
+        .unwrap();
+        city.greenfield = true;
+        city.treasury = 2_000_000;
+        let grid = crate::roads::Network::new(size);
+        city.serviced = (0..crate::plan::segments(size))
+            .filter(|&id| {
+                let link = &grid.links[4 + 2 * id];
+                grid.nodes[link.from].pos.0 <= -100 && grid.nodes[link.to].pos.0 <= -100
+            })
+            .collect();
+        population.management = Some(city);
+        population.sync_management_roads();
+        let measure = |population: &mut Population, ticks| {
+            let mut samples = Vec::with_capacity(ticks);
+            for _ in 0..ticks {
+                let start = std::time::Instant::now();
+                let report = population.step_motion([44., 44., 1200., 800.]);
+                samples.push(start.elapsed().as_secs_f64() * 1000.);
+                assert_eq!(report[1], 100_000.);
+                assert_eq!(report[2] + report[3] + report[4], report[1]);
+            }
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "p95_ms={:.3} nodes={} lanes={} estimated_bytes={} moving={} completed={}",
+                samples[ticks * 95 / 100 - 1],
+                population.report[8],
+                population.report[9],
+                population.report[7],
+                population.report[3],
+                population.report[11]
+            );
+            samples[ticks * 95 / 100 - 1]
+        };
+        println!("legacy core");
+        let baseline = measure(&mut population, 3600);
+        let city = population.management.as_mut().unwrap();
+        let directive: Directive = serde_json::from_value(serde_json::json!({
+            "area":{"id":"new-sector","name":"New sector","polygon":[[0,-450],[800,-450],[800,350],[0,350]]},
+            "family":"transport","target":1,"levels":1,"budget":1500000,"priority":3,"reserve_service":false,"zone":[],"roads":[],"road_mode":0
+        })).unwrap();
+        let settings = serde_json::from_value(serde_json::json!({"style":"hybrid","seed":1842,"block_size":2,"rotation":0,"variants":3})).unwrap();
+        let candidate =
+            crate::urban_layout::generate(city, directive.clone(), settings, size, population.tick)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.proposal.blockers.is_empty())
+                .unwrap();
+        let access = candidate.proposal.projects[0].id;
+        crate::urban_design::approve(
+            city,
+            directive,
+            settings,
+            candidate,
+            size,
+            population.tick,
+            Metrics::default(),
+        )
+        .unwrap();
+        city.urban.commission_access(access, size, 0);
+        // Fixture commissioning bypasses economic time, and retains all live traffic IDs.
+        let parcels: Vec<_> = city
+            .urban
+            .parcels
+            .values()
+            .map(|p| (p.site, p.entrance))
+            .collect();
+        assert!(!parcels.is_empty());
+        assert!(city.urban.streets.iter().all(|s| s.commissioned));
+        let street_count = city.urban.streets.len();
+        population.sync_management_roads();
+        for id in (0..100_000).step_by(100) {
+            let (site, entrance) = parcels[id % parcels.len()];
+            population.work[id] = entrance as u16;
+            population.plots[id][1] = site as u16;
+        }
+        println!(
+            "hybrid expansion streets={street_count} parcels={}",
+            parcels.len()
+        );
+        let hybrid = measure(&mut population, 3600);
+        println!("p95_change_percent={:.2}", (hybrid / baseline - 1.) * 100.);
+        assert!(population.completed.iter().sum::<u32>() > 0);
+    }
+
+    #[test]
+    fn an_unaffordable_household_can_depart_without_reusing_person_ids() {
+        let mut kinds = vec![-1; 144];
+        kinds[0] = 0;
+        kinds[1] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population
+            .management_command(Command::Initialize {
+                id: "departures".into(),
+                founded: true,
+                levels: vec![1; 144],
+                locks: vec![false; 144],
+                view_only: false,
+            })
+            .unwrap();
+        let city = population.management.as_mut().unwrap();
+        city.economy.employers = 0;
+        for firm in city.logistics.businesses.values_mut() {
+            firm.balance = 0;
+        }
+        city.economy.initial_total -= 2_000_000;
+        for household in &mut city.households {
+            household.unpaid_days = 3;
+        }
+        population.at.clone_from(&population.home);
+        population.depart_households();
+        assert_eq!(population.active_count, 0);
+        assert_eq!(population.plots.len(), 2);
+        assert!(population
+            .management
+            .as_ref()
+            .unwrap()
+            .households
+            .iter()
+            .all(|h| !h.active));
+        assert!(population.matches(12, 0));
+        let report = population.step([44., 44., 300., 300.]);
+        assert_eq!(report[1], 0.);
+        assert_eq!(report[6], 0.);
+    }
+    #[test]
+    fn two_shuttles_transfer_real_passengers_without_losing_ids() {
+        let mut kinds = vec![-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population
+            .management_command(Command::Initialize {
+                id: "transfers".into(),
+                founded: true,
+                levels: vec![1; 144],
+                locks: vec![false; 144],
+                view_only: false,
+            })
+            .unwrap();
+        let city = population.management.as_mut().unwrap();
+        city.buses.open([0, 2], 80, 24, 0);
+        city.buses.open([2, 4], 80, 24, 0);
+        for _ in 0..7200 {
+            population.step([44., 44., 500., 500.]);
+        }
+        let city = population.management.as_ref().unwrap();
+        assert!(city.buses.transfers > 0);
+        assert!(city.buses.routes.iter().all(|r| r.completed > 0));
+        assert!(population.active_count >= 2);
+        assert!(population.active[0] && population.active[1]);
+        assert!(city
+            .buses
+            .routes
+            .iter()
+            .all(|r| r.boarded - r.completed == r.onboard.len() as u64));
+    }
+
+    #[test]
+    fn shorter_actual_commutes_improve_resident_satisfaction() {
+        let scenario = |work: usize| {
+            let mut kinds = vec![-1; 144];
+            kinds[0] = 0;
+            kinds[work] = 1;
+            let mut population = Population::new(12, 1842, 12, &kinds);
+            population
+                .management_command(Command::Initialize {
+                    id: "commutes".into(),
+                    founded: true,
+                    levels: vec![1; 144],
+                    locks: vec![false; 144],
+                    view_only: false,
+                })
+                .unwrap();
+            for _ in 0..7200 {
+                population.step([44., 44., 500., 500.]);
+            }
+            let satisfaction: u32 = population
+                .people
+                .iter()
+                .map(|p| u32::from(p.satisfaction))
+                .sum();
+            (satisfaction, population.travel_ticks.iter().sum::<u64>())
+        };
+        let short = scenario(1);
+        let long = scenario(143);
+        assert!(short.1 < long.1);
+        assert!(short.0 > long.0);
     }
 }

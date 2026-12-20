@@ -84,7 +84,9 @@ export function environment(scene: T.Scene, size: number) {
     new T.MeshLambertMaterial({ color: 0xb26a4c }),
   );
   // Procedural desert beyond the buildable plots. The outer highway is a rounded rectangle.
+  const undeveloped = { value: 0 };
   ground.material.onBeforeCompile = (s) => {
+    s.uniforms.undeveloped = undeveloped;
     s.vertexShader =
       "varying vec2 desert;\n" +
       s.vertexShader.replace(
@@ -92,7 +94,8 @@ export function environment(scene: T.Scene, size: number) {
         "#include <begin_vertex>\n desert=vec2(position.x,-position.y);",
       );
     s.fragmentShader =
-      `varying vec2 desert;
+      `uniform float undeveloped;
+ varying vec2 desert;
  float hash(vec2 p){return fract(52.982*fract(dot(p,vec2(.06711,.005837))));}
  float terrain(vec2 p){
   vec2 f=smoothstep(vec2(0.),vec2(1.),fract(p));
@@ -111,20 +114,20 @@ export function environment(scene: T.Scene, size: number) {
  float dust=hash(floor(p/vec2(3.,1.)));
  diffuseColor.rgb*=.84+floor(v*5.)*.06+(dust>.975?.28:dust<.024?-.2:0.);
  if(v>.89 && abs(d)>12.)diffuseColor.rgb*=vec3(.64,.51,.53)+.15*floor((v-.89)*14.);
- if(abs(d)<13.){
+ if(undeveloped<.5 && abs(d)<13.){
   diffuseColor.rgb=abs(d)>11.?vec3(.53,.31,.18):vec3(.078,.066,.102);
   float t=atan(max(q.y,0.),max(.001,q.x))*103.+min(q.y,0.)-min(q.x,0.);
   if(abs(d)<.85)diffuseColor.rgb=vec3(.96,.61,.27);
   if(abs(abs(d)-8.)<.65 && mod(t,12.)<6.)diffuseColor.rgb=vec3(.85,.88,.95);
   if(abs(d)>12. && mod(t,20.)<4.)diffuseColor.rgb=vec3(.12,1.,1.);
  }
- if(((p.x>${size * 25 + 45}.||p.x< -${size * 25 - 52}.)&&mod(p.y-38.,100.)<12.&&p.y> -${size * 25 - 130}.&&p.y<${size * 25 + 40}.&&d<0.)||
-    ((p.y>${size * 25 + 45}.||p.y< -${size * 25 - 52}.)&&mod(p.x-38.,100.)<12.&&p.x> -${size * 25 - 130}.&&p.x<${size * 25 + 40}.&&d<0.))
+ if(undeveloped<.5 && (((p.x>${size * 25 + 45}.||p.x< -${size * 25 - 52}.)&&mod(p.y-38.,100.)<12.&&p.y> -${size * 25 - 130}.&&p.y<${size * 25 + 40}.&&d<0.)||
+    ((p.y>${size * 25 + 45}.||p.y< -${size * 25 - 52}.)&&mod(p.x-38.,100.)<12.&&p.x> -${size * 25 - 130}.&&p.x<${size * 25 + 40}.&&d<0.)))
     diffuseColor.rgb=vec3(.078,.066,.102);
  `,
       );
   };
   ground.rotation.x = -Math.PI / 2;
   scene.add(ground);
-  return { material, sky, sun, evening };
+  return { material, sky, sun, evening, undeveloped };
 }

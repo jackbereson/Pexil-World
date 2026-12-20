@@ -1,25 +1,68 @@
-import type { residents, Census, View } from "./residents";
+import type { residents, Census, MotionReport, View } from "./residents";
+
 let view: View = [44, 44, 240, 145];
 const module = import("./residents");
-let periodMs: number;
+let periodMs = 100;
 let heat = false;
 let warmup = 0;
 let timer: number | undefined;
 let run: ReturnType<typeof residents> | undefined;
+let coreResidents: typeof residents;
+let census: Census | undefined;
+let motionRun: ReturnType<typeof residents> | undefined;
+let motionLayout: bigint | undefined;
+let paused = true;
+let speed = 1;
+let accelerated = false;
+const cityClockMultiplier = 30;
+let tickMs = 1;
+let fastForward = false;
+let revision = 0;
 let last = 0,
   due = 0,
   elapsed = 0,
   late = 0;
-function step() {
+
+function publish(advance: boolean, ticks = 1) {
   if (!run) return;
   const start = performance.now();
-  const report = run(view, heat);
+  const report = advance
+    ? ticks === 1
+      ? run(view, heat)
+      : run.advance(view, heat, ticks)
+    : run.inspect(view, heat);
   const end = performance.now();
-  if (start - due > periodMs) late++;
-  elapsed += start - last;
-  last = start;
+  let motion: MotionReport | null | undefined;
+  let motionReset = false;
+  if (accelerated && !fastForward && census) {
+    // Keep consecutive visual frames on the same streets. Refresh the copy
+    // when the city's network, population or transit layout changes.
+    const layout = run.motionLayout();
+    if (!motionRun || layout !== motionLayout) {
+      motionRun = coreResidents(
+        { ...census, count: report.count },
+        run.motionSnapshot(),
+      );
+      motionLayout = layout;
+      motionReset = true;
+    }
+    motion =
+      advance && !motionReset
+        ? motionRun.advanceMotion(view, speed)
+        : motionRun.inspect(view, false);
+  } else if (!accelerated) {
+    motionRun = undefined;
+    motionLayout = undefined;
+    motion = null;
+  }
+  if (advance) {
+    if (start - due > periodMs) late++;
+    tickMs = tickMs * 0.7 + ((end - start) / ticks) * 0.3;
+    elapsed += start - last;
+    last = start;
+  }
   self.postMessage(
-    { ...report, ms: end - start, elapsed, late, warmup },
+    { ...report, motion, motionReset, ms: end - start, elapsed, late, warmup },
     {
       transfer: [
         ...(report.loads ? [report.loads.buffer] : []),
@@ -29,20 +72,53 @@ function step() {
         report.trains.buffer,
         report.people.buffer,
         report.heights.buffer,
+        ...(motion
+          ? [
+              motion.cars.buffer,
+              motion.grades.buffer,
+              motion.crossings.buffer,
+              motion.trains.buffer,
+              motion.people.buffer,
+              motion.heights.buffer,
+            ]
+          : []),
       ],
     },
   );
+}
+function step() {
+  if (!run || paused) return;
+  const ticks = speed * (accelerated ? cityClockMultiplier : 1);
+  publish(true, Math.min(ticks, Math.max(1, Math.floor(45 / tickMs))));
   due += periodMs;
+  const end = performance.now();
   if (due < end - periodMs) due = end + periodMs;
   timer = self.setTimeout(step, Math.max(0, due - end));
 }
-self.onmessage = async ({
-  data,
-}: MessageEvent<
-  { reset?: Census; paused: boolean } | { view: View } | { heat: boolean }
->) => {
+
+type Command =
+  | { id: number; reset: Census; paused: boolean; snapshot?: Uint8Array }
+  | { id: number; roads: number[]; revision: number }
+  | { id: number; kinds: Int8Array; revision: number }
+  | { id: number; snapshot: true }
+  | { id: number; lotCounts: true }
+  | { id: number; management: object }
+  | { id: number; advanceDay: true }
+  | { speed: number; accelerated: boolean }
+  | { paused: boolean }
+  | { view: View }
+  | { heat: boolean };
+
+self.onmessage = async ({ data }: MessageEvent<Command>) => {
   if ("heat" in data) {
     heat = data.heat;
+    return;
+  }
+  if ("speed" in data) {
+    speed = [1, 2, 4].includes(data.speed) ? data.speed : 1;
+    const clockChanged = accelerated !== data.accelerated;
+    accelerated = data.accelerated;
+    if (clockChanged && paused && run) publish(false);
     return;
   }
   if ("view" in data) {
@@ -50,18 +126,114 @@ self.onmessage = async ({
     return;
   }
   const core = await module;
+  coreResidents = core.residents;
   periodMs = core.periodMs;
-  clearTimeout(timer);
-  if (data.reset) {
-    run = core.residents(data.reset);
-    // Start small live cities during a shift, after passengers have reached stations.
-    warmup = data.reset.size === 12 && data.reset.count <= 3000 ? 400 : 0;
-    for (let i = 0; i < warmup; i++) run(view);
-    elapsed = late = 0;
-  }
-  if (!data.paused) {
-    last = performance.now();
-    due = last + periodMs;
-    timer = self.setTimeout(step, periodMs);
+  try {
+    if ("reset" in data) {
+      // Build and validate before replacing the current simulation.
+      const next = core.residents(data.reset, data.snapshot);
+      clearTimeout(timer);
+      run = next;
+      census = data.reset;
+      motionRun = undefined;
+      motionLayout = undefined;
+      revision = 0;
+      tickMs = 1;
+      warmup =
+        !data.snapshot &&
+        data.reset.size === 12 &&
+        data.reset.count > 0 &&
+        data.reset.count <= 3000
+          ? 400
+          : 0;
+      for (let i = 0; i < warmup; i++) run(view);
+      elapsed = late = 0;
+      paused = data.paused;
+      publish(false);
+      self.postMessage({ id: data.id, revision });
+    } else if ("roads" in data || "kinds" in data) {
+      if (!run || data.revision !== revision)
+        throw Error("Road network changed; retry the command");
+      if ("roads" in data) run.applyRoads(data.roads);
+      else run.applyLots(data.kinds);
+      self.postMessage({ id: data.id, revision: ++revision });
+      publish(false);
+      return;
+    } else if ("advanceDay" in data) {
+      if (!run || fastForward) throw Error("Simulation is already advancing");
+      clearTimeout(timer);
+      paused = true;
+      fastForward = true;
+      let remaining = 3600;
+      function batch() {
+        const ticks = Math.min(60, remaining);
+        if (!run) return;
+        publish(true, ticks);
+        remaining -= ticks;
+        if (remaining) self.setTimeout(batch, 0);
+        else {
+          fastForward = false;
+          publish(false);
+          self.postMessage({ id: (data as { id: number }).id });
+        }
+      }
+      batch();
+      return;
+    } else if ("management" in data) {
+      if (!run) throw Error("Simulation not initialized");
+      const value = run.command(data.management);
+      const command = data.management as {
+        command?: string;
+        candidate?: unknown;
+      };
+      if (
+        command.command === "campaign_switch" ||
+        (command.command === "sandbox_layout" && command.candidate)
+      ) {
+        motionRun = undefined;
+        motionLayout = undefined;
+        publish(false);
+      }
+      self.postMessage({ id: data.id, value });
+      return;
+    } else if ("snapshot" in data) {
+      if (!run) throw Error("Simulation not initialized");
+      const snapshot = run.snapshot();
+      let management;
+      try {
+        management = run.command({ command: "ui_state" });
+      } catch {
+        /* Sandbox layout. */
+      }
+      self.postMessage(
+        {
+          id: data.id,
+          snapshot,
+          count: run.inspect(view, false).count,
+          management,
+        },
+        { transfer: [snapshot.buffer] },
+      );
+      return;
+    } else if ("lotCounts" in data) {
+      if (!run) throw Error("Simulation not initialized");
+      const counts = run.lotCounts();
+      self.postMessage({ id: data.id, counts }, { transfer: [counts.buffer] });
+      return;
+    } else {
+      paused = data.paused;
+      clearTimeout(timer);
+      if (fastForward) {
+        paused = true;
+        return;
+      }
+    }
+    if (!paused) {
+      last = performance.now();
+      due = last + periodMs;
+      timer = self.setTimeout(step, periodMs);
+    }
+  } catch (error) {
+    if ("id" in data) self.postMessage({ id: data.id, error: String(error) });
   }
 };

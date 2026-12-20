@@ -1,0 +1,38 @@
+{
+  "size": 128,
+  "count": 100000,
+  "scenarios": [
+    {
+      "label": "managed single city",
+      "ticks": 600,
+      "p95Ms": 4.013374999999996,
+      "maxMs": 12.82287500000001,
+      "residents": 100000,
+      "tick": 600
+    },
+    {
+      "label": "managed city and offscreen settlement",
+      "ticks": 600,
+      "p95Ms": 4.932916000000205,
+      "maxMs": 11.065333999999893,
+      "residents": 100000,
+      "tick": 1200
+    }
+  ],
+  "cities": [
+    {
+      "id": "stress-capital",
+      "tick": 1200,
+      "residents": 100000,
+      "projects": 0,
+      "complete": 0
+    },
+    {
+      "id": "stress-capital/prism-coast",
+      "tick": 1200,
+      "residents": 0,
+      "projects": 7,
+      "complete": 0
+    }
+  ]
+}

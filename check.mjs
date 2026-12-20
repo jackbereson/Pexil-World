@@ -8,7 +8,7 @@ p.on("console", (m) => {
   if (m.type() === "error") console.log(m.text());
 });
 p.on("pageerror", console.error);
-await p.goto("http://localhost:5194/");
+await p.goto("http://localhost:5194/?mode=sandbox");
 await p.waitForSelector("#scale:not(:empty)");
 await p.waitForSelector('canvas[data-pending="0"]');
 await p.screenshot({ path: "city.png" });

@@ -55,7 +55,7 @@ function adTexture(label: string, tint: string, index: number) {
   return map;
 }
 
-export function streets(scene: T.Scene, size: number) {
+export function streets(scene: T.Scene | T.Group, size: number) {
   const clock = { value: 0 },
     strength = { value: 1 };
   const cube = new T.BoxGeometry(),

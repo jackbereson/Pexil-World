@@ -63,7 +63,9 @@ impl Network {
             return None;
         }
         let other = id ^ 1;
-        (self.links[other].from == self.links[id].from).then_some(other)
+        (self.links[other].from == self.links[id].from
+            && self.nodes[self.links[id].from].outgoing.contains(&other))
+        .then_some(other)
     }
 }
 
@@ -94,7 +96,6 @@ pub extern "C" fn street_layout(size: usize) -> *const [i32; 5] {
         v.as_ptr()
     })
 }
-// Only called on a fresh population, before the first simulated tick.
 // Validate on a separate graph so rejected edits never detach live routes.
 #[no_mangle]
 pub extern "C" fn check_plan(size: usize, install: bool) -> bool {
@@ -114,10 +115,10 @@ pub extern "C" fn check_plan(size: usize, install: bool) -> bool {
         }
         crate::PEOPLE.with_borrow_mut(|p| {
             let Some(pop) = p else { return false };
-            if pop.traffic.protected.len() != size * size / 4 || pop.traffic.searches != 0 {
+            if pop.traffic.protected.len() != size * size / 4 {
                 return false;
             }
-            pop.traffic.net = net;
+            pop.install_roads(net, m);
             true
         })
     })

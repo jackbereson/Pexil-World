@@ -6,13 +6,13 @@ const b = await chromium.launch({
   args: ["--enable-unsafe-swiftshader"],
 });
 try {
-  const p = await b.newPage({ viewport: { width: 1360, height: 820 } });
+  let p = await b.newPage({ viewport: { width: 1360, height: 820 } });
   const errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
   p.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
   });
-  await p.goto("http://localhost:5194/");
+  await p.goto("http://localhost:5194/?mode=sandbox");
   await p.waitForSelector("#scale:not(:empty)");
   await p.click("#play");
   await p.waitForSelector('canvas[data-pending="0"]');
@@ -61,6 +61,19 @@ try {
   await p.screenshot({ path: "mobile.png" });
   const layouts = new Set();
   for (let seed = 401; seed <= 420; seed++) {
+    // Chrome limits repeated downloads per page. Exercise the full set across
+    // fresh contexts using the original layout as the starting point.
+    if ((seed - 401) % 5 === 0) {
+      await p.close();
+      p = await b.newPage({ viewport: { width: 390, height: 844 } });
+      p.on("pageerror", (e) => errors.push(e.message));
+      p.on("console", (m) => {
+        if (m.type() === "error") errors.push(m.text());
+      });
+      await p.goto("http://localhost:5194/?mode=sandbox");
+      await p.waitForSelector("#scale:not(:empty)");
+      await p.click("#play");
+    }
     await p.fill("#seed", String(seed));
     await p.click("#generate");
     const city = await save();

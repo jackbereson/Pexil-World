@@ -3,7 +3,13 @@ import { coords, pitch, seedFor, type Lot } from "./world";
 import { MeshPool } from "./pool";
 import type { GeometryData, Job } from "./geometry";
 
-type View = { x: number; y: number; seed: number; lots: Lot[] };
+type View = {
+  x: number;
+  y: number;
+  seed: number;
+  lots: Lot[];
+  sparse?: boolean;
+};
 export class TileCache {
   readonly active = new Map<number, T.Mesh>();
   readonly refineries = new Set<number>();
@@ -24,7 +30,7 @@ export class TileCache {
     return this.ready.size > 0 || this.retired.length > 0;
   }
   constructor(
-    private scene: T.Scene,
+    private scene: T.Scene | T.Group,
     private material: T.Material,
     private size: number,
   ) {}
@@ -153,7 +159,7 @@ export class TileCache {
       ) {
         const id = row * this.size + col;
         const d = distance(id);
-        if (d > padding) continue;
+        if (d > padding || (view.sparse && view.lots[id].kind < 0)) continue;
         const current = this.active.get(id);
         if (current?.userData.step === step) continue;
         let job = this.wanted.get(id);
@@ -166,6 +172,7 @@ export class TileCache {
             b,
             lot,
             step,
+            omitStreets: view.sparse,
             seed: lot.originalSeed ?? seedFor(id, view.seed),
           };
           this.ready.delete(id);

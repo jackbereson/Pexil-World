@@ -73,7 +73,10 @@ export class MeshPool {
       const deadline = performance.now() + 4;
       do {
         const job = this.queue[this.cursor++];
-        this.receive(job, plot(job.lot, job.seed, job.a, job.b, job.step));
+        this.receive(
+          job,
+          plot(job.lot, job.seed, job.a, job.b, job.step, job.omitStreets),
+        );
       } while (this.cursor < this.queue.length && performance.now() < deadline);
       await new Promise((resolve) => setTimeout(resolve, 0));
     }

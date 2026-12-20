@@ -2,6 +2,9 @@ node_modules/
 dist/
 *.log
 *.png
+!public/advisor/pexi.png
+!public/ui-icons/*.png
+!public/urban-layouts/*.png
 
 .baseline/
 

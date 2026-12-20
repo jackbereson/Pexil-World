@@ -32,7 +32,7 @@ await build({
         if (id !== root.replaceAll("\\", "/") + "/main.ts") return;
         if (edited) {
           code = code.replace(
-            /^generate\(state.seed\);/m,
+            /^  generate\(state.seed\);/m,
             `
           state.roads=Array(8064).fill(0)
           state.roads[4001]=1;state.roads[4003]=3;state.roads[4128]=2;

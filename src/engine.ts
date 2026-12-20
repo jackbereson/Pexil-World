@@ -19,6 +19,7 @@ type Engine = {
     x: number,
     y: number,
     step: number,
+    omitStreets: boolean,
   ): number;
   positions_ptr(): number;
   normals_ptr(): number;
@@ -28,9 +29,21 @@ type Engine = {
   street_layout(size: number): number;
   check_plan(size: number, install: boolean): number;
   lane_loads(): number;
+  snapshot_save(): number;
+  motion_snapshot_save(): number;
+  motion_layout(): bigint;
+  snapshot_ptr(length: number): number;
+  snapshot_load(size: number, count: number): number;
+  population_report(): number;
+  command_ptr(length: number): number;
+  management_command(): number;
+  road_draining(): number;
+  lot_counts(): number;
   kinds_ptr(size: number): number;
+  apply_lots(): number;
   init_population(count: number, seed: number, size: number): void;
   tick_population(x: number, y: number, w: number, h: number): number;
+  tick_motion(x: number, y: number, w: number, h: number): number;
   vehicles_ptr(): number;
   crossings_ptr(): number;
   grades_ptr(): number;

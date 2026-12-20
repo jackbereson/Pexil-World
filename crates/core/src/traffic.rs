@@ -5,7 +5,7 @@ const EMPTY: u32 = u32::MAX;
 const VISIBLE_LIMIT: usize = 128;
 pub const HALF_DAY: usize = 1800;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Trip {
     pub route: Vec<Id>,
     pub goal: Id,
@@ -13,14 +13,17 @@ pub struct Trip {
     pub wait: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Lane {
     slots: Vec<u32>,
     incoming: u32,
     load: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Traffic {
     pub net: Network,
+    target: Option<Network>,
     loads: Vec<u8>,
     router: Router,
     lanes: Vec<Lane>,
@@ -60,6 +63,7 @@ impl Traffic {
         let pending = vec![VecDeque::new(); net.nodes.len()];
         Self {
             net,
+            target: None,
             loads: vec![0; 2 * crate::plan::segments(size)],
             router,
             lanes,
@@ -82,6 +86,135 @@ impl Traffic {
             ramps: 0,
             grades: Vec::with_capacity(VISIBLE_LIMIT),
         }
+    }
+    // Keep the old incoming lane until its last vehicle exits. Only lanes
+    // whose current direction differs from the requested one stop admitting cars.
+    pub fn install(&mut self, target: Network) {
+        // A commissioned district may introduce both junctions and lanes. Grow
+        // the runtime storage before installing incident streets; old trips and
+        // queues continue to use their existing IDs.
+        if target.nodes.len() > self.net.nodes.len() {
+            for node in &target.nodes[self.net.nodes.len()..] {
+                self.net.nodes.push(crate::roads::Junction {
+                    pos: node.pos,
+                    outgoing: vec![],
+                    incoming: vec![],
+                    circle: node.circle,
+                });
+            }
+            self.pending.resize_with(target.nodes.len(), VecDeque::new);
+            self.protected.resize(target.nodes.len(), false);
+            self.router = Router::new(target.nodes.len());
+        }
+        // New commissioned corridors append stable link IDs, preserving every
+        // existing lane and in-flight vehicle.
+        for edge in &target.links[self.net.links.len()..] {
+            let id = self.net.links.len();
+            self.net.links.push(edge.clone());
+            self.lanes.push(Lane {
+                slots: vec![EMPTY; edge.capacity],
+                incoming: EMPTY,
+                load: 0,
+            });
+            self.costs.push(edge.cost);
+            if target.nodes[edge.to].incoming.contains(&id) {
+                self.net.nodes[edge.to].incoming.push(id);
+            }
+        }
+
+        for (j, node) in self.net.nodes.iter_mut().enumerate() {
+            node.outgoing = target.nodes[j]
+                .outgoing
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    let old = &self.net.links[id];
+                    let new = &target.links[id];
+                    old.from == new.from && old.to == new.to && old.capacity == new.capacity
+                })
+                .collect();
+        }
+        self.target = Some(target);
+        self.finish_draining();
+    }
+
+    fn finish_draining(&mut self) {
+        let Some(target) = self.target.as_ref() else {
+            return;
+        };
+        let mut draining = false;
+        for id in 0..self.net.links.len() {
+            let old = &self.net.links[id];
+            let new = &target.links[id];
+            let open = target.nodes[new.from].outgoing.contains(&id);
+            if old.from != new.from || old.to != new.to || old.capacity != new.capacity || !open {
+                if self.lanes[id].load > 0 {
+                    draining = true;
+                    continue;
+                }
+                let from = old.from;
+                let to = old.to;
+                self.net.nodes[from].outgoing.retain(|&e| e != id);
+                self.net.nodes[to].incoming.retain(|&e| e != id);
+                self.lanes[id].slots.resize(new.capacity, EMPTY);
+                self.net.links[id] = new.clone();
+                if open {
+                    self.net.nodes[new.from].outgoing.push(id);
+                    self.net.nodes[new.to].incoming.push(id);
+                }
+            } else if open {
+                if !self.net.nodes[new.from].outgoing.contains(&id) {
+                    self.net.nodes[new.from].outgoing.push(id);
+                }
+                if !self.net.nodes[new.to].incoming.contains(&id) {
+                    self.net.nodes[new.to].incoming.push(id);
+                }
+            }
+        }
+        if !draining {
+            self.net = self.target.take().unwrap();
+        }
+    }
+
+    pub fn draining(&self) -> bool {
+        self.target.is_some()
+    }
+
+    // A route is checked at the next junction, where a vehicle can safely
+    // wait if the changed network has not yet finished draining.
+    fn refresh_route(
+        net: &Network,
+        router: &mut Router,
+        costs: &[u32],
+        counters: (&mut u32, &mut u32),
+        from: Id,
+        trip: &mut Trip,
+        budget: &mut usize,
+    ) -> bool {
+        if trip
+            .route
+            .last()
+            .is_some_and(|id| net.nodes[from].outgoing.contains(id))
+        {
+            return true;
+        }
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        *counters.0 += 1;
+        if router.route(net, from, trip.goal, costs, &mut trip.route) {
+            *counters.1 += 1;
+            return !trip.route.is_empty();
+        }
+        // Distinguish a waiting vehicle from an arrived vehicle.
+        trip.route.push(usize::MAX);
+        false
+    }
+
+    pub fn lane_snapshot(&mut self) -> Vec<u8> {
+        self.sample_loads();
+        self.loads.clone()
     }
     pub fn sample_loads(&mut self) -> *const u8 {
         for (value, lane) in self.loads.iter_mut().zip(&self.lanes[4..]) {
@@ -200,6 +333,32 @@ impl Traffic {
                     {
                         continue;
                     }
+                    // A closing lane must be able to empty even if its new
+                    // direction is needed for the remaining route. Pull off
+                    // into the junction's departure queue at the old endpoint.
+                    if self.target.is_some()
+                        && !self.net.nodes[self.net.links[link].from]
+                            .outgoing
+                            .contains(&link)
+                        && trip.wait >= 24
+                    {
+                        self.pending[j].push_back(vehicle);
+                        self.waiting += 1;
+                        *self.lanes[link].slots.last_mut().unwrap() = EMPTY;
+                        self.lanes[link].load -= 1;
+                        continue;
+                    }
+                    if !Self::refresh_route(
+                        &self.net,
+                        &mut self.router,
+                        &self.costs,
+                        (&mut self.searches, &mut self.reroutes),
+                        j,
+                        trip,
+                        &mut replan_budget,
+                    ) {
+                        continue;
+                    }
                     let mut out = self.entry(trip);
                     if trip.wait >= 24 && replan_budget > 0 && self.lanes[out].slots[0] != EMPTY {
                         replan_budget -= 1;
@@ -259,6 +418,17 @@ impl Traffic {
             // Curb departures merge behind through traffic.
             if let Some(&vehicle) = self.pending[j].front() {
                 let trip = &mut trips[vehicle as usize];
+                if !Self::refresh_route(
+                    &self.net,
+                    &mut self.router,
+                    &self.costs,
+                    (&mut self.searches, &mut self.reroutes),
+                    j,
+                    trip,
+                    &mut replan_budget,
+                ) {
+                    continue;
+                }
                 let out = self.entry(trip);
                 if self.lanes[out].incoming == EMPTY && self.lanes[out].slots[0] == EMPTY {
                     if self.net.links[out].kind == Kind::Ramp {
@@ -299,6 +469,9 @@ impl Traffic {
             }
             self.peak = self.peak.max(lane.load as usize);
             self.costs[edge] = self.link_cost(edge);
+        }
+        if self.target.is_some() {
+            self.finish_draining();
         }
     }
     fn link_cost(&self, id: Id) -> u32 {
@@ -360,6 +533,31 @@ impl Traffic {
             let a = self.net.nodes[link.from].pos;
             let b = self.net.nodes[link.to].pos;
             let t = (i as f32 + 0.5) / link.capacity as f32;
+            if let Some(profile) = link.profile {
+                let [a, c, b] = profile.points;
+                let u = 0.1 + t * 0.8;
+                let v = 1. - u;
+                let [dx, dz] = [
+                    2. * (v * (c[0] - a[0]) + u * (b[0] - c[0])),
+                    2. * (v * (c[1] - a[1]) + u * (b[1] - c[1])),
+                ];
+                let length = dx.hypot(dz);
+                let (ux, uz) = (dx / length, dz / length);
+                let offset = if link.reversed { -2.5 } else { 2.5 };
+                let x = v * v * a[0] + 2. * u * v * c[0] + u * u * b[0] - uz * offset;
+                let z = v * v * a[1] + 2. * u * v * c[1] + u * u * b[1] + ux * offset;
+                let height = profile.clearance * (u * 4.).min((1. - u) * 4.).min(1.);
+                self.heights.push(height);
+                self.grades.push(if u < 0.25 {
+                    4. * profile.clearance / length
+                } else if u > 0.75 {
+                    -4. * profile.clearance / length
+                } else {
+                    0.
+                });
+                self.visible.push([car as f32, x, z, ux, uz]);
+                continue;
+            }
             // A quarter-turn quadratic ramp, sampled from the same control point as the deck.
             if link.kind == Kind::Ramp {
                 let (w, v, u, sign) = if a.1 == 244 {
@@ -494,6 +692,53 @@ mod tests {
         assert_eq!(arrived.len(), 3);
     }
     #[test]
+    fn diagonal_commission_keeps_existing_journeys_and_routes_new_cars() {
+        let mut traffic = Traffic::new(12);
+        let mut trips = [
+            Trip {
+                goal: 2,
+                ..Default::default()
+            },
+            Trip {
+                goal: 7,
+                ..Default::default()
+            },
+        ];
+        assert!(traffic.depart(0, 0, &mut trips[0]));
+        let mut arrivals = vec![];
+        traffic.step(0, &mut trips, &mut arrivals);
+        let mut network = Network::new(12);
+        let a = network.nodes[0].pos;
+        let b = network.nodes[7].pos;
+        let id = network.links.len();
+        network.add_corridor(
+            [0, 7],
+            [
+                [a.0 as f32, a.1 as f32],
+                [(a.0 + b.0) as f32 / 2., (a.1 + b.1) as f32 / 2. - 4.],
+                [b.0 as f32, b.1 as f32],
+            ],
+        );
+        traffic.install(network);
+        assert!(traffic.depart(1, 0, &mut trips[1]));
+        assert_eq!(trips[1].route, vec![id]);
+        let mut observed = false;
+        for tick in 1..120 {
+            traffic.step(tick, &mut trips, &mut arrivals);
+            traffic.sample([0., 0., 1000., 1000.]);
+            if traffic
+                .visible
+                .iter()
+                .any(|p| p[0] == 1. && p[3].abs() > 0.5 && p[4].abs() > 0.5)
+            {
+                observed = true;
+            }
+        }
+        assert!(observed);
+        arrivals.sort_unstable();
+        assert_eq!(arrivals, vec![0, 1]);
+    }
+    #[test]
     fn queue_conserves_every_vehicle() {
         let mut t = Traffic::new(12);
         let mut trips: Vec<_> = (0..40)
@@ -559,6 +804,40 @@ mod tests {
         arrivals.sort_unstable();
         assert_eq!(arrivals, [0, 1]);
     }
+    #[test]
+    fn widening_a_live_lane_preserves_its_in_flight_trip() {
+        let mut traffic = Traffic::new(12);
+        let mut trips = [Trip {
+            goal: 1,
+            ..Default::default()
+        }];
+        assert!(traffic.depart(0, 0, &mut trips[0]));
+        let mut arrivals = vec![];
+        let mut tick = 1;
+        let edge = loop {
+            traffic.step(tick, &mut trips, &mut arrivals);
+            if let Some(edge) = traffic.lanes.iter().position(|lane| lane.load > 0) {
+                break edge;
+            }
+            tick += 1;
+            assert!(tick < 60);
+        };
+        let old_capacity = traffic.net.links[edge].capacity;
+        let mut target = Network::new(12);
+        target.links[edge].capacity *= 2;
+        traffic.install(target);
+        assert!(traffic.draining());
+        assert_eq!(traffic.net.links[edge].capacity, old_capacity);
+        while traffic.draining() || arrivals.is_empty() {
+            tick += 1;
+            traffic.step(tick, &mut trips, &mut arrivals);
+            assert!(tick < 200);
+        }
+        assert_eq!(arrivals, [0]);
+        assert_eq!(traffic.lanes[edge].slots.len(), old_capacity * 2);
+        assert_eq!(traffic.net.links[edge].capacity, old_capacity * 2);
+    }
+
     #[test]
     fn all_four_ramps_route_in_both_directions() {
         let mut t = Traffic::new(12);

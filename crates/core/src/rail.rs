@@ -2,7 +2,7 @@
 const LEG: u32 = 80;
 const CAPACITY: usize = 36;
 type Point = [f32; 3]; // x, z, foot height
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Line {
     id: usize,
     first: i32,
@@ -55,7 +55,7 @@ impl Line {
         })
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Leg {
     line: Line,
     from: usize,
@@ -90,6 +90,7 @@ fn door_offset(id: usize) -> f32 {
 fn queue_offset(id: usize) -> f32 {
     door_offset(id) + ((id / 3 % 5) as f32 - 2.) * 2.
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Passenger {
     id: usize,
     leg: Leg,
@@ -103,7 +104,7 @@ struct Passenger {
     red: bool,
     rides: u8,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Stage {
     Approach,
     Queue(u32),
@@ -112,6 +113,7 @@ enum Stage {
     Transfer,
     Leave,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Train {
     line: Line,
     index: usize,
@@ -120,6 +122,7 @@ struct Train {
     phase: u32,
     load: usize,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Railway {
     size: usize,
     lines: [Line; 3],

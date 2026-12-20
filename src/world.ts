@@ -37,6 +37,7 @@ export type Lot = {
   variant: number;
   locked: boolean;
   originalSeed?: number;
+  urbanYaw?: number;
 };
 export const pitch = 50;
 

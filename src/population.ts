@@ -1,18 +1,51 @@
 import type { Lot } from "./world";
-import type { Report, View } from "./residents";
+import type { MotionReport, Report, View } from "./residents";
+
+type Response = {
+  revision?: number;
+  snapshot?: Uint8Array;
+  counts?: Uint32Array;
+  value?: unknown;
+  count?: number;
+  management?: unknown;
+};
 
 export class Population {
   latest?: Report;
-  previous?: Float32Array;
   priorReport?: Report;
+  private ambient?: MotionReport;
+  private priorAmbient?: MotionReport;
+  get motion() {
+    return this.ambient ?? this.latest;
+  }
+  get priorMotion() {
+    return this.ambient ? this.priorAmbient : this.priorReport;
+  }
   received = 0;
-  private paused = false;
   private view?: View;
   private worker?: Worker;
   private times: number[] = [];
   private cursor = 0;
+  private requestId = 0;
+  private revision = 0;
+  private requests = new Map<
+    number,
+    { resolve: (data: Response) => void; reject: (error: Error) => void }
+  >();
+  private ready: Promise<unknown> = Promise.resolve();
+  private send(command: object) {
+    const id = ++this.requestId;
+    return new Promise<Response>((resolve, reject) => {
+      if (!this.worker) {
+        reject(Error("Simulation not initialized"));
+        return;
+      }
+      this.requests.set(id, { resolve, reject });
+      this.worker.postMessage({ ...command, id });
+    });
+  }
   constructor(
-    readonly count: number,
+    public count: number,
     private size: number,
   ) {}
   private heat = false;
@@ -20,41 +53,109 @@ export class Population {
     this.heat = enabled;
     this.worker?.postMessage({ heat: enabled });
   }
-  reset(lots: Lot[], seed: number, paused: boolean, roads: number[] = []) {
-    if (!this.count) return;
-    this.worker?.terminate();
-    this.latest = undefined;
-    this.previous = undefined;
-    this.priorReport = undefined;
-    this.view = undefined;
-    this.paused = paused;
-    this.times = [];
-    this.cursor = 0;
-    const worker = new Worker(
-      new URL("./population.worker.ts", import.meta.url),
-      { type: "module" },
-    );
-    this.worker = worker;
-    worker.onmessage = ({ data }: MessageEvent<Report>) => {
-      if (worker !== this.worker || this.paused) return;
-      this.previous = this.latest?.cars;
-      this.priorReport = this.latest;
-      this.received = performance.now();
-      this.latest = data;
-      this.times[this.cursor++ % 600] = data.ms;
-    };
+  reset(
+    lots: Lot[],
+    seed: number,
+    paused: boolean,
+    roads: number[] = [],
+    snapshot?: Uint8Array,
+    count = this.count,
+  ) {
+    if (!this.worker) {
+      const worker = new Worker(
+        new URL("./population.worker.ts", import.meta.url),
+        { type: "module" },
+      );
+      this.worker = worker;
+      worker.onmessage = ({ data }) => {
+        if ("id" in data) {
+          const request = this.requests.get(data.id);
+          if (!request) return;
+          this.requests.delete(data.id);
+          if (data.error) request.reject(Error(data.error));
+          else request.resolve(data);
+          return;
+        }
+        this.priorReport = this.latest;
+        if (data.motion !== undefined) {
+          this.priorAmbient = data.motionReset ? undefined : this.ambient;
+          this.ambient = data.motion ?? undefined;
+        }
+        this.received = performance.now();
+        this.latest = data;
+        this.count = data.count;
+        this.times[this.cursor++ % 600] = data.ms;
+      };
+      worker.onerror = (event) => {
+        for (const request of this.requests.values())
+          request.reject(Error(event.message));
+        this.requests.clear();
+      };
+    }
     const kinds = Int8Array.from(lots, (l) => l.kind);
-    worker.postMessage(
-      {
-        reset: { roads, kinds, seed, count: this.count, size: this.size },
-        paused,
-      },
-      [kinds.buffer],
-    );
+    const previous = this.ready;
+    // Serialize resets after prior requests have been queued. In particular
+    // a regeneration undo captures the worker before the replacement census.
+    const attempt = previous
+      .then(() =>
+        this.send({
+          reset: { roads, kinds, seed, count, size: this.size },
+          paused,
+          snapshot,
+        }),
+      )
+      .then(({ revision }) => {
+        this.revision = revision!;
+        this.count = count;
+        this.times = [];
+        this.cursor = 0;
+      });
+    this.ready = attempt.catch(() => previous);
     this.setHeat(this.heat);
+    return attempt;
+  }
+  async applyRoads(roads: number[]) {
+    await this.ready;
+    const { revision } = await this.send({ roads, revision: this.revision });
+    this.revision = revision!;
+  }
+  async applyLots(lots: Lot[]) {
+    await this.ready;
+    const { revision } = await this.send({
+      kinds: Int8Array.from(lots, (l) => l.kind),
+      revision: this.revision,
+    });
+    this.revision = revision!;
+  }
+  async command<T>(management: object): Promise<T> {
+    await this.ready;
+    return (await this.send({ management })).value as T;
+  }
+  async snapshot(): Promise<{
+    bytes: Uint8Array;
+    count: number;
+    management?: unknown;
+  }> {
+    await this.ready;
+    const result = await this.send({ snapshot: true });
+    return {
+      bytes: result.snapshot!,
+      count: result.count!,
+      management: result.management,
+    };
+  }
+  speed(multiplier: number, accelerated: boolean) {
+    this.worker?.postMessage({ speed: multiplier, accelerated });
+  }
+  async advanceDay() {
+    await this.ready;
+    await this.send({ advanceDay: true });
+  }
+  async lotCounts(): Promise<Uint32Array> {
+    await this.ready;
+    return (await this.send({ lotCounts: true })).counts!;
   }
   pause(paused: boolean) {
-    this.paused = paused;
     this.worker?.postMessage({ paused });
   }
   setCamera(x: number, y: number, w: number, h: number) {
@@ -89,8 +190,9 @@ export class Population {
     } = this.latest;
     return {
       ...stats,
-      hz:
-        (1000 * (this.latest.tick - this.latest.warmup)) / this.latest.elapsed,
+      hz: this.latest.elapsed
+        ? (1000 * (this.latest.tick - this.latest.warmup)) / this.latest.elapsed
+        : 0,
       avgMs: sorted.reduce((a, b) => a + b, 0) / sorted.length,
       p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1],
       maxMs: sorted[sorted.length - 1],

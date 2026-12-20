@@ -64,11 +64,13 @@ export function monitor(
             sim.moving -
               sim.railActive -
               sim.waiting +
+              sim.freightActive +
               " driving   " +
               sim.visible +
               " drawn",
             sim.waiting + " joining   " + sim.stopped + " stopped",
             sim.elevated + " on expressway",
+            sim.freightActive + " freight · " + sim.cargoUnits + " cargo units",
             sim.railActive -
               sim.railWaiting -
               sim.onboard +

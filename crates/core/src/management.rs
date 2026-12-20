@@ -1,0 +1,2560 @@
+//! Geographic development commands and deterministic parcel assessment.
+use crate::roads::Network;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub id: String,
+    pub name: String,
+    pub polygon: Vec<[f64; 2]>,
+}
+impl Area {
+    pub fn lots(&self, size: usize) -> Result<Vec<usize>, String> {
+        let bound = size as f64 * 50.;
+        if self.id.is_empty()
+            || self.id.len() > 128
+            || self.name.is_empty()
+            || self.name.len() > 400
+            || !(3..=128).contains(&self.polygon.len())
+            || self
+                .polygon
+                .iter()
+                .flatten()
+                .any(|&p| !p.is_finite() || p.abs() > bound)
+        {
+            return Err("Invalid planning boundary".into());
+        }
+        let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        };
+        let mut signed_area = 0.;
+        for (i, &a) in self.polygon.iter().enumerate() {
+            let b = self.polygon[(i + 1) % self.polygon.len()];
+            if self.polygon[i + 1..].contains(&a) {
+                return Err("Boundary contains duplicate vertices".into());
+            }
+            signed_area += a[0] * b[1] - a[1] * b[0];
+            for j in i + 2..self.polygon.len() {
+                if i == 0 && j == self.polygon.len() - 1 {
+                    continue;
+                }
+                let c = self.polygon[j];
+                let d = self.polygon[(j + 1) % self.polygon.len()];
+                if cross(a, b, c) * cross(a, b, d) < 0. && cross(c, d, a) * cross(c, d, b) < 0. {
+                    return Err("Planning boundary crosses itself".into());
+                }
+            }
+        }
+        if signed_area.abs() < 1. {
+            return Err("Empty planning boundary".into());
+        }
+        let mut lots = vec![];
+        for id in 0..size * size {
+            let x = (id % size) as f64 - size as f64 / 2. + 1.5;
+            let z = (id / size) as f64 - size as f64 / 2. + 1.5;
+            if self.contains(x * 50., z * 50.) {
+                lots.push(id);
+            }
+        }
+        if lots.is_empty() {
+            return Err("Boundary contains no buildable grid cells".into());
+        }
+        Ok(lots)
+    }
+    pub(crate) fn contains(&self, x: f64, z: f64) -> bool {
+        let mut inside = false;
+        let mut previous = *self.polygon.last().unwrap();
+        for &[a, b] in &self.polygon {
+            let [c, d] = previous;
+            if (b > z) != (d > z) && x < (c - a) * (z - b) / (d - b) + a {
+                inside = !inside;
+            }
+            previous = [a, b];
+        }
+        inside
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Site {
+    pub kind: i8,
+    pub levels: u8,
+    pub locked: bool,
+    pub building: Option<String>,
+    pub owner: Option<usize>,
+    pub condition: u8,
+    pub service_jobs: u32,
+}
+impl Site {
+    pub fn housing(&self) -> u32 {
+        match self.kind {
+            0 => 6 * self.levels as u32,
+            5 => 8 * self.levels as u32,
+            19 | 25 => 60,
+            _ => 0,
+        }
+    }
+    pub fn jobs(&self) -> u32 {
+        if self.service_jobs > 0 {
+            return self.service_jobs;
+        }
+        match self.kind {
+            1 => 8 * self.levels as u32,
+            3 | 10 => 24,
+            13 | 17 | 20..=24 => 40,
+            2 | 4 | 7 | 8 => 12,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Family {
+    Residential,
+    Employment,
+    Transport,
+    Industry,
+    Logistics,
+    Utility,
+    Repair,
+    Waste,
+    Transit,
+    Service,
+    Grade,
+    Recovery,
+    Corridor,
+    Research,
+    Spaceport,
+    Launch,
+    LifeSupport,
+}
+
+fn default_bus_capacity() -> usize {
+    24
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Directive {
+    pub area: Area,
+    pub family: Family,
+    pub target: u32,
+    #[serde(default)]
+    pub starter_jobs: u32,
+    #[serde(default)]
+    pub private_growth: bool,
+    #[serde(default)]
+    pub utility: Option<crate::utilities::Utility>,
+    #[serde(default)]
+    pub service: Option<crate::services::ServiceKind>,
+    #[serde(default = "default_bus_capacity")]
+    pub bus_capacity: usize,
+    pub levels: u8,
+    pub budget: u64,
+    pub priority: u8,
+    pub reserve_service: bool,
+    pub zone: Vec<usize>,
+    pub roads: Vec<usize>,
+    pub road_mode: u8,
+}
+
+impl Directive {
+    /// Free placement uses one built-in citywide area and explicit plots.
+    /// Encoding it in the existing area keeps versioned binary saves compatible.
+    pub fn direct_placement(&self) -> bool {
+        self.area.id == "free-placement" && !self.zone.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Work {
+    Access,
+    Utilities,
+    Housing,
+    Employment,
+    Transport,
+    Workshop,
+    Warehouse,
+    Power,
+    Water,
+    Repair,
+    Waste,
+    Bus,
+    School,
+    Clinic,
+    Fire,
+    Police,
+    Park,
+    Grade,
+    Recovery,
+    Corridor,
+    Research,
+    Spaceport,
+    Launch,
+    LifeSupport,
+    UrbanAccess,
+    UrbanUpgrade,
+    Demolition,
+}
+impl Work {
+    pub fn service(self) -> Option<crate::services::ServiceKind> {
+        use crate::services::ServiceKind;
+        match self {
+            Self::School => Some(ServiceKind::School),
+            Self::Clinic => Some(ServiceKind::Clinic),
+            Self::Fire => Some(ServiceKind::Fire),
+            Self::Police => Some(ServiceKind::Police),
+            Self::Park => Some(ServiceKind::Park),
+            _ => None,
+        }
+    }
+    pub fn building(self) -> bool {
+        matches!(
+            self,
+            Self::Housing
+                | Self::Employment
+                | Self::Workshop
+                | Self::Warehouse
+                | Self::Waste
+                | Self::Research
+                | Self::Spaceport
+                | Self::LifeSupport
+        ) || self.service().is_some()
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Queued,
+    Building,
+    Complete,
+    Blocked,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: u64,
+    pub work: Work,
+    pub site: Option<usize>,
+    pub roads: Vec<usize>,
+    pub road_mode: u8,
+    pub kind: Option<i8>,
+    pub levels: u8,
+    pub capacity: u32,
+    pub cost: u64,
+    pub duration: u32,
+    pub dependencies: Vec<u64>,
+    pub status: Status,
+    pub start: Option<u32>,
+    pub finish: Option<u32>,
+    pub reason: Option<String>,
+    pub material_delivered: u64,
+    pub material_paid: u64,
+    pub private_payer: Option<usize>,
+    pub power_capacity: u32,
+    pub water_capacity: u32,
+    pub bus_stops: Option<[usize; 2]>,
+    pub bus_capacity: usize,
+    pub corridor: Option<crate::terrain::Corridor>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub revision: u64,
+    pub tick: u32,
+    pub directive: Directive,
+    pub projects: Vec<Project>,
+    pub cost: u64,
+    pub capacity: u32,
+    pub reserve: Option<usize>,
+    pub blockers: Vec<String>,
+    pub notes: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ApprovedPlan {
+    pub id: u64,
+    pub directive: Directive,
+    pub projects: Vec<Project>,
+    pub cost: u64,
+    pub capacity: u32,
+    pub approved_tick: u32,
+    pub baseline: Metrics,
+    pub reserve: Option<usize>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Metrics {
+    pub housing: u32,
+    pub occupied: u32,
+    pub residents: u32,
+    pub jobs: u32,
+    pub filled_jobs: u32,
+    pub trips: u64,
+    pub travel_ticks: u64,
+    pub accessible_jobs: u32,
+    pub students: u32,
+    pub school_capacity: u32,
+    pub school_visits: u64,
+    pub clinic_visits: u64,
+    pub average_skill: u32,
+    pub student_skill_tenths: u32,
+    pub average_health: u32,
+    pub satisfaction: u32,
+    pub pollution: u32,
+    pub noise: u32,
+    pub land_value: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Household {
+    pub id: usize,
+    pub home: usize,
+    pub members: Vec<usize>,
+    pub active: bool,
+    pub unpaid_days: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Transaction {
+    pub id: u64,
+    pub tick: u32,
+    pub from: String,
+    pub to: String,
+    pub amount: u64,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Economy {
+    pub employers: u64,
+    pub landlords: u64,
+    pub shops: u64,
+    pub contractors: u64,
+    pub departed: u64,
+    pub materials: u64,
+    pub construction_slots: usize,
+    pub ledger: Vec<Transaction>,
+    pub initial_total: i64,
+    pub next_transaction: u64,
+}
+impl Economy {
+    fn new(treasury: u64) -> Self {
+        let employers = 2_000_000;
+        Self {
+            employers,
+            landlords: 0,
+            shops: 0,
+            contractors: 0,
+            departed: 0,
+            materials: 4_000,
+            construction_slots: 4,
+            ledger: vec![],
+            initial_total: (treasury + employers) as i64,
+            next_transaction: 1,
+        }
+    }
+    pub fn post(&mut self, tick: u32, from: &str, to: &str, amount: u64) {
+        if amount == 0 {
+            return;
+        }
+        self.ledger.push(Transaction {
+            id: self.next_transaction,
+            tick,
+            from: from.into(),
+            to: to.into(),
+            amount,
+        });
+        self.next_transaction += 1;
+    }
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct City {
+    pub id: String,
+    pub name: String,
+    pub founded: bool,
+    pub greenfield: bool,
+    pub treasury: u64,
+    pub committed: u64,
+    pub spent: u64,
+    pub revision: u64,
+    pub sites: Vec<Site>,
+    pub areas: Vec<Area>,
+    pub plans: Vec<ApprovedPlan>,
+    pub serviced: BTreeSet<usize>,
+    pub utility_available: bool,
+    pub road_modes: Vec<u8>,
+    pub households: Vec<Household>,
+    pub economy: Economy,
+    pub logistics: crate::logistics::Logistics,
+    pub utilities: crate::utilities::Utilities,
+    pub buses: crate::bus::BusSystem,
+    pub services: crate::services::Services,
+    pub strategy: crate::strategy::Strategy,
+    pub terrain: Option<crate::terrain::Terrain>,
+    #[serde(skip)]
+    pub urban: crate::urban_geometry::UrbanState,
+    pub(crate) next: u64,
+}
+// Connect a new local road sketch to the existing or approved surface
+// network using reserved grid rights-of-way. Express and rail links are excluded.
+fn connector(
+    network: &Network,
+    size: usize,
+    origins: &[usize],
+    destinations: &BTreeSet<usize>,
+) -> Vec<usize> {
+    use std::collections::VecDeque;
+    if origins.is_empty() || destinations.is_empty() {
+        return vec![];
+    }
+    let endpoints = |id: usize| {
+        let link = &network.links[4 + 2 * id];
+        [link.from, link.to]
+    };
+    let mut goals = vec![false; network.nodes.len()];
+    for &id in destinations {
+        for node in endpoints(id) {
+            goals[node] = true;
+        }
+    }
+    let mut previous = vec![None; network.nodes.len()];
+    let mut queue = VecDeque::new();
+    for &id in origins {
+        for node in endpoints(id) {
+            previous[node] = Some((node, usize::MAX));
+            queue.push_back(node);
+        }
+    }
+    let limit = 4 + 2 * crate::plan::segments(size);
+    while let Some(node) = queue.pop_front() {
+        if goals[node] {
+            let mut current = node;
+            let mut result = vec![];
+            while let Some((from, edge)) = previous[current] {
+                if edge == usize::MAX {
+                    break;
+                }
+                if edge >= 4 {
+                    result.push((edge - 4) / 2);
+                }
+                current = from;
+            }
+            return result;
+        }
+        for &edge in &network.nodes[node].outgoing {
+            if edge >= limit {
+                continue;
+            }
+            let to = network.links[edge].to;
+            if previous[to].is_none() {
+                previous[to] = Some((node, edge));
+                queue.push_back(to);
+            }
+        }
+    }
+    vec![]
+}
+
+impl City {
+    pub fn new(
+        id: String,
+        founded: bool,
+        kinds: &[i8],
+        levels: Vec<u8>,
+        locks: Vec<bool>,
+        roads: Vec<u8>,
+    ) -> Result<Self, String> {
+        if id.is_empty()
+            || id.len() > 128
+            || levels.len() != kinds.len()
+            || locks.len() != kinds.len()
+            || levels.iter().any(|&n| !(1..=7).contains(&n))
+        {
+            return Err("Invalid city layout".into());
+        }
+        let sites: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| Site {
+                kind,
+                levels: levels[i],
+                locked: locks[i],
+                building: (kind >= 0).then(|| format!("{id}/building/{i}")),
+                owner: None,
+                condition: 100,
+                service_jobs: 0,
+            })
+            .collect();
+        let utilities = crate::utilities::Utilities::new(kinds.len().isqrt(), &sites, founded);
+        let strategy = crate::strategy::Strategy::new();
+        let mut economy = Economy::new(if founded { 500_000 } else { 0 });
+        economy.initial_total += (strategy.bank + strategy.grant_fund) as i64;
+        Ok(Self {
+            name: if founded {
+                "Neon Bay".into()
+            } else {
+                String::new()
+            },
+            sites,
+            utilities,
+            buses: crate::bus::BusSystem::default(),
+            services: crate::services::Services::new(kinds.len().isqrt()),
+            id,
+            founded,
+            greenfield: !founded,
+            treasury: if founded { 500_000 } else { 0 },
+            committed: 0,
+            spent: 0,
+            revision: 0,
+            areas: vec![],
+            plans: vec![],
+            serviced: BTreeSet::new(),
+            utility_available: founded,
+            road_modes: roads,
+            households: vec![],
+            economy,
+            strategy,
+            terrain: None,
+            urban: crate::urban_geometry::UrbanState::default(),
+            logistics: crate::logistics::Logistics::new(),
+            next: 1,
+        })
+    }
+
+    pub fn found(
+        &mut self,
+        name: String,
+        budget: u64,
+        area: Area,
+        size: usize,
+    ) -> Result<(), String> {
+        if self.founded {
+            return Err("Settlement already established".into());
+        }
+        if name.trim().is_empty() || name.len() > 100 || !(100_000..=2_000_000).contains(&budget) {
+            return Err("Choose a settlement name and founding budget".into());
+        }
+        area.lots(size)?;
+        self.name = name.trim().into();
+        self.founded = true;
+        self.treasury = budget;
+        self.economy.initial_total += budget as i64;
+        self.areas.push(area);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn survey_terrain(
+        &mut self,
+        size: usize,
+        seed: u32,
+        kind: crate::terrain::SurveyKind,
+    ) -> Result<(), String> {
+        if self.founded || self.sites.iter().any(|s| s.kind >= 0) || self.terrain.is_some() {
+            return Err("Organic land survey is available on an undeveloped world".into());
+        }
+        self.terrain = Some(crate::terrain::Terrain::survey(size, seed, kind));
+        self.urban.survey = kind;
+        self.areas = crate::terrain::Terrain::districts(size);
+        self.revision += 1;
+        Ok(())
+    }
+    pub fn flood(&mut self, area: &Area, size: usize) -> Result<(), String> {
+        if !self.founded {
+            return Err("Establish a settlement first".into());
+        }
+        let sites = area.lots(size)?;
+        let terrain = self
+            .terrain
+            .as_mut()
+            .ok_or("Flood survey requires organic terrain")?;
+        if !terrain.flooded.is_empty()
+            || !terrain.closed.is_empty()
+            || !self.urban.closed.is_empty()
+        {
+            return Err("Complete outstanding flood recovery before another event".into());
+        }
+        for id in sites {
+            if terrain.cells[id].floodplain {
+                terrain.flooded.insert(id);
+                if self.sites[id].kind >= 0 {
+                    self.sites[id].condition = self.sites[id].condition.saturating_sub(40);
+                }
+            }
+        }
+        for (id, road) in terrain.roads.iter().enumerate() {
+            let mid = road.points[1];
+            if self.serviced.contains(&id)
+                && road.floodplain
+                && !road.bridge
+                && area.contains(mid[0] as f64, mid[1] as f64)
+            {
+                terrain.closed.insert(id);
+                for (damage, grid) in [
+                    (&mut terrain.damaged_power, &mut self.utilities.power),
+                    (&mut terrain.damaged_water, &mut self.utilities.water),
+                ] {
+                    if let Some(branch) = grid.conduits.get_mut(&id) {
+                        if branch.open {
+                            damage.insert(id);
+                            branch.open = false;
+                            branch.condition = 0;
+                        }
+                    }
+                }
+            }
+        }
+        for street in &self.urban.streets {
+            if street.commissioned
+                && crate::urban_design::street_flooded(street, terrain, size)
+                && self.urban.closed.insert(street.id)
+            {
+                self.urban.revision += 1;
+                for (damage, grid) in [
+                    (&mut terrain.damaged_power, &mut self.utilities.power),
+                    (&mut terrain.damaged_water, &mut self.utilities.water),
+                ] {
+                    if let Some(branch) = grid.conduits.get_mut(&street.id) {
+                        if branch.open {
+                            damage.insert(street.id);
+                            branch.open = false;
+                            branch.condition = 0;
+                        }
+                    }
+                }
+            }
+        }
+        if terrain.closed.is_empty() && terrain.flooded.is_empty() && self.urban.closed.is_empty() {
+            return Err("Select a low-lying waterfront area".into());
+        }
+        terrain.event += 1;
+        terrain.water_level = 8;
+        self.solve_utilities(size, false);
+        self.revision += 1;
+        Ok(())
+    }
+    pub(crate) fn reserved(&self, id: usize) -> bool {
+        self.reserved_for(id, None)
+    }
+    pub(crate) fn reserved_for(&self, id: usize, except: Option<u64>) -> bool {
+        if self.urban.reserved_excluding(id, except) {
+            return true;
+        }
+        if self.plans.iter().flat_map(|p| &p.projects).any(|p| {
+            p.status != Status::Cancelled
+                && p.corridor
+                    .as_ref()
+                    .is_some_and(|c| c.reserved.contains(&id))
+        }) {
+            return true;
+        }
+        self.plans.iter().any(|plan| {
+            plan.projects.iter().any(|p| {
+                p.site == Some(id) && !matches!(p.status, Status::Cancelled | Status::Complete)
+            })
+        })
+    }
+
+    pub fn assess(&self, directive: Directive, size: usize, tick: u32) -> Result<Proposal, String> {
+        self.assess_for(directive, size, tick, None)
+    }
+    pub(crate) fn assess_for(
+        &self,
+        directive: Directive,
+        size: usize,
+        tick: u32,
+        master: Option<u64>,
+    ) -> Result<Proposal, String> {
+        if !self.founded {
+            return Err("Establish a settlement first".into());
+        }
+        if !(1..=100_000).contains(&directive.target)
+            || directive.starter_jobs > 100_000
+            || !(1..=self.strategy.max_levels()).contains(&directive.levels)
+            || !(1..=5).contains(&directive.priority)
+            || directive.budget == 0
+            || directive.road_mode > 5
+        {
+            return Err("Invalid directive targets".into());
+        }
+        if matches!(directive.family, Family::Research | Family::Spaceport)
+            && self.strategy.stage == crate::strategy::Stage::Settlement
+        {
+            return Err(
+                "Reach Town progression before planning advanced research or a launch pad".into(),
+            );
+        }
+        if directive.direct_placement()
+            && (!matches!(
+                directive.family,
+                Family::Residential
+                    | Family::Employment
+                    | Family::Industry
+                    | Family::Logistics
+                    | Family::Service
+                    | Family::Waste
+                    | Family::Research
+                    | Family::Spaceport
+                    | Family::LifeSupport
+            ) || directive.zone.is_empty()
+                || !directive.roads.is_empty()
+                || directive.starter_jobs != 0
+                || directive.reserve_service
+                || directive.private_growth)
+        {
+            return Err("Direct placement requires the exact vacant building plots".into());
+        }
+        let area = directive.area.lots(size)?;
+        if let Some(proposal) = crate::urban_design::utility_proposal(self, &directive, tick) {
+            return Ok(proposal);
+        }
+        let valid_zone = directive.zone.iter().all(|id| area.contains(id));
+        if !valid_zone {
+            return Err("A drafted zone extends outside the area".into());
+        }
+        let vacant: Vec<_> = area
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let site = &self.sites[id];
+                !site.locked
+                    && site.kind < 0
+                    && !self.reserved_for(id, master)
+                    && self.terrain.as_ref().is_none_or(|t| t.buildable(id))
+            })
+            .collect();
+        let mut candidates: Vec<_> = vacant
+            .iter()
+            .copied()
+            .filter(|id| directive.zone.is_empty() || directive.zone.contains(id))
+            .collect();
+        let reserve = if directive.reserve_service
+            && !matches!(
+                directive.family,
+                Family::Grade | Family::Recovery | Family::Corridor
+            ) {
+            candidates.pop()
+        } else {
+            None
+        };
+        let mut proposal = Proposal {
+            revision: self.revision,
+            tick,
+            directive: directive.clone(),
+            projects: vec![],
+            cost: 0,
+            capacity: 0,
+            reserve,
+            blockers: vec![],
+            notes: vec![],
+        };
+        let excluded = if directive.zone.is_empty() {
+            area.len() - vacant.len()
+        } else {
+            directive
+                .zone
+                .iter()
+                .filter(|id| !vacant.contains(id))
+                .count()
+        };
+        if excluded > 0 {
+            if directive.direct_placement() {
+                proposal
+                    .blockers
+                    .push("Placement includes occupied, reserved or protected parcels".into());
+            }
+            proposal.notes.push(format!(
+                "{excluded} occupied, reserved or protected parcels excluded"
+            ));
+        }
+        let mut bus_spec = None;
+        let mut corridor_spec = None;
+        let mut next = self.next;
+        let mut add =
+            |work, site, roads, road_mode, kind, levels, capacity, cost, duration, dependencies| {
+                let id = next;
+                next += 1;
+                proposal.projects.push(Project {
+                    id,
+                    work,
+                    site,
+                    roads,
+                    road_mode,
+                    kind,
+                    levels,
+                    capacity,
+                    cost,
+                    duration,
+                    dependencies,
+                    status: Status::Queued,
+                    start: None,
+                    finish: None,
+                    reason: None,
+                    material_delivered: 0,
+                    material_paid: 0,
+                    private_payer: None,
+                    bus_stops: None,
+                    corridor: None,
+                    bus_capacity: directive.bus_capacity.clamp(8, 60),
+                    power_capacity: if matches!(work, Work::Utilities | Work::Power) {
+                        capacity
+                    } else {
+                        0
+                    },
+                    water_capacity: if work == Work::Utilities {
+                        capacity.div_ceil(2)
+                    } else if work == Work::Water {
+                        capacity
+                    } else {
+                        0
+                    },
+                });
+                id
+            };
+        let mut base_network = Network::new(size);
+        if let Some(terrain) = &self.terrain {
+            terrain.filter(&mut base_network, size, None);
+        }
+        let segment_count = crate::plan::segments(size);
+        let mut roads = directive.roads.clone();
+        if roads.iter().any(|&id| id >= segment_count) {
+            return Err("A road draft references an unknown grid segment".into());
+        }
+        roads.sort_unstable();
+        roads.dedup();
+        if roads.is_empty() && !directive.direct_placement() {
+            // Pick actual alignments whose midpoints intersect the area.
+            for id in 0..segment_count {
+                let link = &base_network.links[4 + 2 * id];
+                let a = base_network.nodes[link.from].pos;
+                let b = base_network.nodes[link.to].pos;
+                if directive
+                    .area
+                    .contains((a.0 + b.0) as f64 / 2., (a.1 + b.1) as f64 / 2.)
+                {
+                    roads.push(id);
+                }
+            }
+        } else if roads.iter().any(|&id| {
+            let link = &base_network.links[4 + 2 * id];
+            let a = base_network.nodes[link.from].pos;
+            let b = base_network.nodes[link.to].pos;
+            !directive
+                .area
+                .contains((a.0 + b.0) as f64 / 2., (a.1 + b.1) as f64 / 2.)
+        }) {
+            return Err("Road draft extends outside the selected area".into());
+        }
+
+        if let Some(terrain) = &self.terrain {
+            let rejected = roads
+                .iter()
+                .filter(|&&id| !terrain.roads[id].allowed)
+                .count();
+            if rejected > 0 && !directive.roads.is_empty() {
+                proposal
+                    .blockers
+                    .push("Water crossing requires a surveyed bridge alignment".into());
+            }
+            roads.retain(|&id| terrain.roads[id].allowed && !terrain.closed.contains(&id));
+            if roads.iter().any(|&id| terrain.roads[id].bridge) {
+                proposal
+                    .notes
+                    .push("Surveyed bridge deck provides 12 m clearance".into());
+            }
+        }
+        if !self.urban.streets.is_empty() || !self.urban.future.is_empty() {
+            let before = roads.len();
+            roads.retain(|&id| {
+                self.serviced.contains(&id)
+                    || crate::urban_design::legacy_alignment_clear(
+                        self,
+                        size,
+                        id,
+                        &base_network,
+                        master,
+                    )
+            });
+            if before != roads.len() {
+                if !directive.roads.is_empty() {
+                    proposal.blockers.push(
+                        "A grid alignment intersects a generated street or reserved development"
+                            .into(),
+                    );
+                } else {
+                    proposal.notes.push(format!(
+                        "{} conflicting grid alignments excluded",
+                        before - roads.len()
+                    ));
+                }
+            }
+        }
+        let mut existing_roads = self.serviced.clone();
+        for plan in &self.plans {
+            for project in &plan.projects {
+                if matches!(project.work, Work::Access | Work::Transport)
+                    && project.status != Status::Cancelled
+                {
+                    existing_roads.extend(&project.roads);
+                }
+            }
+        }
+        if self.greenfield && !directive.direct_placement() {
+            let connection = connector(&base_network, size, &roads, &existing_roads);
+            if connection.iter().any(|&id| {
+                !crate::urban_design::legacy_alignment_clear(self, size, id, &base_network, master)
+            }) {
+                proposal
+                    .blockers
+                    .push("A new connecting street conflicts with existing urban geometry".into());
+            }
+            if !connection.is_empty() {
+                proposal.notes.push(format!(
+                    "{} connecting road segment(s) join the existing district network",
+                    connection.len()
+                ));
+                roads.extend(connection);
+                roads.sort_unstable();
+                roads.dedup();
+            }
+        }
+
+        let mut deps = vec![];
+        let mut modes = self.road_modes.clone();
+        for &road in &roads {
+            modes[road] = directive.road_mode;
+        }
+        let mut proposed_network = Network::new(size);
+        let network_valid = proposed_network.apply_plan(&modes);
+        if self.greenfield && network_valid && !directive.direct_placement() {
+            existing_roads.extend(&roads);
+            if let Some(terrain) = &self.terrain {
+                terrain.filter_grid(&mut proposed_network, size, Some(&existing_roads));
+            } else {
+                proposed_network.restrict(&existing_roads, size);
+            }
+            self.urban
+                .append_to_network(&mut proposed_network, self.terrain.as_ref());
+            let count = candidates.len();
+            candidates.retain(|&id| {
+                let node = self.site_node(id, size);
+                !proposed_network.nodes[node].outgoing.is_empty()
+                    && !proposed_network.nodes[node].incoming.is_empty()
+            });
+            if count > candidates.len() {
+                proposal.notes.push(format!(
+                    "{} parcels lack a commissioned or planned road entrance",
+                    count - candidates.len()
+                ));
+            }
+        }
+        if !network_valid && !directive.direct_placement() {
+            proposal
+                .blockers
+                .push("Proposed lane directions disconnect the network".into());
+        }
+        let mut pending_road: Vec<usize> = vec![];
+        for plan in &self.plans {
+            for project in &plan.projects {
+                if matches!(project.work, Work::Access | Work::Transport)
+                    && !matches!(project.status, Status::Complete | Status::Cancelled)
+                    && project.roads.iter().any(|road| roads.contains(road))
+                {
+                    if project.road_mode != directive.road_mode {
+                        proposal
+                            .blockers
+                            .push("An approved corridor has incompatible lane directions".into());
+                    } else {
+                        deps.push(project.id);
+                        pending_road.extend(&project.roads);
+                    }
+                }
+                if !directive.direct_placement()
+                    && project.work == Work::Utilities
+                    && !matches!(project.status, Status::Complete | Status::Cancelled)
+                {
+                    deps.push(project.id);
+                }
+            }
+        }
+        if directive.family == Family::Launch {
+            if directive.target > 100 {
+                return Err("Orbital payload capacity is 100 material units".into());
+            }
+            let pad = area.iter().copied().find(|&id| {
+                self.sites[id].kind == 8
+                    && self.sites[id].condition >= 50
+                    && self.utilities.coverage[id].supplied()
+                    && !self.plans.iter().flat_map(|p| &p.projects).any(|p| {
+                        p.work == Work::Launch
+                            && p.site == Some(id)
+                            && !matches!(p.status, Status::Complete | Status::Cancelled)
+                    })
+            });
+            if let Some(site) = pad {
+                if self.logistics.material_produced == 0 {
+                    proposal.blockers.push(
+                        "Produce construction material locally before assembling a spacecraft"
+                            .into(),
+                    );
+                }
+                add(
+                    Work::Launch,
+                    Some(site),
+                    vec![],
+                    0,
+                    None,
+                    1,
+                    directive.target,
+                    100 * (100 + u64::from(directive.target)),
+                    1800,
+                    vec![],
+                );
+                proposal.notes.push("Assembly receives actual freight at the launch pad; crew, power, water and research readiness constrain departure".into());
+            } else {
+                proposal
+                    .blockers
+                    .push("Select an operational and unreserved launch pad".into());
+            }
+        } else if directive.family == Family::Corridor {
+            let terrain = self
+                .terrain
+                .as_ref()
+                .ok_or("Diagonal corridors require an organic survey")?;
+            let mut network = Network::new(size);
+            network.apply_plan(&self.road_modes);
+            terrain.filter(&mut network, size, Some(&self.serviced));
+            let candidate = terrain
+                .diagonal_candidates(&network, size, &directive.area)
+                .into_iter()
+                .find(|c| {
+                    c.reserved.iter().all(|&id| {
+                        self.sites[id].kind < 0
+                            && !self.sites[id].locked
+                            && !self.reserved_for(id, master)
+                    })
+                });
+            if let Some(corridor) = candidate {
+                let id = add(
+                    Work::Corridor,
+                    None,
+                    vec![],
+                    0,
+                    None,
+                    1,
+                    1,
+                    12000,
+                    7200,
+                    vec![],
+                );
+                corridor_spec = Some((id, corridor));
+                proposal.notes.push("Diagonal alignment connects two commissioned junctions and reserves its full right-of-way".into());
+            } else {
+                proposal.blockers.push(
+                    "No clear diagonal alignment between commissioned junctions in the area".into(),
+                );
+            }
+        } else if directive.family == Family::Grade {
+            let terrain = self
+                .terrain
+                .as_ref()
+                .ok_or("Terrain grading requires an organic survey")?;
+            if directive.target > 9 {
+                return Err("Choose a target elevation between 1 and 9 m".into());
+            }
+            let mut volume = 0;
+            for site in candidates.iter().copied() {
+                if terrain.cells[site].floodplain {
+                    continue;
+                }
+                let delta = terrain.cells[site]
+                    .elevation
+                    .abs_diff(directive.target as u8);
+                // Keep the final elevation within an 8% grade of adjacent
+                // dry parcel centers as well as the maximum cut/fill depth.
+                let x = site % size;
+                let z = site / size;
+                let target = directive.target as u8;
+                let neighboring = [
+                    x.checked_sub(1).map(|c| z * size + c),
+                    (x + 1 < size).then_some(site + 1),
+                    z.checked_sub(1).map(|r| r * size + x),
+                    (z + 1 < size).then_some(site + size),
+                ];
+                if delta == 0
+                    || delta > 4
+                    || neighboring.into_iter().flatten().any(|id| {
+                        !terrain.cells[id].water && terrain.cells[id].elevation.abs_diff(target) > 4
+                    })
+                {
+                    continue;
+                }
+                volume += u32::from(delta) * 2500;
+                add(
+                    Work::Grade,
+                    Some(site),
+                    vec![],
+                    0,
+                    None,
+                    1,
+                    directive.target,
+                    u64::from(delta) * 2500,
+                    1800,
+                    vec![],
+                );
+            }
+            if volume == 0 {
+                proposal.blockers.push("No safe vacant grading parcels. Preserve the drainage corridor and protected land".into());
+            } else {
+                proposal.notes.push(format!(
+                    "Earthworks: {volume} m³, maximum 4 m per parcel; drainage corridor preserved"
+                ));
+            }
+        } else if directive.family == Family::Recovery {
+            let terrain = self
+                .terrain
+                .as_ref()
+                .ok_or("Recovery requires an organic survey")?;
+            proposal.notes.push(
+                "Emergency crews receive finite external materials at a safe staging point".into(),
+            );
+            let mut affected: Vec<_> = terrain
+                .closed
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    let mid = terrain.roads[id].points[1];
+                    directive.area.contains(mid[0] as f64, mid[1] as f64)
+                        && !self.plans.iter().flat_map(|p| &p.projects).any(|p| {
+                            p.work == Work::Recovery
+                                && !matches!(p.status, Status::Complete | Status::Cancelled)
+                                && p.roads.contains(&id)
+                        })
+                })
+                .collect();
+            affected.extend(self.urban.closed.iter().copied().filter(|&id| {
+                let Some(street) = self.urban.road(id, size) else {
+                    return false;
+                };
+                let mid = street.points[1];
+                directive.area.contains(mid[0] as f64, mid[1] as f64)
+                    && !self.plans.iter().flat_map(|p| &p.projects).any(|p| {
+                        p.work == Work::Recovery
+                            && !matches!(p.status, Status::Complete | Status::Cancelled)
+                            && p.roads.contains(&id)
+                    })
+            }));
+            let had_roads = !affected.is_empty();
+            if !affected.is_empty() {
+                let count = affected.len() as u32;
+                add(
+                    Work::Recovery,
+                    None,
+                    affected,
+                    0,
+                    None,
+                    1,
+                    count,
+                    u64::from(count) * 1800,
+                    3600,
+                    vec![],
+                );
+            }
+            let mut count = 0;
+            for site in area
+                .iter()
+                .copied()
+                .filter(|id| terrain.flooded.contains(id))
+            {
+                if self.plans.iter().flat_map(|p| &p.projects).any(|p| {
+                    p.work == Work::Recovery
+                        && p.site == Some(site)
+                        && !matches!(p.status, Status::Complete | Status::Cancelled)
+                }) {
+                    continue;
+                }
+                add(
+                    Work::Recovery,
+                    Some(site),
+                    vec![],
+                    0,
+                    None,
+                    1,
+                    1,
+                    900,
+                    1800,
+                    vec![],
+                );
+                count += 1;
+            }
+            if count == 0 && !had_roads {
+                proposal
+                    .blockers
+                    .push("No flood damage in this area".into());
+            }
+        } else if directive.family == Family::Utility {
+            let work = match directive.utility {
+                Some(crate::utilities::Utility::Power) => Work::Power,
+                Some(crate::utilities::Utility::Water) => Work::Water,
+                None => Work::Utilities,
+            };
+            if roads.is_empty() {
+                proposal.blockers.push("Select a utility corridor".into());
+            }
+            let cost = 4000 + roads.len() as u64 * 500 + u64::from(directive.target) * 40;
+            add(
+                work,
+                None,
+                roads.clone(),
+                0,
+                None,
+                1,
+                directive.target,
+                cost,
+                3600,
+                deps.clone(),
+            );
+        } else if directive.family == Family::Transit {
+            if let Some((stops, alignment)) =
+                self.bus_candidate(&directive.area, &directive.roads, size)
+            {
+                if self
+                    .buses
+                    .routes
+                    .iter()
+                    .any(|r| r.stops == stops || r.stops == [stops[1], stops[0]])
+                {
+                    proposal
+                        .blockers
+                        .push("A shuttle already serves these stops".into());
+                }
+                let cost = 6000
+                    + alignment.len() as u64 * 200
+                    + directive.bus_capacity.clamp(8, 60) as u64 * 250;
+                let id = add(
+                    Work::Bus,
+                    None,
+                    alignment,
+                    0,
+                    None,
+                    1,
+                    directive.target.clamp(40, 600),
+                    cost,
+                    3600,
+                    vec![],
+                );
+                bus_spec = Some((id, stops));
+            } else {
+                proposal.blockers.push("No useful connected pair of stops. Select road alignments connecting a residential and job site".into());
+            }
+        } else if directive.family == Family::Repair {
+            let damaged: Vec<_> = area
+                .iter()
+                .copied()
+                .filter(|&site| {
+                    self.sites[site].kind >= 0
+                        && self.sites[site].condition < 100
+                        && !self.plans.iter().flat_map(|p| &p.projects).any(|p| {
+                            p.work == Work::Repair
+                                && p.site == Some(site)
+                                && !matches!(p.status, Status::Complete | Status::Cancelled)
+                        })
+                })
+                .take(directive.target as usize)
+                .collect();
+            if damaged.is_empty() {
+                proposal
+                    .blockers
+                    .push("No buildings need repair in this area".into());
+            }
+            for site in damaged {
+                add(
+                    Work::Repair,
+                    Some(site),
+                    vec![],
+                    0,
+                    Some(self.sites[site].kind),
+                    self.sites[site].levels,
+                    1,
+                    u64::from(100 - self.sites[site].condition) * 50,
+                    3600,
+                    vec![],
+                );
+            }
+        } else if directive.family == Family::Transport {
+            let changes: Vec<_> = roads
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    self.road_modes[id] != directive.road_mode
+                        || self.greenfield && !self.serviced.contains(&id)
+                })
+                .filter(|id| !pending_road.contains(id))
+                .take(directive.target as usize)
+                .collect();
+            if changes.is_empty() {
+                proposal
+                    .blockers
+                    .push("Choose a corridor with an access or lane-direction change".into());
+            } else {
+                let count = changes.len() as u32;
+                if count < directive.target {
+                    proposal.notes.push(format!(
+                        "Only {count} of {} requested segments need this change",
+                        directive.target
+                    ));
+                }
+                add(
+                    Work::Transport,
+                    None,
+                    changes,
+                    directive.road_mode,
+                    None,
+                    1,
+                    count,
+                    u64::from(count) * 3200,
+                    count * 600,
+                    deps.clone(),
+                );
+            }
+        } else {
+            let access: Vec<_> = roads
+                .iter()
+                .copied()
+                .filter(|id| !self.serviced.contains(id) && !pending_road.contains(id))
+                .collect();
+            if self.greenfield && !access.is_empty() {
+                let cost = access.len() as u64 * 2200;
+                deps.push(add(
+                    Work::Access,
+                    None,
+                    access,
+                    directive.road_mode,
+                    None,
+                    1,
+                    0,
+                    cost,
+                    7200,
+                    vec![],
+                ));
+            }
+            // Prefer compact blocks at the selected area's center with
+            // deterministic tie-breaking by stable plot index.
+            let center = directive
+                .area
+                .polygon
+                .iter()
+                .fold([0., 0.], |sum, p| [sum[0] + p[0], sum[1] + p[1]]);
+            let center = center.map(|v| v / directive.area.polygon.len() as f64);
+            candidates.sort_by(|&a, &b| {
+                let score = |id: usize| {
+                    let x = ((id % size) as f64 - size as f64 / 2. + 1.5) * 50.;
+                    let z = ((id / size) as f64 - size as f64 / 2. + 1.5) * 50.;
+                    (x - center[0]).powi(2) + (z - center[1]).powi(2)
+                };
+                score(a).total_cmp(&score(b)).then(a.cmp(&b))
+            });
+            if directive.direct_placement() {
+                proposal.notes.push("This building can be constructed before streets or utilities are connected. Operation requires the appropriate city services.".into());
+            } else {
+                // Reserve enough independent utility capacity and corridors for all
+                // accepted development. Approved pending extensions are shared.
+                let mut covered = self.utilities.connected_roads();
+                let mut prospective_power = self.utilities.power.capacity;
+                let mut prospective_water = self.utilities.water.capacity;
+                let mut demand_power = self.utilities.power.demand;
+                let mut demand_water = self.utilities.water.demand;
+                for project in self
+                    .plans
+                    .iter()
+                    .flat_map(|p| &p.projects)
+                    .filter(|p| !matches!(p.status, Status::Complete | Status::Cancelled))
+                {
+                    prospective_power += project.power_capacity;
+                    prospective_water += project.water_capacity;
+                    if matches!(project.work, Work::Utilities | Work::Power | Work::Water) {
+                        covered.extend(&project.roads);
+                    }
+                    if let Some(kind) = project.kind {
+                        let site = Site {
+                            kind,
+                            levels: project.levels,
+                            locked: false,
+                            building: None,
+                            owner: None,
+                            condition: 100,
+                            service_jobs: 0,
+                        };
+                        let (power, water) = crate::utilities::load(&site);
+                        demand_power += power;
+                        demand_water += water;
+                    }
+                }
+                let target_units = if directive.family == Family::Service {
+                    directive.target.div_ceil(
+                        directive
+                            .service
+                            .unwrap_or(crate::services::ServiceKind::School)
+                            .ratio(),
+                    )
+                } else if directive.family == Family::Waste {
+                    24
+                } else if directive.family == Family::Residential {
+                    directive.target.div_ceil(6 * u32::from(directive.levels))
+                        * 6
+                        * u32::from(directive.levels)
+                } else {
+                    directive.target.next_multiple_of(
+                        if matches!(directive.family, Family::Industry | Family::Logistics) {
+                            24
+                        } else {
+                            8 * u32::from(directive.levels)
+                        },
+                    )
+                };
+                let starter = directive
+                    .starter_jobs
+                    .next_multiple_of(8 * u32::from(directive.levels));
+                demand_power += target_units
+                    * if directive.family == Family::Industry {
+                        3
+                    } else {
+                        2
+                    }
+                    + starter * 2;
+                demand_water += target_units
+                    * if directive.family == Family::Industry {
+                        2
+                    } else {
+                        1
+                    }
+                    + starter;
+                let shortage = (demand_power + demand_power.div_ceil(5))
+                    .saturating_sub(prospective_power)
+                    .max(
+                        (demand_water + demand_water.div_ceil(5)).saturating_sub(prospective_water)
+                            * 2,
+                    );
+                let extension: Vec<_> = roads
+                    .iter()
+                    .copied()
+                    .filter(|id| !covered.contains(id))
+                    .collect();
+                if shortage > 0 || !extension.is_empty() {
+                    let first = prospective_power == 0 || prospective_water == 0;
+                    let capacity = if shortage == 0 {
+                        0
+                    } else if first {
+                        (shortage + 40).max(400)
+                    } else {
+                        shortage + 40
+                    };
+                    let utility_site = if capacity > 0 {
+                        // A painted zone specifies the parcels to develop. Place a
+                        // shared utility connection on another available parcel
+                        // whenever the district has one with street access.
+                        let outside_zone = if directive.zone.is_empty() {
+                            None
+                        } else {
+                            vacant.iter().copied().find(|id| {
+                                let node = self.site_node(*id, size);
+                                !directive.zone.contains(id)
+                                    && (!self.greenfield
+                                        || (!proposed_network.nodes[node].outgoing.is_empty()
+                                            && !proposed_network.nodes[node].incoming.is_empty()))
+                            })
+                        };
+                        outside_zone.or_else(|| candidates.pop())
+                    } else {
+                        None
+                    };
+                    if first && utility_site.is_none() {
+                        proposal
+                            .blockers
+                            .push("No vacant site for the external utility connection".into());
+                    }
+                    let cost = if first {
+                        12_000 + u64::from(capacity.saturating_sub(400)) * 20
+                    } else {
+                        2000 + extension.len() as u64 * 300 + u64::from(capacity) * 30
+                    };
+                    deps.push(add(
+                        Work::Utilities,
+                        utility_site,
+                        if capacity > 0 {
+                            roads.clone()
+                        } else {
+                            extension
+                        },
+                        0,
+                        utility_site.map(|_| 6),
+                        1,
+                        capacity,
+                        cost,
+                        3600,
+                        deps.clone(),
+                    ));
+                }
+            }
+            let (work, kind) = match directive.family {
+                Family::Residential => (Work::Housing, 0),
+                Family::Industry => (Work::Workshop, 3),
+                Family::Logistics => (Work::Warehouse, 10),
+                Family::Waste => (Work::Waste, 10),
+                Family::Research => (Work::Research, 23),
+                Family::Spaceport => (Work::Spaceport, 8),
+                Family::LifeSupport => (Work::LifeSupport, 2),
+                Family::Service => match directive
+                    .service
+                    .unwrap_or(crate::services::ServiceKind::School)
+                {
+                    crate::services::ServiceKind::School => (Work::School, 4),
+                    crate::services::ServiceKind::Clinic => (Work::Clinic, 2),
+                    crate::services::ServiceKind::Fire => (Work::Fire, 7),
+                    crate::services::ServiceKind::Police => (Work::Police, 12),
+                    crate::services::ServiceKind::Park => (Work::Park, 9),
+                },
+                _ => (Work::Employment, 1),
+            };
+            let site = Site {
+                kind,
+                levels: directive.levels,
+                locked: false,
+                building: None,
+                owner: None,
+                condition: 100,
+                service_jobs: 0,
+            };
+            let capacity = if directive.family == Family::Service {
+                directive.target.min(work.service().unwrap().max_capacity())
+            } else if directive.family == Family::Waste {
+                directive.target
+            } else {
+                site.housing() + site.jobs()
+            };
+            let mut delivered = 0;
+            let mut candidates = candidates.into_iter();
+            while delivered < directive.target {
+                let Some(site) = candidates.next() else { break };
+                add(
+                    work,
+                    Some(site),
+                    vec![],
+                    0,
+                    Some(kind),
+                    directive.levels,
+                    capacity,
+                    if work.service().is_some() {
+                        6000 + u64::from(capacity) * 60
+                    } else {
+                        u64::from(directive.levels)
+                            * match kind {
+                                0 => 2200,
+                                1 => 2500,
+                                3 => 4200,
+                                10 => 3600,
+                                23 => 30000,
+                                8 => 40000,
+                                2 => 12000,
+                                _ => 2500,
+                            }
+                    },
+                    3600 * u32::from(directive.levels),
+                    deps.clone(),
+                );
+                delivered += capacity;
+            }
+            if directive.family == Family::Residential && directive.starter_jobs > 0 {
+                let capacity = 8 * u32::from(directive.levels);
+                let mut jobs = 0;
+                while jobs < directive.starter_jobs {
+                    let Some(site) = candidates.next() else { break };
+                    add(
+                        Work::Employment,
+                        Some(site),
+                        vec![],
+                        0,
+                        Some(1),
+                        directive.levels,
+                        capacity,
+                        u64::from(directive.levels) * 2500,
+                        3600 * u32::from(directive.levels),
+                        deps.clone(),
+                    );
+                    jobs += capacity;
+                }
+                if jobs < directive.starter_jobs {
+                    proposal.blockers.push(format!(
+                        "Only {jobs} of {} starter jobs fit",
+                        directive.starter_jobs
+                    ));
+                }
+            }
+            if delivered < directive.target {
+                proposal.blockers.push(format!(
+                    "Only {delivered} of {} capacity fits vacant, unprotected parcels",
+                    directive.target
+                ));
+            }
+            if roads.is_empty() && !directive.direct_placement() {
+                proposal
+                    .blockers
+                    .push("No surface access corridor intersects the planning area".into());
+            }
+        }
+        if let Some((id, corridor)) = corridor_spec {
+            proposal
+                .projects
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .corridor = Some(corridor);
+        }
+        if let Some((id, stops)) = bus_spec {
+            proposal
+                .projects
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .bus_stops = Some(stops);
+        }
+        if let Some(terrain) = &self.terrain {
+            for p in &mut proposal.projects {
+                if matches!(p.work, Work::Access | Work::Transport) {
+                    let bridges = p
+                        .roads
+                        .iter()
+                        .filter(|&&id| terrain.roads[id].bridge && !self.serviced.contains(&id))
+                        .count();
+                    p.cost += bridges as u64 * 6000;
+                    p.duration += bridges as u32 * 1800;
+                }
+            }
+        }
+        proposal.cost = proposal.projects.iter().map(|p| p.cost).sum();
+        proposal.capacity = proposal
+            .projects
+            .iter()
+            .filter(|p| {
+                directive.family == Family::Utility
+                    || !matches!(p.work, Work::Utilities | Work::Power | Work::Water)
+            })
+            .map(|p| if p.work == Work::Grade { 1 } else { p.capacity })
+            .sum();
+        if proposal.cost > self.strategy.allocation_remaining(directive.family) {
+            proposal
+                .blockers
+                .push("Citywide allocation for this investment category is exhausted".into());
+        }
+        if proposal.cost > directive.budget {
+            proposal
+                .blockers
+                .push("Estimated cost exceeds directive budget ceiling".into());
+        }
+        if proposal.cost > self.treasury.saturating_sub(self.committed) {
+            proposal
+                .blockers
+                .push("Insufficient uncommitted treasury".into());
+        }
+        Ok(proposal)
+    }
+
+    pub fn approve(
+        &mut self,
+        proposal: Proposal,
+        size: usize,
+        tick: u32,
+        baseline: Metrics,
+    ) -> Result<(), String> {
+        if proposal.revision != self.revision {
+            return Err("City changed since assessment. Generate an updated proposal".into());
+        }
+        let mut updated = self.assess(proposal.directive.clone(), size, proposal.tick)?;
+        updated.tick = proposal.tick;
+        if updated != proposal || !updated.blockers.is_empty() || updated.projects.is_empty() {
+            return Err("Proposal changed or has unresolved blockers".into());
+        }
+        self.commit_verified(updated, tick, baseline);
+        Ok(())
+    }
+
+    pub(crate) fn commit_verified(
+        &mut self,
+        updated: Proposal,
+        tick: u32,
+        baseline: Metrics,
+    ) -> u64 {
+        self.committed += updated.cost;
+        self.next += updated.projects.len() as u64;
+        if let Some(area) = self
+            .areas
+            .iter_mut()
+            .find(|a| a.id == updated.directive.area.id)
+        {
+            *area = updated.directive.area.clone();
+        } else {
+            self.areas.push(updated.directive.area.clone());
+        }
+        if let Some(id) = updated.reserve {
+            self.sites[id].locked = true;
+        }
+        self.strategy
+            .reserve(self.next, updated.directive.family, updated.cost);
+        self.plans.push(ApprovedPlan {
+            id: self.next,
+            directive: updated.directive,
+            projects: updated.projects,
+            cost: updated.cost,
+            capacity: updated.capacity,
+            approved_tick: tick,
+            baseline,
+            reserve: updated.reserve,
+        });
+        let id = self.next;
+        self.next += 1;
+        self.revision += 1;
+        id
+    }
+}
+
+pub struct PeopleView<'a> {
+    pub plots: &'a [[u16; 2]],
+    pub employed: &'a [bool],
+    pub active: &'a [bool],
+    pub trips: &'a [u32],
+    pub travel_ticks: &'a [u64],
+    pub people: &'a [crate::services::Person],
+}
+
+impl City {
+    pub fn measure(
+        &self,
+        area: &Area,
+        size: usize,
+        people: PeopleView<'_>,
+        net: &Network,
+    ) -> Result<Metrics, String> {
+        let lots: BTreeSet<_> = area.lots(size)?.into_iter().collect();
+        let mut result = Metrics::default();
+        let mut skill_sum = 0u64;
+        let mut student_skill_sum = 0u64;
+        let mut reachable = vec![false; net.nodes.len()];
+        let node = |id: usize| self.site_node(id, size);
+        for &id in &lots {
+            result.housing += self.sites[id].housing();
+            result.jobs += self.job_capacity(id);
+            result.pollution += u32::from(self.services.fields[id].pollution);
+            result.noise += u32::from(self.services.fields[id].noise);
+            result.land_value += self.services.fields[id].land_value;
+            if let Some(f) = self.services.facilities.get(&id) {
+                if f.kind == crate::services::ServiceKind::School {
+                    result.school_capacity += f.staffed_capacity;
+                }
+            }
+            let junction = node(id);
+            if !reachable[junction] && !net.nodes[junction].outgoing.is_empty() {
+                for (available, found) in
+                    reachable.iter_mut().zip(net.round_trip_reachable(junction))
+                {
+                    *available |= found;
+                }
+            }
+        }
+        for id in 0..self.sites.len() {
+            if reachable[node(id)] {
+                result.accessible_jobs += self.job_capacity(id);
+            }
+        }
+        result.occupied = self
+            .households
+            .iter()
+            .filter(|h| h.active && lots.contains(&h.home))
+            .count() as u32;
+        for (id, &[home, work]) in people.plots.iter().enumerate() {
+            if !people.active[id] {
+                continue;
+            }
+            if lots.contains(&(home as usize)) {
+                result.residents += 1;
+                result.trips += u64::from(people.trips[id]);
+                result.travel_ticks += people.travel_ticks[id];
+                let person = &people.people[id];
+                result.students += u32::from(person.age >= 6 && person.age < 18);
+                if (6..18).contains(&person.age) {
+                    student_skill_sum += u64::from(person.skill);
+                }
+                result.school_visits += u64::from(person.school_visits);
+                result.clinic_visits += u64::from(person.clinic_visits);
+                skill_sum += u64::from(person.skill);
+                result.average_health += u32::from(person.health);
+                result.satisfaction += u32::from(person.satisfaction);
+            }
+            if people.employed[id] && lots.contains(&(work as usize)) {
+                result.filled_jobs += 1;
+            }
+        }
+        result.student_skill_tenths = (student_skill_sum * 10)
+            .checked_div(u64::from(result.students))
+            .unwrap_or(0) as u32;
+        result.average_skill = skill_sum
+            .checked_div(u64::from(result.residents))
+            .unwrap_or(0) as u32;
+        result.average_health = result
+            .average_health
+            .checked_div(result.residents)
+            .unwrap_or(0);
+        result.satisfaction = result
+            .satisfaction
+            .checked_div(result.residents)
+            .unwrap_or(0);
+        if !lots.is_empty() {
+            result.pollution /= lots.len() as u32;
+            result.noise /= lots.len() as u32;
+            result.land_value /= lots.len() as u32;
+        }
+        Ok(result)
+    }
+
+    fn serviceable_projects(&self, size: usize) -> BTreeSet<u64> {
+        let completed: BTreeSet<_> = self
+            .plans
+            .iter()
+            .flat_map(|p| &p.projects)
+            .filter(|p| p.status == Status::Complete)
+            .map(|p| p.id)
+            .collect();
+        let mut sites = self.sites.clone();
+        let mut projects = vec![];
+        for project in self.plans.iter().flat_map(|p| &p.projects) {
+            if !project.work.building()
+                || matches!(project.status, Status::Complete | Status::Cancelled)
+            {
+                continue;
+            }
+            if project.status != Status::Building
+                && !project.dependencies.iter().all(|id| completed.contains(id))
+            {
+                continue;
+            }
+            if let (Some(site), Some(kind)) = (project.site, project.kind) {
+                sites[site].kind = kind;
+                sites[site].levels = project.levels;
+                sites[site].service_jobs = project.work.service().map_or(0, |service| {
+                    if service == crate::services::ServiceKind::Park {
+                        0
+                    } else {
+                        project.capacity.div_ceil(service.ratio())
+                    }
+                });
+                projects.push((project.id, site));
+            }
+        }
+        if projects.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut utilities = self.utilities.clone();
+        utilities.solve_topology(&self.utility_topology(size), &sites, false);
+        projects
+            .into_iter()
+            .filter_map(|(id, site)| utilities.coverage[site].supplied().then_some(id))
+            .collect()
+    }
+
+    // Every project receives its own committed money and finite external
+    // materials. Dependencies must commission before work can begin.
+    pub fn advance(&mut self, tick: u32, size: usize, launch_ready: &BTreeSet<usize>) -> bool {
+        if !self.founded {
+            return false;
+        }
+        let mut changed = false;
+        let topology = self.utility_topology(size);
+        let mut complete: BTreeSet<_> = self
+            .plans
+            .iter()
+            .flat_map(|p| &p.projects)
+            .filter(|p| p.status == Status::Complete)
+            .map(|p| p.id)
+            .collect();
+        let serviceable = self.serviceable_projects(size);
+        for plan in &mut self.plans {
+            let directly_placed = plan.directive.direct_placement();
+            for project in &mut plan.projects {
+                if project.status != Status::Building {
+                    continue;
+                }
+                if self.terrain.as_ref().is_some_and(|terrain| {
+                    project.work != Work::Recovery
+                        && (project
+                            .site
+                            .is_some_and(|site| terrain.flooded.contains(&site))
+                            || project.roads.iter().any(|road| {
+                                terrain.closed.contains(road) || self.urban.closed.contains(road)
+                            }))
+                }) {
+                    if project.reason.as_deref() != Some("Flood recovery required") {
+                        changed = true;
+                    }
+                    project.reason = Some("Flood recovery required".into());
+                    project.finish = project.finish.map(|finish| finish.saturating_add(60));
+                    continue;
+                }
+                if project.work == Work::Launch
+                    && project.site.is_none_or(|site| {
+                        !launch_ready.contains(&site)
+                            || !self.utilities.coverage[site].supplied()
+                            || self.sites[site].condition < 50
+                    })
+                {
+                    if project.reason.as_deref() != Some("Awaiting staffed operational launch pad")
+                    {
+                        changed = true;
+                    }
+                    project.reason = Some("Awaiting staffed operational launch pad".into());
+                    project.finish = project.finish.map(|finish| finish.saturating_add(60));
+                    continue;
+                }
+                if matches!(
+                    project.work,
+                    Work::Housing
+                        | Work::Employment
+                        | Work::Workshop
+                        | Work::Warehouse
+                        | Work::Waste
+                        | Work::Research
+                        | Work::Spaceport
+                        | Work::LifeSupport
+                ) && !directly_placed
+                    && !serviceable.contains(&project.id)
+                {
+                    if project.reason.as_deref() != Some("Power or water service interrupted") {
+                        changed = true;
+                    }
+                    project.reason = Some("Power or water service interrupted".into());
+                    project.finish = project.finish.map(|finish| finish.saturating_add(60));
+                    continue;
+                }
+                if matches!(
+                    project.reason.as_deref(),
+                    Some(
+                        "Flood recovery required"
+                            | "Awaiting staffed operational launch pad"
+                            | "Power or water service interrupted"
+                    )
+                ) {
+                    project.reason = None;
+                    changed = true;
+                }
+                if project.finish.is_none_or(|finish| finish > tick) {
+                    continue;
+                }
+                if matches!(project.work, Work::Access | Work::Transport) {
+                    let mut modes = self.road_modes.clone();
+                    for &road in &project.roads {
+                        modes[road] = project.road_mode;
+                    }
+                    if !Network::new(size).apply_plan(&modes) {
+                        if project.reason.as_deref()
+                            != Some("Road directions conflict with the current network")
+                        {
+                            changed = true;
+                        }
+                        project.reason =
+                            Some("Road directions conflict with the current network".into());
+                        continue;
+                    }
+                    self.road_modes = modes;
+                    self.serviced.extend(&project.roads);
+                }
+                if project.work == Work::UrbanAccess {
+                    self.urban.commission_access(
+                        project.id,
+                        size,
+                        self.terrain
+                            .as_ref()
+                            .map_or(0, |terrain| terrain.corridors.len()),
+                    );
+                }
+                if project.work == Work::UrbanUpgrade {
+                    for &id in &project.roads {
+                        let street = &mut self.urban.streets[id - crate::plan::segments(size)];
+                        street.class = crate::urban_geometry::RoadClass::Arterial;
+                    }
+                    self.urban.revision += 1;
+                }
+                if matches!(project.work, Work::Utilities | Work::Power | Work::Water) {
+                    self.utility_available = true;
+                    let roads = self
+                        .urban
+                        .utility_work
+                        .get(&project.id)
+                        .map_or(project.roads.as_slice(), Vec::as_slice);
+                    match project.work {
+                        Work::Power => self.utilities.commission_one_topology(
+                            crate::utilities::Utility::Power,
+                            &topology,
+                            project.site,
+                            roads,
+                            project.power_capacity,
+                        ),
+                        Work::Water => self.utilities.commission_one_topology(
+                            crate::utilities::Utility::Water,
+                            &topology,
+                            project.site,
+                            roads,
+                            project.water_capacity,
+                        ),
+                        _ => self.utilities.commission_topology(
+                            &topology,
+                            project.site,
+                            roads,
+                            project.power_capacity,
+                            project.water_capacity,
+                        ),
+                    }
+                }
+                if let Some(terrain) = &mut self.terrain {
+                    if let Some(corridor) = &project.corridor {
+                        for &id in &corridor.reserved {
+                            self.sites[id].locked = true;
+                        }
+                        terrain.corridors.push(corridor.clone());
+                        if !self.urban.streets.is_empty() {
+                            self.urban.register_legacy(terrain.corridors.len());
+                        }
+                    }
+                    if project.work == Work::Grade {
+                        if let Some(site) = project.site {
+                            terrain.cells[site].elevation = project.capacity as u8;
+                        }
+                    }
+                    if project.work == Work::Recovery {
+                        if let Some(site) = project.site {
+                            terrain.flooded.remove(&site);
+                            self.sites[site].condition = 100;
+                        }
+                        for &road in &project.roads {
+                            terrain.closed.remove(&road);
+                            if self.urban.closed.remove(&road) {
+                                self.urban.revision += 1;
+                            }
+                            for (damage, grid) in [
+                                (&mut terrain.damaged_power, &mut self.utilities.power),
+                                (&mut terrain.damaged_water, &mut self.utilities.water),
+                            ] {
+                                if damage.remove(&road) {
+                                    if let Some(branch) = grid.conduits.get_mut(&road) {
+                                        branch.condition = 100;
+                                        branch.open = true;
+                                    }
+                                }
+                            }
+                        }
+                        if terrain.flooded.is_empty()
+                            && terrain.closed.is_empty()
+                            && self.urban.closed.is_empty()
+                        {
+                            terrain.water_level = 0;
+                        }
+                    }
+                }
+                if project.work == Work::Demolition {
+                    let site = project.site.unwrap();
+                    if self.households.iter().any(|h| h.active && h.home == site) {
+                        project.reason = Some("Vacant housing required for demolition".into());
+                        continue;
+                    }
+                    self.sites[site].kind = -1;
+                    self.sites[site].building = None;
+                    self.sites[site].owner = None;
+                    self.sites[site].levels = 1;
+                }
+                if project.work == Work::Repair {
+                    if let Some(site) = project.site {
+                        self.sites[site].condition = 100;
+                    }
+                }
+                if let (Some(site), Some(kind), true) =
+                    (project.site, project.kind, project.work != Work::Repair)
+                {
+                    let renovation =
+                        self.sites[site].kind == kind && self.sites[site].building.is_some();
+                    self.sites[site].kind = kind;
+                    self.sites[site].levels = project.levels;
+                    if !renovation {
+                        self.sites[site].building =
+                            Some(format!("{}/project/{}", self.id, project.id));
+                        self.sites[site].owner = project.private_payer;
+                    }
+                    self.sites[site].condition = 100;
+                    if let Some(service) = project.work.service() {
+                        self.services.commission(site, service, project.capacity);
+                        self.sites[site].service_jobs =
+                            self.services.facilities[&site].staff_needed();
+                    }
+                    if project.work == Work::Waste {
+                        self.utilities.waste.facilities.insert(
+                            site,
+                            crate::utilities::WasteFacility {
+                                site,
+                                capacity: project.capacity,
+                                stock: 0,
+                                processed: 0,
+                            },
+                        );
+                    }
+                }
+                if project.work == Work::Bus {
+                    if let Some(stops) = project.bus_stops {
+                        self.buses
+                            .open(stops, project.capacity, project.bus_capacity, tick);
+                    }
+                }
+                project.status = Status::Complete;
+                project.reason = None;
+                complete.insert(project.id);
+                changed = true;
+            }
+        }
+        if changed {
+            self.solve_utilities(size, false);
+        }
+        let serviceable = self.serviceable_projects(size);
+        let running = self
+            .plans
+            .iter()
+            .flat_map(|p| &p.projects)
+            .filter(|p| {
+                p.status == Status::Building
+                    && p.reason.as_deref() != Some("Flood recovery required")
+            })
+            .count();
+        let mut free = self.economy.construction_slots.saturating_sub(running);
+        let mut candidates = vec![];
+        for (plan_idx, plan) in self.plans.iter().enumerate() {
+            for (project_idx, project) in plan.projects.iter().enumerate() {
+                if matches!(project.status, Status::Queued | Status::Blocked)
+                    && project.dependencies.iter().all(|id| complete.contains(id))
+                {
+                    candidates.push((
+                        std::cmp::Reverse(
+                            u16::from(plan.directive.priority)
+                                * u16::from(
+                                    self.strategy.policy.priorities
+                                        [crate::strategy::category(plan.directive.family)],
+                                ),
+                        ),
+                        project.id,
+                        plan_idx,
+                        project_idx,
+                    ));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        for (_, _, plan, project) in candidates {
+            if free == 0 {
+                break;
+            }
+            let directly_placed = self.plans[plan].directive.direct_placement();
+            let project = &mut self.plans[plan].projects[project];
+            if self.terrain.as_ref().is_some_and(|terrain| {
+                project.work != Work::Recovery
+                    && (project
+                        .site
+                        .is_some_and(|site| terrain.flooded.contains(&site))
+                        || project.roads.iter().any(|road| {
+                            terrain.closed.contains(road) || self.urban.closed.contains(road)
+                        }))
+            }) {
+                if project.reason.as_deref() != Some("Flood recovery required") {
+                    changed = true;
+                }
+                project.status = Status::Blocked;
+                project.reason = Some("Flood recovery required".into());
+                continue;
+            }
+            if project.work == Work::Launch
+                && project.site.is_none_or(|site| {
+                    !launch_ready.contains(&site)
+                        || !self.utilities.coverage[site].supplied()
+                        || self.sites[site].condition < 50
+                })
+            {
+                if project.reason.as_deref() != Some("Awaiting staffed operational launch pad") {
+                    changed = true;
+                }
+                project.status = Status::Blocked;
+                project.reason = Some("Awaiting staffed operational launch pad".into());
+                continue;
+            }
+            if project.work.building() && !directly_placed && !serviceable.contains(&project.id) {
+                if project.status != Status::Blocked
+                    || project.reason.as_deref() != Some("Power or water service unavailable")
+                {
+                    changed = true;
+                }
+                project.status = Status::Blocked;
+                project.reason = Some("Power or water service unavailable".into());
+                continue;
+            }
+            let material = project.cost.div_ceil(100);
+            let remaining_cost = project.cost - project.material_paid;
+            let available_cash = if project.private_payer.is_some() {
+                self.logistics.private_escrow
+            } else {
+                self.treasury
+            };
+            if project.material_delivered < material || available_cash < remaining_cost {
+                let reason = if available_cash < remaining_cost {
+                    "Committed construction cash unavailable".to_string()
+                } else {
+                    format!(
+                        "Awaiting material delivery · {}/{} units",
+                        project.material_delivered, material
+                    )
+                };
+                if project.status != Status::Blocked || project.reason.as_deref() != Some(&reason) {
+                    changed = true;
+                }
+                project.status = Status::Blocked;
+                project.reason = Some(reason);
+                continue;
+            }
+            self.logistics.material_consumed += material;
+            let payer = if project.private_payer.is_some() {
+                self.logistics.private_escrow -= remaining_cost;
+                self.logistics.private_spent += remaining_cost;
+                "private construction escrow"
+            } else {
+                self.treasury -= remaining_cost;
+                self.committed -= remaining_cost;
+                self.spent += remaining_cost;
+                "treasury"
+            };
+            self.economy.contractors += remaining_cost;
+            self.economy
+                .post(tick, payer, "contractors", remaining_cost);
+            project.status = Status::Building;
+            project.reason = None;
+            project.start = Some(tick);
+            project.finish = Some(tick.saturating_add(project.duration));
+            free -= 1;
+            changed = true;
+        }
+        if changed {
+            self.revision += 1;
+        }
+        changed
+    }
+}
+
+impl City {
+    pub fn ui_state(&self) -> serde_json::Value {
+        let pending: Vec<_> = self
+            .logistics
+            .active_shipments
+            .iter()
+            .rev()
+            .take(60)
+            .map(|&id| &self.logistics.shipments[id])
+            .collect();
+        let recent: Vec<_> = self
+            .logistics
+            .shipments
+            .iter()
+            .rev()
+            .filter(|s| s.state == crate::logistics::CargoState::Delivered)
+            .take(20)
+            .collect();
+        let shipments: Vec<_> = pending.into_iter().chain(recent).collect();
+        serde_json::json!({
+            "id": self.id, "name": self.name, "founded": self.founded, "greenfield": self.greenfield,
+            "treasury": self.treasury, "committed": self.committed, "spent": self.spent, "revision": self.revision,
+            "sites": self.sites, "areas": self.areas, "plans": self.plans, "serviced": self.serviced,
+            "utility_available": self.utility_available, "road_modes": self.road_modes,
+            "utilities": self.utilities, "buses": self.buses, "services":self.services, "strategy":self.strategy, "terrain":self.terrain, "urban":self.urban,
+            "economy": {"materials":self.economy.materials,"construction_slots":self.economy.construction_slots,"contractors":self.economy.contractors},
+            "logistics":{"businesses":self.logistics.businesses,"shipments":shipments,
+                "raw":self.logistics.raw,"external_goods":self.logistics.external_goods,
+                "material_produced":self.logistics.material_produced,"goods_produced":self.logistics.goods_produced,
+                "goods_sold":self.logistics.goods_sold,"private_escrow":self.logistics.private_escrow,"private_spent":self.logistics.private_spent}
+        })
+    }
+    pub(crate) fn demolition_sites(&self) -> BTreeSet<usize> {
+        self.plans
+            .iter()
+            .flat_map(|p| &p.projects)
+            .filter(|p| {
+                p.work == Work::Demolition
+                    && !matches!(p.status, Status::Complete | Status::Cancelled)
+            })
+            .filter_map(|p| p.site)
+            .collect()
+    }
+    pub fn cancel(&mut self, plan_id: u64) -> Result<(), String> {
+        use crate::logistics::{CargoState, Commodity};
+        let ids: BTreeSet<_> = self
+            .plans
+            .iter()
+            .find(|p| p.id == plan_id)
+            .ok_or("Unknown plan")?
+            .projects
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        if self
+            .plans
+            .iter()
+            .filter(|p| p.id != plan_id)
+            .flat_map(|p| &p.projects)
+            .any(|p| {
+                p.status != Status::Cancelled && p.dependencies.iter().any(|id| ids.contains(id))
+            })
+        {
+            return Err("Cancel dependent plans before cancelling shared infrastructure".into());
+        }
+        let plan = self
+            .plans
+            .iter_mut()
+            .find(|p| p.id == plan_id)
+            .ok_or("Unknown plan")?;
+        if !plan.projects.iter().all(|p| {
+            matches!(p.status, Status::Queued | Status::Blocked) && p.material_delivered == 0
+        }) {
+            return Err(
+                "Only work without delivered materials or started construction can be cancelled"
+                    .into(),
+            );
+        }
+        if self.logistics.shipments.iter().any(|s| {
+            s.project.is_some_and(|id| ids.contains(&id)) && s.state == CargoState::InTransit
+        }) {
+            return Err(
+                "A truck is already delivering materials. Wait for it to reach its project".into(),
+            );
+        }
+        for shipment in &mut self.logistics.shipments {
+            if !shipment.project.is_some_and(|id| ids.contains(&id))
+                || !matches!(shipment.state, CargoState::Reserved | CargoState::Blocked)
+            {
+                continue;
+            }
+            assert_eq!(shipment.commodity, Commodity::Material);
+            if let Some(seller) = shipment.seller {
+                self.logistics.businesses.get_mut(&seller).unwrap().material += shipment.quantity;
+            } else {
+                self.economy.materials += shipment.quantity;
+            }
+            shipment.state = CargoState::Cancelled;
+            self.logistics
+                .active_shipments
+                .remove(&((shipment.id - crate::logistics::FREIGHT_BASE) / 3));
+        }
+        for project in &mut plan.projects {
+            self.committed -= project.cost;
+            project.status = Status::Cancelled;
+            project.reason = None;
+        }
+        self.strategy.release(plan_id);
+        if let Some(id) = plan.reserve.take() {
+            self.sites[id].locked = false;
+        }
+        self.urban.cancel_district(plan_id);
+        self.urban.blocks.retain(|b| !ids.contains(&b.project));
+        self.revision += 1;
+        Ok(())
+    }
+
+    // The player can authorize private infill inside a directive's zoned
+    // boundary. Firms finance it from their own cash when there is demand.
+    pub fn private_invest(&mut self, tick: u32, size: usize, employed: u32, net: &Network) {
+        if !self.utility_available {
+            return;
+        }
+        let homes: u32 = self.sites.iter().map(Site::housing).sum();
+        let occupied = self.households.iter().filter(|h| h.active).count() as u32;
+        let jobs: u32 = self.sites.iter().map(Site::jobs).sum();
+        let vacant_homes = homes.saturating_sub(occupied);
+        let vacant_jobs = jobs.saturating_sub(employed);
+        let housing_demand = vacant_jobs > vacant_homes;
+        let employment_demand = vacant_homes > vacant_jobs;
+        let candidate = self.plans.iter().enumerate().find_map(|(index, plan)| {
+            if !plan.directive.private_growth
+                || !plan
+                    .projects
+                    .iter()
+                    .all(|p| matches!(p.status, Status::Complete | Status::Cancelled))
+                || plan.projects.iter().all(|p| p.status == Status::Cancelled)
+            {
+                return None;
+            }
+            let (work, kind) = match plan.directive.family {
+                Family::Residential if housing_demand => (Work::Housing, 0),
+                Family::Employment if employment_demand => (Work::Employment, 1),
+                _ => return None,
+            };
+            let sites = if plan.directive.zone.is_empty() {
+                plan.directive.area.lots(size).ok()?
+            } else {
+                plan.directive.zone.clone()
+            };
+            let site = sites.into_iter().find(|&site| {
+                let node = self.site_node(site, size);
+                self.sites[site].kind < 0
+                    && !self.sites[site].locked
+                    && !self.reserved(site)
+                    && self
+                        .terrain
+                        .as_ref()
+                        .is_none_or(|terrain| terrain.buildable(site))
+                    && !net.nodes[node].outgoing.is_empty()
+            })?;
+            Some((index, site, work, kind, plan.directive.levels))
+        });
+        let Some((plan, site, work, kind, levels)) = candidate else {
+            return;
+        };
+        let cost = u64::from(levels) * if kind == 0 { 2200 } else { 2500 };
+        let investor = self
+            .logistics
+            .businesses
+            .values_mut()
+            .filter(|b| b.sold > 0 && b.balance >= cost + 25_000)
+            .max_by_key(|b| (b.balance, std::cmp::Reverse(b.site)));
+        let Some(investor) = investor else { return };
+        investor.balance -= cost;
+        self.logistics.private_escrow += cost;
+        self.economy.post(
+            tick,
+            &format!("business/{}", investor.site),
+            "private construction escrow",
+            cost,
+        );
+        let template = Site {
+            kind,
+            levels,
+            locked: false,
+            building: None,
+            owner: Some(investor.site),
+            condition: 100,
+            service_jobs: 0,
+        };
+        let project = Project {
+            id: self.next,
+            work,
+            site: Some(site),
+            roads: vec![],
+            road_mode: 0,
+            kind: Some(kind),
+            levels,
+            capacity: template.housing() + template.jobs(),
+            cost,
+            duration: 3600 * u32::from(levels),
+            dependencies: vec![],
+            status: Status::Queued,
+            start: None,
+            finish: None,
+            reason: None,
+            material_delivered: 0,
+            material_paid: 0,
+            private_payer: Some(investor.site),
+            bus_stops: None,
+            corridor: None,
+            bus_capacity: 24,
+            power_capacity: 0,
+            water_capacity: 0,
+        };
+        self.next += 1;
+        self.plans[plan].projects.push(project);
+        self.revision += 1;
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    Initialize {
+        id: String,
+        founded: bool,
+        levels: Vec<u8>,
+        locks: Vec<bool>,
+        #[serde(default)]
+        view_only: bool,
+    },
+    Found {
+        name: String,
+        budget: u64,
+        area: Area,
+    },
+    Assess {
+        directive: Directive,
+    },
+    SandboxLayout {
+        settings: crate::urban_layout::Settings,
+        kinds: Vec<i8>,
+        levels: Vec<u8>,
+        locks: Vec<bool>,
+        candidate: Option<Box<crate::urban_layout::Candidate>>,
+    },
+    GenerateLayout {
+        directive: Directive,
+        settings: crate::urban_layout::Settings,
+    },
+    ApproveLayout {
+        directive: Directive,
+        settings: crate::urban_layout::Settings,
+        candidate: Box<crate::urban_layout::Candidate>,
+    },
+    SurveyExpansion {
+        source: Area,
+        mode: crate::urban_expansion::Mode,
+        direction: crate::urban_expansion::Direction,
+        extent: usize,
+    },
+    SaveMasterPlan {
+        directive: Directive,
+        settings: crate::urban_layout::Settings,
+        candidate: Box<crate::urban_layout::Candidate>,
+        reserve: bool,
+    },
+    RemoveMasterPlan {
+        id: u64,
+        revision: u64,
+    },
+    Approve {
+        proposal: Proposal,
+    },
+    Query {
+        area: Area,
+    },
+    UtilityBranch {
+        utility: crate::utilities::Utility,
+        segment: usize,
+        open: bool,
+    },
+    Cancel {
+        plan_id: u64,
+    },
+    Policy {
+        revision: u64,
+        policy: crate::strategy::Policy,
+    },
+    Borrow {
+        amount: u64,
+    },
+    Repay {
+        amount: u64,
+    },
+    Prioritize {
+        plan_id: u64,
+        priority: u8,
+        revision: u64,
+    },
+    SurveyTerrain {
+        seed: u32,
+        #[serde(default)]
+        kind: crate::terrain::SurveyKind,
+    },
+    Flood {
+        area: Area,
+    },
+    State,
+    UiState,
+    Summary,
+}

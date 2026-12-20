@@ -24,7 +24,7 @@ try {
   const settled = () => p.waitForSelector('canvas[data-pending="0"]');
   await p.click("#play");
   await settled();
-  const snapshot = () => p.locator("canvas").evaluate((c) => c.toDataURL());
+  const snapshot = () => p.locator("#world").evaluate((c) => c.toDataURL());
   const initial = await snapshot();
   // Change LOD, regenerate, undo and return before any worker can reply.
   await p.evaluate(() => {

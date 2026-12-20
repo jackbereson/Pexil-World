@@ -12,7 +12,7 @@ pub const fn street(plot: i32) -> bool {
     plot % 2 == 0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Point(pub i32, pub i32);
 impl Point {
     fn distance(self, other: Self) -> u32 {
@@ -20,7 +20,7 @@ impl Point {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Street,
     Bypass,
@@ -28,12 +28,19 @@ pub enum Kind {
     Ramp,
     Circle,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Junction {
     pub pos: Point,
     pub outgoing: Vec<Id>,
     pub incoming: Vec<Id>,
     pub circle: bool,
 }
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Profile {
+    pub points: [[f32; 2]; 3],
+    pub clearance: f32,
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Link {
     pub from: Id,
     pub to: Id,
@@ -42,15 +49,17 @@ pub struct Link {
     pub vertical: bool,
     pub kind: Kind,
     pub reversed: bool,
+    pub profile: Option<Profile>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Network {
     pub nodes: Vec<Junction>,
     pub links: Vec<Link>,
     pub closed: usize,
 }
 impl Network {
-    fn node(&mut self, pos: Point, circle: bool) -> Id {
+    pub(crate) fn node(&mut self, pos: Point, circle: bool) -> Id {
         let id = self.nodes.len();
         self.nodes.push(Junction {
             pos,
@@ -86,6 +95,7 @@ impl Network {
             vertical: a.1.abs_diff(b.1) > a.0.abs_diff(b.0),
             kind,
             reversed: false,
+            profile: None,
         });
     }
     fn pair(&mut self, a: Id, b: Id, kind: Kind) {
@@ -174,6 +184,77 @@ impl Network {
         }
         net
     }
+    // A greenfield settlement commissions specific surface segments. Keep all
+    // reserved IDs, while routing only on completed road links.
+    pub fn restrict(&mut self, segments: &std::collections::BTreeSet<usize>, size: usize) {
+        let count = crate::plan::segments(size);
+        let mut active = vec![false; self.links.len()];
+        for node in &self.nodes {
+            for &id in &node.outgoing {
+                active[id] = id < 4 || (id < 4 + count * 2 && segments.contains(&((id - 4) / 2)));
+            }
+        }
+        for node in &mut self.nodes {
+            node.outgoing.retain(|&id| active[id]);
+            node.incoming.retain(|&id| active[id]);
+        }
+        self.closed = active.iter().filter(|&&open| !open).count();
+    }
+
+    pub fn add_corridor(&mut self, [a, b]: [usize; 2], points: [[f32; 2]; 3]) {
+        let mut length = 0.;
+        let mut previous = points[0];
+        for i in 1..=16 {
+            let t = i as f32 / 16.;
+            let u = 1. - t;
+            let next = [
+                u * u * points[0][0] + 2. * u * t * points[1][0] + t * t * points[2][0],
+                u * u * points[0][1] + 2. * u * t * points[1][1] + t * t * points[2][1],
+            ];
+            length += (next[0] - previous[0]).hypot(next[1] - previous[1]);
+            previous = next;
+        }
+        self.pair(a, b, Kind::Street);
+        let start = self.links.len() - 2;
+        for side in 0..2 {
+            let link = &mut self.links[start + side];
+            let mut path = points;
+            if side == 1 {
+                path.reverse();
+            }
+            link.profile = Some(Profile {
+                points: path,
+                clearance: 0.,
+            });
+            link.cost = length.ceil() as u32;
+            link.capacity = ((length as usize).saturating_sub(10) / 11).max(1);
+        }
+    }
+    pub fn round_trip_reachable(&self, start: Id) -> Vec<bool> {
+        let walk = |reverse: bool| {
+            let mut seen = vec![false; self.nodes.len()];
+            let mut pending = vec![start];
+            while let Some(node) = pending.pop() {
+                if std::mem::replace(&mut seen[node], true) {
+                    continue;
+                }
+                for &id in if reverse {
+                    &self.nodes[node].incoming
+                } else {
+                    &self.nodes[node].outgoing
+                } {
+                    let link = &self.links[id];
+                    pending.push(if reverse { link.from } else { link.to });
+                }
+            }
+            seen
+        };
+        walk(false)
+            .into_iter()
+            .zip(walk(true))
+            .map(|(a, b)| a && b)
+            .collect()
+    }
     // Match the rounded highway and its access strips in lighting.ts.
     fn bypass(&mut self, n: usize, coord: impl Fn(usize) -> i32) {
         let half = n as i32 * PITCH;
@@ -221,6 +302,7 @@ impl Network {
 
 // Reuse scratch storage; generation tags avoid clearing all nodes per trip.
 // Lower bound via either surface roads or the discounted express corridor.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Router {
     heap: BinaryHeap<Reverse<(u32, u32, Id)>>,
     tags: Vec<u32>,

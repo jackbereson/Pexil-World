@@ -1,0 +1,30 @@
+{
+  "size": 128,
+  "count": 100000,
+  "commands": [
+    {
+      "tick": 600,
+      "segment": 4,
+      "mode": 3,
+      "draining": true
+    },
+    {
+      "tick": 1200,
+      "segment": 4,
+      "mode": 1,
+      "draining": false
+    },
+    {
+      "tick": 1800,
+      "segment": 4,
+      "mode": 0,
+      "draining": false
+    }
+  ],
+  "p95Ms": 6.0101660000000265,
+  "maxMs": 22.730375000000095,
+  "tick": 3600,
+  "completed": 181532,
+  "railCompleted": 3116,
+  "draining": false
+}

@@ -33,6 +33,7 @@ pub struct Grid {
     pub height: usize,
     pub side: usize,
     pub step: usize,
+    omit_streets: bool,
 }
 impl Grid {
     pub fn reset(&mut self, step: usize) {
@@ -83,7 +84,8 @@ impl Grid {
             strip(i, 37, 4, 1, CREAM, 1)
         }
     }
-    pub fn terrain(&mut self, sx: i32, sy: i32, seed: u32) {
+    pub fn terrain(&mut self, sx: i32, sy: i32, seed: u32, omit_streets: bool) {
+        self.omit_streets = omit_streets;
         let mut r = Random(seed);
         self.fill(0, 0, 0, 50, 50, 1, SAND);
         for _ in 0..88 {
@@ -101,6 +103,9 @@ impl Grid {
             let (a, b) = (r.pick(37), r.pick(37));
             self.fill(a, b, 1, 2, 1, 1, ROCK);
             self.fill(a, b, 2, 1, 1, 1, CLAY)
+        }
+        if omit_streets {
+            return;
         }
         if crate::roads::street(sx) {
             self.street(true)
@@ -121,7 +126,7 @@ impl Grid {
         self.roundabout(sx, sy);
     }
     pub fn roundabout(&mut self, sx: i32, sy: i32) {
-        if (0..=1).contains(&sx) && (0..=1).contains(&sy) {
+        if !self.omit_streets && (0..=1).contains(&sx) && (0..=1).contains(&sy) {
             for x in 0..50 {
                 for y in 0..50 {
                     let a = f64::from(x as i32 + sx * crate::roads::PITCH - crate::roads::CENTER);

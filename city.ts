@@ -58,8 +58,18 @@ export function plot(
   sx: number,
   sy: number,
   step: 1 | 2 = 1,
+  omitStreets = false,
 ) {
-  const n = core.plot(lot.kind, lot.levels, lot.variant, seed, sx, sy, step);
+  const n = core.plot(
+    lot.kind,
+    lot.levels,
+    lot.variant,
+    seed,
+    sx,
+    sy,
+    step,
+    omitStreets,
+  );
   const buffer = core.memory.buffer;
   const indices = new Uint32Array(buffer, core.indices_ptr(), n / 2);
   return {

@@ -1,0 +1,78 @@
+import { chromium } from "playwright-core";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+const browser = await chromium.launch({
+  channel: "chrome",
+  args: ["--enable-unsafe-swiftshader"],
+});
+try {
+  for (const size of [12, 32]) {
+    const page = await browser.newPage({
+      viewport: { width: 1360, height: 900 },
+    });
+    page.setDefaultTimeout(20000);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => {
+      if (m.type() === "error") errors.push(m.text());
+    });
+    await page.goto(`http://localhost:5194/?mode=planning&size=${size}`);
+    await page.waitForSelector("#foundSettlement");
+    await page.click("#planPause");
+    await page.screenshot({ path: `bench/m1-founding-${size}.png` });
+    await page.fill("#settlementName", "Neon Bay");
+    await page.click("#foundSettlement");
+    await page.waitForSelector("#directiveForm");
+    await page.fill("#directiveTarget", "48");
+    await page.click("#assessDirective");
+    await page.waitForSelector("#proposalReview");
+    assert.equal(await page.locator("#approveProposal").isEnabled(), true);
+    await page.screenshot({ path: `bench/m1-proposal-${size}.png` });
+    await page.click("#reviseProposal");
+    await page.fill("#directiveBudget", "1");
+    await page.click("#assessDirective");
+    await page.waitForSelector("#proposalReview");
+    assert.equal(await page.locator("#approveProposal").isDisabled(), true);
+    assert.match(
+      await page.locator("#proposalBlockers").textContent(),
+      /budget/,
+    );
+    await page.click("#reviseProposal");
+    await page.fill("#directiveBudget", "150000");
+    await page.fill("#directiveTarget", "36");
+    await page.click("#assessDirective");
+    await page.waitForSelector("#proposalReview");
+    await page.click("#approveProposal");
+    await page.waitForSelector("#portfolio");
+    assert.match(
+      await page.locator("#planList").textContent(),
+      /Survey area · residential/,
+    );
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.click("#planSave"),
+    ]);
+    const data = JSON.parse(await fs.readFile(await download.path(), "utf8"));
+    assert(data.lots.every((lot) => lot.kind === -1));
+    assert.equal(data.simulation.count, 0);
+    await page.setInputFiles("#file", {
+      name: "city.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(data)),
+    });
+    await page.waitForFunction(
+      () => document.querySelector("#cityTitle").textContent === "NEON BAY",
+    );
+    assert.match(
+      await page.locator("#planList").textContent(),
+      /Survey area · residential/,
+    );
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log(
+      `PASS M1 ${size}×${size}: survey, founding, proposal, budget blocker, revise, approve, persist`,
+    );
+  }
+} finally {
+  await browser.close();
+}

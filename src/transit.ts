@@ -2,7 +2,7 @@ import type { Population } from "./population";
 import * as T from "three";
 import type { Lot } from "./world";
 
-export function transit(scene: T.Scene, size: number) {
+export function transit(scene: T.Scene | T.Group, size: number) {
   const cube = new T.BoxGeometry(),
     matrix = new T.Matrix4(),
     color = new T.Color();
@@ -417,8 +417,8 @@ export function transit(scene: T.Scene, size: number) {
     following = false,
   ) {
     moving.count = lights.count = walkers.count = 0;
-    const report = population?.latest;
-    const prior = population?.priorReport;
+    const report = population?.motion;
+    const prior = population?.priorMotion;
     const alpha =
       paused || !population
         ? 1

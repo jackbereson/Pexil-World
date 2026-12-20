@@ -2,7 +2,8 @@ import * as T from "three";
 import { coords, pitch } from "./src/world";
 
 import type { Population } from "./src/population";
-export function traffic(scene: T.Scene, size: number) {
+import type { MotionReport } from "./src/residents";
+export function traffic(scene: T.Scene | T.Group, size: number) {
   const boxes = new T.InstancedMesh(
     new T.BoxGeometry(),
     new T.MeshLambertMaterial(),
@@ -98,48 +99,55 @@ export function traffic(scene: T.Scene, size: number) {
     night: boolean,
     population: Population,
     paused: boolean,
+    trackedCar?: number,
   ) {
     count = fumes = 0;
     fly(time, night);
-    const cars = population.latest?.cars;
-    if (old !== population.previous) {
-      old = population.previous;
+    const report = population.motion;
+    const previous = population.priorMotion;
+    if (old !== previous?.cars) {
+      old = previous?.cars;
       prior.clear();
       if (old) for (let j = 0; j < old.length; j += 5) prior.set(old[j], j);
     }
     const alpha = paused
       ? 1
       : Math.min(1, (performance.now() - population.received) / 100);
-    for (let j = 0; cars && j < cars.length; j += 5) {
-      const i = cars[j],
-        index = prior.get(i);
+    function drawCar(
+      current: MotionReport,
+      before: MotionReport | undefined,
+      j: number,
+      index: number | undefined,
+    ) {
+      const cars = current.cars;
+      const i = cars[j];
       const component = (k: number) =>
-        old && index !== undefined
-          ? T.MathUtils.lerp(old[index + k], cars[j + k], alpha)
+        before && index !== undefined
+          ? T.MathUtils.lerp(before.cars[index + k], cars[j + k], alpha)
           : cars[j + k];
       const px = component(1),
         py = component(2),
         dx = component(3),
         dy = component(4);
       const length = Math.hypot(dx, dy);
-      const height = population.latest!.heights[j / 5];
+      const height = current.heights[j / 5];
       const deck =
         index === undefined
           ? height
           : T.MathUtils.lerp(
-              population.priorReport?.heights[index / 5] ?? height,
+              before?.heights[index / 5] ?? height,
               height,
               alpha,
             );
       const ux = length > 0.001 ? dx / length : cars[j + 3],
         uy = length > 0.001 ? dy / length : cars[j + 4];
       // Match the grade of the deck, including vehicles stopped on a ramp.
-      const grade = population.latest!.grades[j / 5];
+      const grade = current.grades[j / 5];
       const slope =
         index === undefined
           ? grade
           : T.MathUtils.lerp(
-              population.priorReport?.grades[index / 5] ?? grade,
+              before?.grades[index / 5] ?? grade,
               grade,
               alpha,
             );
@@ -175,12 +183,41 @@ export function traffic(scene: T.Scene, size: number) {
         boxes.setMatrixAt(count, matrix);
         boxes.setColorAt(count++, color.set(c));
       }
+      if (i >= 100000) {
+        part(0, 0.7, 0, 10, 1.4, 4, 0x292033);
+        part(-1.4, 2.5, 0, 6.2, 3.6, 4.2, (i - 100000) % 3 === 1 ? 0x49c4ae : (i - 100000) % 3 === 2 ? 0xec6574 : 0xe49e4c);
+        part(3.2, 1.8, 0, 3.1, 2.6, 4, 0xefe2bc);
+        part(3.6, 3.1, 0, 2.4, 0.8, 3.7, 0x284553);
+        part(4.8, 1.4, 0, 0.4, 0.7, 3.5, 0xffe9bb);
+        part(-4.9, 1.6, 0, 0.4, 0.7, 3.7, 0xff624f);
+        return;
+      }
       part(0, 0.7, 0, 8, 1.4, 3.8, 0x292033);
       part(0, 1.6, 0, 9, 1.4, 3.6, paints[i % 4]);
       part(2, 2.8, 0, 3, 1.5, 3.5, 0x234052);
       part(2, 3.6, 0, 3, 0.5, 3.6, 0xffe9bb);
       part(-2, 3, 0, 4, 2, 3.6, i % 3 ? paints[i % 4] : 0x978485);
       part(4.6, 1.8, 0, 0.5, 0.7, 3, night ? 0xffffcc : 0xfdd684);
+    }
+    const live = population.latest;
+    if (trackedCar !== undefined && live && report !== live) {
+      const offset = live.cars.findIndex(
+        (id, i) => i % 5 === 0 && id === trackedCar,
+      );
+      if (offset >= 0) {
+        const before = population.priorReport;
+        const index = before?.cars.findIndex(
+          (id, i) => i % 5 === 0 && id === trackedCar,
+        ) ?? -1;
+        drawCar(live, before, offset, index < 0 ? undefined : index);
+      }
+    }
+    if (report) {
+      for (let j = 0; j < report.cars.length && count + 6 <= boxes.instanceMatrix.count; j += 5) {
+        const id = report.cars[j];
+        if (report !== live && id === trackedCar) continue;
+        drawCar(report, previous, j, prior.get(id));
+      }
     }
     refineries.forEach((i) => {
       if (fumes + 9 > smoke.instanceMatrix.count) return;
