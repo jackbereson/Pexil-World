@@ -1,5 +1,7 @@
 #[path = "station_floor.rs"]
 mod floor;
+#[path = "station_operations.rs"]
+pub mod operations;
 use crate::population::Population;
 use floor::Floor;
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,8 @@ pub struct Station {
     hulls: Vec<Hull>,
     rooms: Vec<Room>,
     revision: u32,
+    #[serde(skip)]
+    pub operations: operations::Operations,
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct Hull {
@@ -41,6 +45,9 @@ pub struct Request {
 enum Action {
     Launch,
     Connect,
+    Operate {
+        order: operations::Order,
+    },
     Extend {
         arm: u8,
         kind: u8,
@@ -109,7 +116,7 @@ impl Station {
             return Vec::new();
         }
         let mut beds = Vec::new();
-        let mut jobs = Vec::new();
+        let jobs = self.jobs(tick);
         let mut meals = Vec::new();
         let mut care = Vec::new();
         for (i, r) in self
@@ -122,11 +129,11 @@ impl Station {
                 0..=2 => beds.extend(std::iter::repeat_n(i, usize::from(ROOMS[r.kind].3))),
                 3 | 4 => meals.push(i),
                 14 => care.push(i),
-                5..=13 | 16..=18 | 21..=23 => jobs.push(i),
                 _ => (),
             }
         }
-        let count = beds.len().min(capacity as usize).min(12);
+        let count = beds.len().min(capacity as usize);
+        let mut paths = std::collections::BTreeMap::new();
         (0..count).map(|id|{
             let home=beds[id];
             let choose=|list:&[usize],fallback|list.get(id%list.len().max(1)).copied().unwrap_or(fallback);
@@ -137,7 +144,9 @@ impl Station {
             let mut legs=Vec::new();
             let mut elapsed=0;
             for pair in stops.windows(2){
-                let path=floor.path(floor.door(self,pair[0]),floor.door(self,pair[1]));
+                let from=floor.door(self,pair[0]);
+                let to=floor.door(self,pair[1]);
+                let path=paths.entry((from,to)).or_insert_with(||floor.path(from,to));
                 let to=path[path.len()-1];
                 for points in path.windows(2){
                     let [x,y]=points[0];
@@ -325,10 +334,45 @@ impl Station {
             .min_by_key(|(value, _)| *value)
             .unwrap()
     }
+    fn jobs(&self, tick: u32) -> Vec<usize> {
+        self.rooms
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.ready <= tick && matches!(r.kind,5..=13|16..=18|21..=23))
+            .map(|(i, _)| i)
+            .collect()
+    }
+    fn berths(&self, tick: u32, power: i32) -> usize {
+        if power < 0 {
+            return 0;
+        }
+        self.rooms
+            .iter()
+            .filter(|r| r.kind == 18 && r.ready <= tick)
+            .count()
+    }
+    pub fn advance_operations(&mut self, tick: u32) {
+        if !self.operations.enabled || !tick.is_multiple_of(60) {
+            return;
+        }
+        let (beds, air, water, power, _) = self.capacities(tick);
+        let (capacity, _) = Self::capacity_limit(beds, air, water, power);
+        let berths = self.berths(tick, power);
+        let jobs = self.jobs(tick);
+        let crew = self.operations.crew_limit(capacity) as usize;
+        let lab_staff = (0..crew)
+            .filter(|&id| {
+                jobs.get(id * 7 % jobs.len().max(1))
+                    .is_some_and(|&i| self.rooms[i].kind == 12)
+            })
+            .count() as u64;
+        self.operations.advance(tick, berths, capacity, lab_staff);
+    }
     pub fn command(
         &mut self,
         pop: &mut Population,
         request: Option<Request>,
+        exchange: &mut operations::Exchange,
     ) -> Result<Value, String> {
         let tick = pop.clock();
         let city = pop
@@ -343,160 +387,203 @@ impl Station {
             if req.revision != self.revision {
                 return Err("Station changed. Refresh the deck.".into());
             }
-            let mut next = Self {
-                revision: self.revision,
-                hulls: self.hulls.clone(),
-                rooms: self.rooms.clone(),
-            };
-            let (cost, material, duration) = match req.action {
-                Action::Launch if !self.started() => {
-                    next = Self::starter(tick.saturating_add(LAUNCH.2));
-                    LAUNCH
+            if let Action::Operate { ref order } = req.action {
+                if !self.started() || self.hulls[0].ready > tick {
+                    return Err("Commission the station before opening operations".into());
                 }
-                Action::Connect
-                    if self.started()
-                        && !self.expanded()
-                        && self.hulls.iter().all(|h| h.ready <= tick) =>
-                {
-                    next.connect(tick.saturating_add(40));
-                    (18000, 90, 40)
+                let (beds, air, water, power, free) = self.capacities(tick);
+                let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
+                let berths = self.berths(tick, power);
+                let quote = self.operations.assess(city, order, exchange, berths)?;
+                if req.assess {
+                    return Ok(json!({
+                        "revision":self.revision,"payer":city.id,
+                        "payerName":if quote.from_city {city.name.as_str()} else {"Station account"},
+                        "cost":quote.cost,"materials":0,"duration":quote.duration,"affordable":quote.affordable,
+                        "availableCash":if quote.from_city {city.treasury.saturating_sub(city.committed)} else {self.operations.balance},
+                        "availableMaterials":self.operations.materials(),"description":quote.description,
+                        "forecast":{"beds":beds,"air":air,"water":water,"power":power,"free":free,"capacity":capacity,"limiting":limiting},
+                        "placements":[]
+                    }));
                 }
-                Action::Extend { arm, kind }
-                    if arm < 4
-                        && kind < 3
-                        && self.hulls.iter().filter(|h| h.arm < 4).count() < 32 =>
-                {
-                    let end = self
-                        .hulls
-                        .iter()
-                        .rev()
-                        .find(|h| h.arm == arm)
-                        .ok_or("Unknown port")?;
-                    if end.ready > tick {
-                        return Err("Wait for hull commissioning".into());
+                let revision = self.revision.checked_add(1).ok_or("Revision limit")?;
+                self.operations
+                    .approve(city, order, exchange, berths, tick)?;
+                self.revision = revision;
+            } else {
+                let mut next = Self {
+                    revision: self.revision,
+                    hulls: self.hulls.clone(),
+                    rooms: self.rooms.clone(),
+                    operations: self.operations.clone(),
+                };
+                let (cost, material, duration) = match req.action {
+                    Action::Launch if !self.started() => {
+                        next = Self::starter(tick.saturating_add(LAUNCH.2));
+                        LAUNCH
                     }
-                    let quote = hull_price(HULLS.get(kind as usize).ok_or("Unknown hull")?.1);
-                    next.hulls.push(Hull {
-                        arm,
-                        kind,
-                        ready: tick.saturating_add(quote.2),
-                    });
-                    quote
-                }
-                Action::Install {
-                    hull,
-                    side,
-                    row,
-                    kind,
-                } => {
-                    let &(_, w, l, ..) = ROOMS.get(kind).ok_or("Unknown facility")?;
-                    let quote = price(w * l);
-                    let r = Room {
+                    Action::Connect
+                        if self.started()
+                            && !self.expanded()
+                            && self.hulls.iter().all(|h| h.ready <= tick) =>
+                    {
+                        next.connect(tick.saturating_add(40));
+                        (18000, 90, 40)
+                    }
+                    Action::Extend { arm, kind }
+                        if arm < 4
+                            && kind < 3
+                            && self.hulls.iter().filter(|h| h.arm < 4).count() < 32 =>
+                    {
+                        let end = self
+                            .hulls
+                            .iter()
+                            .rev()
+                            .find(|h| h.arm == arm)
+                            .ok_or("Unknown port")?;
+                        if end.ready > tick {
+                            return Err("Wait for hull commissioning".into());
+                        }
+                        let quote = hull_price(HULLS.get(kind as usize).ok_or("Unknown hull")?.1);
+                        next.hulls.push(Hull {
+                            arm,
+                            kind,
+                            ready: tick.saturating_add(quote.2),
+                        });
+                        quote
+                    }
+                    Action::Install {
                         hull,
                         side,
                         row,
                         kind,
-                        ready: tick.saturating_add(quote.2),
-                    };
-                    if !self.fits(r, self.rooms.len()) || self.hulls[hull].ready > tick {
-                        return Err("Choose an empty commissioned bay".into());
-                    }
-                    next.rooms.push(r);
-                    quote
-                }
-                Action::BatchInstall {
-                    district,
-                    kind,
-                    count,
-                } => {
-                    if !self.started() || district > 3 || !(1..=32).contains(&count) {
-                        return Err("Choose a district and 1 to 32 facilities".into());
-                    }
-                    let &(_, w, l, ..) = ROOMS.get(kind).ok_or("Unknown facility")?;
-                    let (cost, material, duration) = price(w * l);
-                    let mut installed = 0;
-                    'modules: for (hull, h) in self.hulls.iter().enumerate() {
-                        let zone = match h.arm {
-                            4..=23 => 2,
-                            26..=33 => 3,
-                            _ => 1,
+                    } => {
+                        let &(_, w, l, ..) = ROOMS.get(kind).ok_or("Unknown facility")?;
+                        let quote = price(w * l);
+                        let r = Room {
+                            hull,
+                            side,
+                            row,
+                            kind,
+                            ready: tick.saturating_add(quote.2),
                         };
-                        if h.ready > tick || (district != 0 && district != zone) {
-                            continue;
+                        if !self.fits(r, self.rooms.len()) || self.hulls[hull].ready > tick {
+                            return Err("Choose an empty commissioned bay".into());
                         }
-                        for side in 0..2 {
-                            for row in 0..HULLS[h.kind as usize].1 {
-                                let r = Room {
-                                    hull,
-                                    side,
-                                    row,
-                                    kind,
-                                    ready: tick.saturating_add(duration),
-                                };
-                                if next.fits(r, next.rooms.len()) {
-                                    next.rooms.push(r);
-                                    installed += 1;
-                                    if installed == count {
-                                        break 'modules;
+                        next.rooms.push(r);
+                        quote
+                    }
+                    Action::BatchInstall {
+                        district,
+                        kind,
+                        count,
+                    } => {
+                        if !self.started() || district > 3 || !(1..=32).contains(&count) {
+                            return Err("Choose a district and 1 to 32 facilities".into());
+                        }
+                        let &(_, w, l, ..) = ROOMS.get(kind).ok_or("Unknown facility")?;
+                        let (cost, material, duration) = price(w * l);
+                        let mut installed = 0;
+                        'modules: for (hull, h) in self.hulls.iter().enumerate() {
+                            let zone = match h.arm {
+                                4..=23 => 2,
+                                26..=33 => 3,
+                                _ => 1,
+                            };
+                            if h.ready > tick || (district != 0 && district != zone) {
+                                continue;
+                            }
+                            for side in 0..2 {
+                                for row in 0..HULLS[h.kind as usize].1 {
+                                    let r = Room {
+                                        hull,
+                                        side,
+                                        row,
+                                        kind,
+                                        ready: tick.saturating_add(duration),
+                                    };
+                                    if next.fits(r, next.rooms.len()) {
+                                        next.rooms.push(r);
+                                        installed += 1;
+                                        if installed == count {
+                                            break 'modules;
+                                        }
                                     }
                                 }
                             }
                         }
+                        if installed != count {
+                            return Err(format!(
+                                "Only {installed} eligible bays fit this district plan"
+                            ));
+                        }
+                        (
+                            cost * u64::from(count),
+                            material * u64::from(count),
+                            duration,
+                        )
                     }
-                    if installed != count {
-                        return Err(format!(
-                            "Only {installed} eligible bays fit this district plan"
-                        ));
+                    Action::Remove { index } => {
+                        if self.rooms.get(index).is_none_or(|r| r.ready > tick) {
+                            return Err("Facility unavailable".into());
+                        }
+                        next.rooms.remove(index);
+                        (0, 0, 0)
                     }
-                    (
-                        cost * u64::from(count),
-                        material * u64::from(count),
-                        duration,
-                    )
+                    _ => return Err("No available hull port".into()),
+                };
+                next.revision = self.revision.checked_add(1).ok_or("Revision limit")?;
+                let new_rooms = next.rooms.get(self.rooms.len()..).unwrap_or(&[]);
+                let placements: Vec<_> = new_rooms
+                    .iter()
+                    .map(|r| [r.hull, r.side as usize, r.row as usize, r.kind])
+                    .collect();
+                if req
+                    .expected_placements
+                    .as_ref()
+                    .is_some_and(|expected| expected != &placements)
+                {
+                    return Err("Placement changed. Assess the district again.".into());
                 }
-                Action::Remove { index } => {
-                    if self.rooms.get(index).is_none_or(|r| r.ready > tick) {
-                        return Err("Facility unavailable".into());
-                    }
-                    next.rooms.remove(index);
-                    (0, 0, 0)
+                if req.assess {
+                    let (cash, materials, payer_name) = if self.operations.enabled {
+                        (
+                            self.operations.balance,
+                            self.operations.materials(),
+                            "Station account",
+                        )
+                    } else {
+                        (
+                            city.treasury.saturating_sub(city.committed),
+                            city.economy.materials,
+                            city.name.as_str(),
+                        )
+                    };
+                    let affordable = cash >= cost && materials >= material;
+                    let (beds, air, water, power, free) =
+                        next.capacities(tick.saturating_add(duration));
+                    let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
+                    return Ok(json!({
+                        "revision":self.revision,"payer":city.id,"payerName":payer_name,
+                        "cost":cost,"materials":material,"duration":duration,"affordable":affordable,
+                        "availableCash":cash,"availableMaterials":materials,
+                        "forecast":{"beds":beds,"air":air,"water":water,"power":power,"free":free,"capacity":capacity,"limiting":limiting},
+                        "placements":new_rooms.iter().map(|r|json!({"hull":r.hull,"side":r.side,"row":r.row,"kind":r.kind})).collect::<Vec<_>>()
+                    }));
                 }
-                _ => return Err("No available hull port".into()),
-            };
-            next.revision = self.revision.checked_add(1).ok_or("Revision limit")?;
-            let new_rooms = next.rooms.get(self.rooms.len()..).unwrap_or(&[]);
-            let placements: Vec<_> = new_rooms
-                .iter()
-                .map(|r| [r.hull, r.side as usize, r.row as usize, r.kind])
-                .collect();
-            if req
-                .expected_placements
-                .as_ref()
-                .is_some_and(|expected| expected != &placements)
-            {
-                return Err("Placement changed. Assess the district again.".into());
+                let funded = if self.operations.enabled {
+                    next.operations.build(cost, material)
+                } else {
+                    city.fund_infrastructure(tick, cost, material, "orbital contractors")
+                };
+                if !funded {
+                    return Err("Insufficient available cash or materials".into());
+                }
+                *self = next;
             }
-            if req.assess {
-                let cash = city.treasury.saturating_sub(city.committed);
-                let affordable = cash >= cost && city.economy.materials >= material;
-                let (beds, air, water, power, free) =
-                    next.capacities(tick.saturating_add(duration));
-                let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
-                return Ok(json!({
-                    "revision":self.revision,"payer":city.id,"payerName":city.name,
-                    "cost":cost,"materials":material,"duration":duration,"affordable":affordable,
-                    "availableCash":cash,"availableMaterials":city.economy.materials,
-                    "forecast":{"beds":beds,"air":air,"water":water,"power":power,"free":free,"capacity":capacity,"limiting":limiting},
-                    "placements":new_rooms.iter().map(|r|json!({"hull":r.hull,"side":r.side,"row":r.row,"kind":r.kind})).collect::<Vec<_>>()
-                }));
-            }
-            if !city.fund_infrastructure(tick, cost, material, "orbital contractors") {
-                return Err("Insufficient available cash or materials".into());
-            }
-            *self = next;
         }
         let preview = Self::starter(0);
-        let layout = if self.started() { self } else { &preview };
+        let layout: &Station = if self.started() { self } else { &preview };
         let (beds, air, water, power, free) = layout.capacities(tick);
         let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
         let floor = Floor::new(layout);
@@ -504,13 +591,29 @@ impl Station {
             &floor,
             tick,
             if layout.started() && layout.revision > 0 && power >= 0 {
-                capacity
+                self.operations.crew_limit(capacity)
             } else {
                 0
             },
         );
+        let (cash, materials, payer_name) = if self.operations.enabled {
+            (
+                self.operations.balance,
+                self.operations.materials(),
+                "Station account",
+            )
+        } else {
+            (
+                city.treasury.saturating_sub(city.committed),
+                city.economy.materials,
+                city.name.as_str(),
+            )
+        };
+        let ops = self
+            .operations
+            .view(tick, self.berths(tick, power), capacity, exchange, city);
         Ok(
-            json!({"aisleWidth":floor::AISLE_WIDTH,"sectorLength":HULLS[3].1,"positions":floor.positions,"passages":floor.passages,"ports":floor.ports,"expanded":layout.expanded(),"crew":crew,"tick":tick,"revision":layout.revision,"payer":city.id,"payerName":city.name,"cash":city.treasury.saturating_sub(city.committed),"materials":city.economy.materials,
+            json!({"operations":ops,"aisleWidth":floor::AISLE_WIDTH,"sectorLength":HULLS[3].1,"positions":floor.positions,"passages":floor.passages,"ports":floor.ports,"expanded":layout.expanded(),"crew":crew,"tick":tick,"revision":layout.revision,"payer":city.id,"payerName":payer_name,"cash":cash,"materials":materials,
         "hulls":layout.hulls,"rooms":layout.rooms,"launch":LAUNCH,"beds":beds,"air":air,"power":power,"water":water,"free":free,"capacity":capacity,"limiting":limiting,
         "catalog":ROOMS.iter().map(|&(name,w,l,b,p,a,v)|json!([name,w,l,price(w*l),b,p,a,v])).collect::<Vec<_>>(),
         "shells":HULLS.iter().take(3).map(|&(name,len)|json!([name,len,hull_price(len)])).collect::<Vec<_>>() }),

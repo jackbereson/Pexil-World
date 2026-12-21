@@ -14,7 +14,45 @@ type CrewMember = {
   duration: number;
 };
 type Quote = [number, number, number];
+export interface StationOperations {
+  enabled: boolean;
+  balance: number;
+  transferred: number;
+  shipping: number;
+  construction: number;
+  wages: number;
+  revenue: number;
+  researchData: number;
+  researchProduced: number;
+  researchExported: number;
+  researchDemand: number;
+  materials: number;
+  supplies: number;
+  received: [number, number];
+  consumed: [number, number];
+  demand: number;
+  crewTarget: number;
+  dailyWages: number;
+  reserveDays: number | null;
+  berths: number;
+  ships: {
+    id: number;
+    source: string;
+    cargo: "material" | "support";
+    quantity: number;
+    arrival: number;
+    remaining: number;
+    status: "flight" | "waiting" | "unloading";
+  }[];
+  orbitalMaterials: number;
+  orbitalSupplies: number;
+  sourceMaterials: number;
+  sourceSupplies: number;
+  sourceFunding: number;
+  sourceName: string;
+}
 export interface Deck {
+  operations: StationOperations;
   crew: CrewMember[];
   aisleWidth: number;
   sectorLength: number;
@@ -413,7 +451,7 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
   const people = new T.InstancedMesh(
     new T.BoxGeometry(),
     new T.MeshLambertMaterial(),
-    12 * 20,
+    64 * 20,
   );
   people.frustumCulled = false;
   scene.add(people);

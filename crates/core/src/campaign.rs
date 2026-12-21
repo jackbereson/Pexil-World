@@ -517,7 +517,8 @@ impl Campaign {
                 .sum::<i64>()
             + self.capital as i64
             + escrow as i64
-            + self.diplomatic_funds as i64;
+            + self.diplomatic_funds as i64
+            + self.station.operations.funds();
         let unlocked_worlds: Vec<_> = [
             World::EarthOrbit,
             World::Moon,
@@ -1152,7 +1153,21 @@ impl Campaign {
         match command {
             RegionalCommand::State => (),
             RegionalCommand::StationDeck { request } => {
-                return self.station.command(slot.as_mut().unwrap(),request);
+                let active=slot.as_mut().unwrap();
+                let id=&active.management.as_ref().unwrap().id;
+                let flight=self.colonies.get(id).map_or(World::EarthOrbit,|c|c.world).flight();
+                let before=[self.orbital_stock.get(&World::EarthOrbit).copied().unwrap_or_default(),
+                    self.orbital_support.get(&World::EarthOrbit).copied().unwrap_or_default()];
+                let research=self.programs.get(id).map_or(0,|p|p.research_ticks);
+                let city_id=id.clone();
+                let mut exchange=crate::station::operations::Exchange {orbital:before, research_ticks:research,flight};
+                let result=self.station.command(active,request,&mut exchange);
+                if result.is_ok() {
+                    if exchange.orbital[0]!=before[0] {self.orbital_stock.insert(World::EarthOrbit,exchange.orbital[0]);}
+                    if exchange.orbital[1]!=before[1] {self.orbital_support.insert(World::EarthOrbit,exchange.orbital[1]);}
+                    if exchange.research_ticks!=research {self.programs.entry(city_id).or_default().research_ticks=exchange.research_ticks;}
+                }
+                return result;
             }
             RegionalCommand::SurfaceTile {body,face,depth,x,y} => {
                 return crate::universe::tile(self.atlas_seed(slot.as_ref().unwrap()), &body, face, depth,x,y);
@@ -1305,6 +1320,7 @@ impl Campaign {
         if tick.is_multiple_of(60) {
             self.research(active, tick);
             self.colony_services(active, tick);
+            self.station.advance_operations(tick);
         }
         if !self.missions.is_empty() && tick.is_multiple_of(60) {
             self.advance_missions(active, tick);

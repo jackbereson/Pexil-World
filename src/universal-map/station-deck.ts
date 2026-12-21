@@ -19,15 +19,25 @@ export function stationDeck(
   panel.id = "stationDeck";
   panel.innerHTML = `<canvas aria-label="Orbital construction deck"></canvas>
  <div class="deckHeader"><button id="leaveDeck">‹ Orbit</button><strong>DECK 01</strong><span id="deckStats"></span>
- <button id="watchCrew" hidden>Shift</button><select id="deckArea" aria-label="Focus station area"><option>All modules</option><option>Command core</option><option>Habitat ring</option><option>Cargo terminal</option></select><button id="centerDeck">Fit</button><button id="deckOverview" aria-expanded="false">Overview</button></div>
+ <button id="watchCrew" hidden>Shift</button><select id="deckArea" aria-label="Focus station area"><option>All modules</option><option>Command core</option><option>Habitat ring</option><option>Cargo terminal</option></select><button id="centerDeck">Fit</button><button id="deckOverview" aria-expanded="false">Overview</button><button id="deckLogistics" aria-expanded="false">Logistics</button></div>
  <aside id="deckOverviewPanel" class="panel" hidden><h2>Station overview</h2><div id="deckOverviewMetrics"></div><h3>Assembly queue</h3><div id="deckQueue"></div></aside>
+ <aside id="deckLogisticsPanel" class="panel" hidden>
+ <h2>Station operations</h2><div id="deckAccounts" role="status"></div>
+ <section class="stationQueue"><div id="deckBerths"></div><div id="deckShips" role="status"></div></section>
+ <div class="stationOrder"><label>Capital transfer <input id="deckFundAmount" type="number" min="1" max="1000000000000" step="1" value="50000" required></label><button id="deckFund">Fund account</button></div>
+ <h3>Supply deliveries</h3><div id="deckSource"></div>
+ <div class="stationOrder"><label>Cargo <select id="deckCargo"><option value="material">Materials</option><option value="support">Life-support supplies</option></select></label><label>Quantity <input id="deckQuantity" type="number" min="1" max="100" value="48" required></label></div>
+ <div class="stationOrder"><button id="deckCharter">Charter flight</button><button id="deckCollect">Collect orbital stock</button></div>
+ <h3>Staffing</h3><div class="stationOrder"><label>Crew target <input id="deckCrewTarget" type="number" min="0" max="64" value="12" required></label><button id="deckApplyCrew">Assess staffing</button></div>
+ <h3>Research contracts</h3><div id="deckResearchInfo"></div><div class="stationOrder"><label>Data units <input id="deckDataQuantity" type="number" min="1" max="100" value="1" required></label><button id="deckExportData">Assess sale</button></div>
+ </aside>
  <footer><div id="deckHint" role="status"></div><div id="deckTools">
  <button id="deckLaunch" class="primary"></button>
  <label>Facility <select id="deckRooms"></select></label>
  <button id="deckConnect" hidden>Connect 30 sectors · $18,000 · 90 mat</button><button id="deckRemove">Remove</button>
  <label>Extend <select id="deckHulls"></select></label><button id="deckDistrictToggle" aria-expanded="false">District plan</button></div>
  <div id="deckDistrict" hidden><label>Area <select id="deckDistrictArea"><option>Entire station</option><option>Core and research</option><option>Habitat ring</option><option>Cargo terminal</option></select></label><label>Facilities <input id="deckCount" type="number" min="1" max="32" value="4" required></label><button id="deckBatch">Assess district</button></div>
- <section id="deckReview" hidden aria-label="Station construction review"><h3>Review construction</h3><p id="deckQuote"></p><div class="deckReviewActions"><button id="deckLocate" hidden>Locate</button><button id="deckCancel">Cancel</button><button id="deckApprove" class="primary">Approve</button></div></section></footer>`;
+ <section id="deckReview" hidden aria-label="Station construction review"><h3 id="deckReviewTitle">Review construction</h3><p id="deckQuote"></p><div class="deckReviewActions"><button id="deckLocate" hidden>Locate</button><button id="deckCancel">Cancel</button><button id="deckApprove" class="primary">Approve</button></div></section></footer>`;
   document.body.append(panel);
   const bar = document.getElementById("planningBar")!;
   const barHome = document.createComment("Planning HUD");
@@ -72,6 +82,7 @@ export function stationDeck(
     affordable: boolean;
     availableCash: number;
     availableMaterials: number;
+    description?: string;
     placements: Pick<Deck["rooms"][number], "hull" | "side" | "row" | "kind">[];
     forecast: Pick<
       Deck,
@@ -142,10 +153,72 @@ export function stationDeck(
     if (review) void request(review.action, review.quote);
   };
 
-  get("deckOverview").onclick = () => {
-    const overview = get("deckOverviewPanel");
-    overview.hidden = !overview.hidden;
-    get("deckOverview").setAttribute("aria-expanded", String(!overview.hidden));
+  function togglePanel(
+    button: string,
+    panelId: string,
+    otherButton: string,
+    otherPanel: string,
+  ) {
+    const target = get(panelId);
+    target.hidden = !target.hidden;
+    get(button).setAttribute("aria-expanded", String(!target.hidden));
+    get(otherPanel).hidden = true;
+    get(otherButton).setAttribute("aria-expanded", "false");
+    lastHud = "";
+  }
+  get("deckOverview").onclick = () =>
+    togglePanel(
+      "deckOverview",
+      "deckOverviewPanel",
+      "deckLogistics",
+      "deckLogisticsPanel",
+    );
+  get("deckLogistics").onclick = () =>
+    togglePanel(
+      "deckLogistics",
+      "deckLogisticsPanel",
+      "deckOverview",
+      "deckOverviewPanel",
+    );
+  get("deckFund").onclick = () => {
+    const field = get("deckFundAmount") as HTMLInputElement;
+    if (field.reportValidity())
+      void request({
+        type: "operate",
+        order: { type: "fund", amount: field.valueAsNumber },
+      });
+  };
+  function cargoOrder(type: "charter" | "collect") {
+    const field = get("deckQuantity") as HTMLInputElement;
+    if (field.reportValidity())
+      void request({
+        type: "operate",
+        order: {
+          type,
+          cargo: (get("deckCargo") as HTMLSelectElement).value,
+          quantity: field.valueAsNumber,
+        },
+      });
+  }
+  get("deckCharter").onclick = () => cargoOrder("charter");
+  get("deckCollect").onclick = () => cargoOrder("collect");
+  get("deckApplyCrew").onclick = () => {
+    const field = get("deckCrewTarget") as HTMLInputElement;
+    if (field.reportValidity())
+      void request({
+        type: "operate",
+        order: { type: "set_crew_target", target: field.valueAsNumber },
+      });
+  };
+  get("deckExportData").onclick = () => {
+    const field = get("deckDataQuantity") as HTMLInputElement;
+    if (field.reportValidity())
+      void request({
+        type: "operate",
+        order: { type: "export_data", quantity: field.valueAsNumber },
+      });
+  };
+  get("deckCargo").onchange = () => {
     lastHud = "";
   };
   const watch = get("watchCrew");
@@ -235,6 +308,11 @@ export function stationDeck(
       d.tick,
       d.cash,
       d.materials,
+      d.operations.sourceMaterials,
+      d.operations.sourceSupplies,
+      d.operations.sourceFunding,
+      d.operations.orbitalMaterials,
+      d.operations.orbitalSupplies,
       focus,
       x,
       y,
@@ -270,6 +348,79 @@ export function stationDeck(
     get("deckStats").textContent =
       (d.revision ? "" : "Preview / ") +
       `${d.hulls.length} modules | ${d.crew.length} crew | ${d.free} open tiles`;
+    const ops = d.operations;
+    const logisticsReady = !!d.revision && d.hulls[0].ready <= d.tick;
+    get("deckLogistics").hidden = !logisticsReady;
+    if (!get("deckLogisticsPanel").hidden) {
+      const accounts = get("deckAccounts");
+      if (ops.enabled) {
+        const rows = [
+          ["Station balance", "$" + ops.balance.toLocaleString()],
+          ["Materials", ops.materials],
+          ["Life-support supplies", ops.supplies],
+          ["Crew target", ops.crewTarget],
+          ["Daily supply demand", ops.demand],
+          ["Daily payroll", "$" + ops.dailyWages.toLocaleString()],
+          [
+            "Supply reserve",
+            ops.reserveDays === null
+              ? "No current demand"
+              : `${ops.reserveDays} days`,
+          ],
+          ["Construction spent", "$" + ops.construction.toLocaleString()],
+          ["Freight spent", "$" + ops.shipping.toLocaleString()],
+          ["Payroll spent", "$" + ops.wages.toLocaleString()],
+          ["Research revenue", "$" + ops.revenue.toLocaleString()],
+        ];
+        accounts.replaceChildren(
+          ...rows.map(([name, value]) => {
+            const row = document.createElement("div");
+            row.className = "stationMetric";
+            const label = document.createElement("span"),
+              output = document.createElement("b");
+            label.textContent = String(name);
+            output.textContent = String(value);
+            row.append(label, output);
+            return row;
+          }),
+        );
+      } else
+        accounts.textContent =
+          "Transfer funds to activate an independent station account. Crew operations then require delivered supplies.";
+      const kind = (get("deckCargo") as HTMLSelectElement).value;
+      const available =
+        kind === "material" ? ops.sourceMaterials : ops.sourceSupplies;
+      const orbital =
+        kind === "material" ? ops.orbitalMaterials : ops.orbitalSupplies;
+      get("deckSource").textContent =
+        `${ops.sourceName}: ${available.toLocaleString()} units available. Earth orbital stock: ${orbital.toLocaleString()}. Available city funding $${ops.sourceFunding.toLocaleString()}.`;
+      (get("deckCharter") as HTMLButtonElement).disabled =
+        !ops.enabled || !ops.berths || available === 0;
+      (get("deckCollect") as HTMLButtonElement).disabled =
+        !ops.enabled || !ops.berths || orbital === 0;
+      get("deckBerths").textContent =
+        `${ops.berths} powered berths | ${ops.ships.length}/16 shipments`;
+      get("deckShips").replaceChildren(
+        ...ops.ships.map((ship) => {
+          const row = document.createElement("div");
+          const timing =
+            ship.status === "flight"
+              ? `arrival in ${Math.ceil((ship.arrival - d!.tick) / 10)}s`
+              : ship.status === "waiting"
+                ? "waiting for berth"
+                : `${ship.remaining}s unloading`;
+          row.textContent = `#${ship.id} ${ship.quantity} ${ship.cargo === "material" ? "materials" : "supplies"} from ${ship.source} | ${timing}`;
+          return row;
+        }),
+      );
+      if (!ops.ships.length)
+        get("deckShips").textContent = "No active shipments.";
+      get("deckResearchInfo").textContent =
+        `${ops.researchData} data units available. ${ops.sourceName} can purchase ${ops.researchDemand} units at $250 per unit. Staffed research consoles use one material per data unit each day.`;
+      (get("deckApplyCrew") as HTMLButtonElement).disabled = !ops.enabled;
+      (get("deckExportData") as HTMLButtonElement).disabled =
+        !ops.enabled || !ops.researchData || !ops.researchDemand;
+    }
     if (!get("deckOverviewPanel").hidden) {
       const metrics = [
         ["Modeled occupancy capacity", `${d.capacity} (${d.limiting})`],
@@ -278,7 +429,7 @@ export function stationDeck(
         ["Oxygen capacity", d.air],
         ["Water capacity", d.water],
         ["Power balance", d.power],
-        ["Paying settlement", d.payerName],
+        ["Paying account", d.payerName],
         ["Available funding", "$" + d.cash.toLocaleString()],
         ["Materials on hand", d.materials],
       ];
@@ -391,8 +542,13 @@ export function stationDeck(
         });
         if (session !== epoch) return;
         review = { action, quote };
-        get("deckQuote").textContent =
-          `${quote.payerName} · $${quote.cost.toLocaleString()} · ${quote.materials} materials · ${quote.duration / 10}s assembly. ${quote.affordable ? "" : "Insufficient available cash or materials."} Projected capacity ${quote.forecast.capacity} (limited by ${quote.forecast.limiting}), ${quote.forecast.free} open tiles.`;
+        get("deckReviewTitle").textContent = quote.description
+          ? "Review station order"
+          : "Review construction";
+        get("deckQuote").textContent = quote.description
+          ? `${quote.description} Cost $${quote.cost.toLocaleString()} from ${quote.payerName}.` +
+            (quote.affordable ? "" : " Insufficient funds or cargo at source.")
+          : `${quote.payerName} · $${quote.cost.toLocaleString()} · ${quote.materials} materials · ${quote.duration / 10}s assembly. ${quote.affordable ? "" : "Insufficient available cash or materials."} Projected capacity ${quote.forecast.capacity} (limited by ${quote.forecast.limiting}), ${quote.forecast.free} open tiles.`;
         (get("deckApprove") as HTMLButtonElement).disabled = !quote.affordable;
         district.hidden = true;
         get("deckDistrictToggle").setAttribute("aria-expanded", "false");
@@ -446,6 +602,10 @@ export function stationDeck(
         next.hulls.every((h) => h.ready <= next.tick) &&
           next.rooms.every((r) => r.ready <= next.tick),
       );
+      if (first)
+        (get("deckCrewTarget") as HTMLInputElement).value = String(
+          next.operations.crewTarget,
+        );
       if (first) {
         const price = ([cash, mat]: number[]) =>
           "$" + cash.toLocaleString() + " · " + mat + " mat";
@@ -571,6 +731,8 @@ export function stationDeck(
     district.hidden = true;
     get("deckDistrictToggle").setAttribute("aria-expanded", "false");
     get("deckOverviewPanel").hidden = true;
+    get("deckLogisticsPanel").hidden = true;
+    get("deckLogistics").setAttribute("aria-expanded", "false");
     get("deckOverview").setAttribute("aria-expanded", "false");
     barHome.after(bar);
     locationChanged();

@@ -282,6 +282,7 @@ const SNAPSHOT_VERSION: u32 = 24;
 // Only campaigns with fleet orders append a fixed-size strategic record.
 const FRONTIER_VERSION: u32 = 25;
 const STATION_VERSION: u32 = 26;
+const STATION_OPERATIONS_VERSION: u32 = 27;
 const SNAPSHOT_LIMIT: u64 = 128 * 1024 * 1024;
 fn snapshot_options() -> impl Options {
     bincode::DefaultOptions::new()
@@ -299,6 +300,9 @@ pub extern "C" fn snapshot_save() -> usize {
                 let incidents = events::capture(active, campaign.as_ref());
                 let operations = specialized::capture(active, campaign.as_ref());
                 if let Some(region) = campaign.as_ref().filter(|c| c.station.started()) {
+                    if region.station.operations.enabled {
+                        return snapshot_options().serialize(&(STATION_OPERATIONS_VERSION, active, campaign, urban, incidents, operations, &region.frontier, &region.station, &region.station.operations)).unwrap();
+                    }
                     return snapshot_options().serialize(&(STATION_VERSION, active, campaign,
                         urban, incidents, operations, &region.frontier, &region.station)).unwrap();
                 }
@@ -378,6 +382,23 @@ fn install_snapshot(mut pop: Population, mut campaign: Option<campaign::Campaign
 
 #[no_mangle]
 pub extern "C" fn snapshot_load(size: usize, count: usize) -> bool {
+    if SNAPSHOT.with_borrow(|bytes| bytes.starts_with(&STATION_OPERATIONS_VERSION.to_le_bytes())) {
+        let Ok((STATION_OPERATIONS_VERSION, mut pop, Some(mut region), urban, incidents, specialized, frontier, mut deck, ops)) =
+            SNAPSHOT.with_borrow(|bytes| snapshot_options().deserialize::<(
+                u32, Population, Option<campaign::Campaign>, urban_geometry::Snapshot,
+                events::Snapshot, specialized::Snapshot, frontier::Frontier, station::Station, station::operations::Operations,
+            )>(bytes))
+        else { return false; };
+        if !deck.valid(pop.clock()) || !ops.valid(pop.clock()) { return false; }
+        deck.operations=ops;
+        region.frontier=frontier;
+        region.station=deck;
+        if !urban_geometry::restore(&mut pop, Some(&mut region), urban)
+            || !events::restore(&mut pop, Some(&mut region), incidents, false)
+            || !specialized::restore(&mut pop, Some(&mut region), specialized)
+            || !pop.matches(size,count) || !region.validate(&pop) {return false;}
+        return install_snapshot(pop,Some(region),STATION_OPERATIONS_VERSION);
+    }
     if SNAPSHOT.with_borrow(|bytes| bytes.starts_with(&STATION_VERSION.to_le_bytes())) {
         let Ok((STATION_VERSION, mut pop, Some(mut region), urban, incidents, operations, frontier, deck)) =
             SNAPSHOT.with_borrow(|bytes| snapshot_options().deserialize::<(

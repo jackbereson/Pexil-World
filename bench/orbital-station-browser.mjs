@@ -258,7 +258,80 @@ try {
   await page.waitForSelector(
     '#stationDeck[data-revision="7"][data-ready="true"]',
   );
-  await toggleSimulation(page);
+  await page.click("#deckLogistics");
+  await page.click("#deckFund");
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#deckQuote")
+      .textContent.includes("station account"),
+  );
+  await page.click("#deckApprove");
+  await page.waitForSelector('#stationDeck[data-revision="8"]');
+  await page.waitForFunction(() =>
+    document.querySelector("#deckAccounts").textContent.includes("$50,000"),
+  );
+  await page.selectOption("#deckCargo", "support");
+  await page.click("#deckCharter");
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#deckQuote")
+      .textContent.includes("48 units of life-support"),
+  );
+  await page.click("#deckApprove");
+  await page.waitForSelector('#stationDeck[data-revision="9"]');
+  await page.waitForFunction(() =>
+    document.querySelector("#deckShips").textContent.includes("48 supplies"),
+  );
+  if (capture) await page.screenshot({ path: `${capture}/operations.png` });
+  await page.selectOption("#deckCargo", "material");
+  await page.fill("#deckQuantity", "40");
+  await page.click("#deckCharter");
+  await page.click("#deckApprove");
+  await page.waitForSelector('#stationDeck[data-revision="10"]');
+  const skip = async () => {
+    const before = await page.locator("#calendarDay").textContent();
+    await page.click("#nextDay");
+    await page.waitForFunction(
+      (previous) =>
+        document.querySelector("#calendarDay").textContent !== previous &&
+        !document.querySelector("#nextDay").disabled,
+      before,
+    );
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (
+      (await page.locator("#deckShips").textContent()) ===
+      "No active shipments."
+    )
+      break;
+    await skip();
+    await page.waitForTimeout(400);
+  }
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#deckShips").textContent ===
+      "No active shipments.",
+  );
+  await page.fill("#deckCrewTarget", "24");
+  await page.click("#deckApplyCrew");
+  await page.click("#deckApprove");
+  await page.waitForSelector('#stationDeck[data-revision="11"]');
+  await page.waitForFunction(() =>
+    document.querySelector("#deckStats").textContent.includes("16 crew"),
+  );
+  await skip();
+  await page.waitForFunction(
+    () => !document.querySelector("#deckExportData").disabled,
+  );
+  await page.click("#deckExportData");
+  await page.click("#deckApprove");
+  await page.waitForSelector('#stationDeck[data-revision="12"]');
+  if (capture)
+    await page.screenshot({ path: `${capture}/operations-active.png` });
+  await page.click("#deckLogistics");
+
+  if ((await page.locator("#planPause").getAttribute("data-rate")) !== "0")
+    await toggleSimulation(page);
   await page.waitForFunction(
     () => document.querySelector("#planPause").dataset.rate === "0",
   );
