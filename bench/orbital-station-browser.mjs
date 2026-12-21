@@ -258,6 +258,28 @@ try {
   await page.waitForSelector(
     '#stationDeck[data-revision="7"][data-ready="true"]',
   );
+  await page.click("#deckAdd");
+  await page.click("#deckApprove");
+  await page.waitForSelector(
+    '#stationDeck[data-revision="8"][data-deck="1"][data-ready="true"]',
+  );
+  assert.equal(await page.getAttribute("#stationDeck", "data-modules"), "4");
+  await page.click("#deckDistrictToggle");
+  await page.selectOption("#deckDistrictArea", { label: "Entire station" });
+  await page.fill("#deckCount", "2");
+  await page.click("#deckBatch");
+  await page.click("#deckApprove");
+  await page.waitForSelector(
+    '#stationDeck[data-revision="9"][data-deck="1"][data-ready="true"]',
+  );
+  await deckReady();
+  if (capture) await page.screenshot({ path: `${capture}/upper-deck.png` });
+  await page.getByRole("button", { name: "Lift down" }).click();
+  await page.waitForSelector('#stationDeck[data-deck="0"]');
+  await page.selectOption("#deckLevel", "1");
+  await page.waitForSelector('#stationDeck[data-deck="1"]');
+  await page.selectOption("#deckLevel", "0");
+  await page.waitForSelector('#stationDeck[data-deck="0"]');
   await page.click("#deckLogistics");
   await page.click("#deckFund");
   await page.waitForFunction(() =>
@@ -266,7 +288,7 @@ try {
       .textContent.includes("station account"),
   );
   await page.click("#deckApprove");
-  await page.waitForSelector('#stationDeck[data-revision="8"]');
+  await page.waitForSelector('#stationDeck[data-revision="10"]');
   await page.waitForFunction(() =>
     document.querySelector("#deckAccounts").textContent.includes("$50,000"),
   );
@@ -278,7 +300,7 @@ try {
       .textContent.includes("48 units of life-support"),
   );
   await page.click("#deckApprove");
-  await page.waitForSelector('#stationDeck[data-revision="9"]');
+  await page.waitForSelector('#stationDeck[data-revision="11"]');
   await page.waitForFunction(() =>
     document.querySelector("#deckShips").textContent.includes("48 supplies"),
   );
@@ -287,7 +309,7 @@ try {
   await page.fill("#deckQuantity", "40");
   await page.click("#deckCharter");
   await page.click("#deckApprove");
-  await page.waitForSelector('#stationDeck[data-revision="10"]');
+  await page.waitForSelector('#stationDeck[data-revision="12"]');
   const skip = async () => {
     const before = await page.locator("#calendarDay").textContent();
     await page.click("#nextDay");
@@ -315,9 +337,11 @@ try {
   await page.fill("#deckCrewTarget", "24");
   await page.click("#deckApplyCrew");
   await page.click("#deckApprove");
-  await page.waitForSelector('#stationDeck[data-revision="11"]');
+  await page.waitForSelector('#stationDeck[data-revision="13"]');
   await page.waitForFunction(() =>
-    document.querySelector("#deckStats").textContent.includes("16 crew"),
+    document
+      .querySelector("#deckStats")
+      .textContent.includes("16 station crew"),
   );
   await skip();
   await page.waitForFunction(
@@ -325,7 +349,7 @@ try {
   );
   await page.click("#deckExportData");
   await page.click("#deckApprove");
-  await page.waitForSelector('#stationDeck[data-revision="12"]');
+  await page.waitForSelector('#stationDeck[data-revision="14"]');
   if (capture)
     await page.screenshot({ path: `${capture}/operations-active.png` });
   await page.click("#deckLogistics");

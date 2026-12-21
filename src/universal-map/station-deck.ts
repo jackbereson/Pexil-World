@@ -18,7 +18,7 @@ export function stationDeck(
   const panel = document.createElement("dialog");
   panel.id = "stationDeck";
   panel.innerHTML = `<canvas aria-label="Orbital construction deck"></canvas>
- <div class="deckHeader"><button id="leaveDeck">‹ Orbit</button><strong>DECK 01</strong><span id="deckStats"></span>
+ <div class="deckHeader"><button id="leaveDeck">‹ Orbit</button><select id="deckLevel" aria-label="Station deck"><option value="0">Deck 01</option></select><button id="deckAdd">Add deck</button><span id="deckStats"></span>
  <button id="watchCrew" hidden>Shift</button><select id="deckArea" aria-label="Focus station area"><option>All modules</option><option>Command core</option><option>Habitat ring</option><option>Cargo terminal</option></select><button id="centerDeck">Fit</button><button id="deckOverview" aria-expanded="false">Overview</button><button id="deckLogistics" aria-expanded="false">Logistics</button></div>
  <aside id="deckOverviewPanel" class="panel" hidden><h2>Station overview</h2><div id="deckOverviewMetrics"></div><h3>Assembly queue</h3><div id="deckQueue"></div></aside>
  <aside id="deckLogisticsPanel" class="panel" hidden>
@@ -72,6 +72,7 @@ export function stationDeck(
     notice = "",
     expires = 0;
   let focus = -1;
+  let desiredDeck = 0;
   type Assessment = {
     revision: number;
     payer: string;
@@ -241,6 +242,26 @@ export function stationDeck(
     panel.append(button);
     return button;
   });
+  const level = get("deckLevel") as HTMLSelectElement;
+  function switchDeck(index: number) {
+    if (!d || index < 0 || index >= d.deckCount || index === desiredDeck)
+      return;
+    cancelReview();
+    desiredDeck = index;
+    focus = -1;
+    hover = undefined;
+    void request();
+  }
+  level.onchange = () => switchDeck(Number(level.value));
+  get("deckAdd").onclick = () => void request({ type: "add_deck" });
+  const lifts = [-1, 1].map((direction) => {
+    const button = document.createElement("button");
+    button.className = "deckLift";
+    button.textContent = direction < 0 ? "Lift down" : "Lift up";
+    button.onclick = () => switchDeck((d?.deckIndex ?? 0) + direction);
+    panel.append(button);
+    return { direction, button };
+  });
   const area = get("deckArea") as HTMLSelectElement;
   area.onchange = () => fit();
   get("deckConnect").onclick = () => void request({ type: "connect" });
@@ -335,6 +356,14 @@ export function stationDeck(
       ...d.hulls.map((h) => h.ready - d!.tick),
       ...d.rooms.map((r) => r.ready - d!.tick),
     );
+    lifts.forEach(({ button, direction }, i) => {
+      const [u, v] = project(4, 4);
+      button.style.left = x + u * zoom + (i === 0 ? -35 : 35) + "px";
+      button.style.top = y + v * zoom - 12 + "px";
+      button.hidden =
+        d!.deckIndex + direction < 0 ||
+        d!.deckIndex + direction >= d!.deckCount;
+    });
     ports.forEach((button, arm) => {
       const [u, v] = project(...plan.ports[arm]);
       button.style.left = x + u * zoom + "px";
@@ -347,7 +376,8 @@ export function stationDeck(
     });
     get("deckStats").textContent =
       (d.revision ? "" : "Preview / ") +
-      `${d.hulls.length} modules | ${d.crew.length} crew | ${d.free} open tiles`;
+      `${d.hulls.length} modules | ${d.crew.length} crew | ${d.free} open tiles` +
+      (d.deckCount > 1 ? ` | ${d.stationCrew} station crew` : "");
     const ops = d.operations;
     const logisticsReady = !!d.revision && d.hulls[0].ready <= d.tick;
     get("deckLogistics").hidden = !logisticsReady;
@@ -424,7 +454,9 @@ export function stationDeck(
     if (!get("deckOverviewPanel").hidden) {
       const metrics = [
         ["Modeled occupancy capacity", `${d.capacity} (${d.limiting})`],
-        ["Crew on duty", d.crew.length],
+        ["Crew on this deck", d.crew.length],
+        ["Station crew", d.stationCrew],
+        ["Station open tiles", d.stationFree],
         ["Beds", d.beds],
         ["Oxygen capacity", d.air],
         ["Water capacity", d.water],
@@ -506,6 +538,8 @@ export function stationDeck(
     if (!panel.open) return;
     const requestEpoch = epoch;
     if (action) {
+      if (!d || d.deckIndex !== desiredDeck)
+        return status("Wait for the selected deck");
       const deadline = performance.now() + 2000;
       while (
         waiting &&
@@ -529,10 +563,12 @@ export function stationDeck(
     }
     waiting = true;
     const session = epoch;
+    const requestedDeck = desiredDeck;
     try {
       if (action && !approval) {
         const quote = await command<Assessment>({
           command: "station_deck",
+          deck: requestedDeck,
           request: {
             revision: d!.revision,
             payer: d!.payer,
@@ -540,7 +576,7 @@ export function stationDeck(
             assess: true,
           },
         });
-        if (session !== epoch) return;
+        if (session !== epoch || requestedDeck !== desiredDeck) return;
         review = { action, quote };
         get("deckReviewTitle").textContent = quote.description
           ? "Review station order"
@@ -566,6 +602,7 @@ export function stationDeck(
       }
       const next = await command<Deck>({
         command: "station_deck",
+        deck: requestedDeck,
         request: action
           ? {
               revision: approval!.revision,
@@ -584,10 +621,13 @@ export function stationDeck(
         cancelReview();
         changed();
       }
-      if (session !== epoch) return;
+      if (session !== epoch || (!action && requestedDeck !== desiredDeck))
+        return;
+      desiredDeck = next.deckIndex;
       const first = !d,
+        changedDeck = !!d && next.deckIndex !== d.deckIndex,
         expanded = d && next.hulls.length !== d.hulls.length;
-      if (first || next.revision !== d?.revision) {
+      if (first || changedDeck || next.revision !== d?.revision) {
         plan = layout(next);
         hover = undefined;
       }
@@ -595,8 +635,28 @@ export function stationDeck(
       if (focus >= next.crew.length) focus = -1;
       d = next;
       area.hidden = !d.expanded;
-      get("deckConnect").hidden = d.expanded || !d.revision;
-      if (first || expanded) area.selectedIndex = 0;
+      get("deckConnect").hidden =
+        d.deckIndex !== 0 || d.expanded || !d.revision;
+      get("deckAdd").hidden = !d.revision || d.deckCount >= 3;
+      (get("deckAdd") as HTMLButtonElement).disabled =
+        d.hulls[0].ready > d.tick;
+      if (level.options.length !== d.deckCount)
+        level.replaceChildren(
+          ...Array.from(
+            { length: d.deckCount },
+            (_, i) =>
+              new Option("Deck " + String(i + 1).padStart(2, "0"), String(i)),
+          ),
+        );
+      level.value = String(d.deckIndex);
+      panel.dataset.deck = String(d.deckIndex);
+      panel.dataset.decks = String(d.deckCount);
+      const districtArea = get("deckDistrictArea") as HTMLSelectElement;
+      districtArea.options[2].disabled = d.deckIndex > 0;
+      districtArea.options[3].disabled = d.deckIndex > 0;
+      if (d.deckIndex > 0 && districtArea.selectedIndex > 1)
+        districtArea.selectedIndex = 0;
+      if (first || expanded || changedDeck) area.selectedIndex = 0;
       panel.dataset.modules = String(d.hulls.length);
       panel.dataset.ready = String(
         next.hulls.every((h) => h.ready <= next.tick) &&
@@ -624,7 +684,7 @@ export function stationDeck(
       }
       panel.dataset.phase = d.revision ? "active" : "preview";
       panel.dataset.revision = String(d.revision);
-      if (first || expanded) fit();
+      if (first || expanded || changedDeck) fit();
       if (action) expires = 0;
     } catch (error) {
       if (approval) cancelReview();
@@ -748,6 +808,7 @@ export function stationDeck(
   };
   return () => {
     if (panel.open) return;
+    desiredDeck = 0;
     focus = -1;
     display ??= deckRenderer(canvas);
     panel.prepend(bar);

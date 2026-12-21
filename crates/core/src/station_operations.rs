@@ -60,7 +60,7 @@ pub enum Order {
     SetCrewTarget { target: u16 },
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Shipment {
     id: u64,
     source: String,
@@ -70,7 +70,7 @@ struct Shipment {
     remaining: u8,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Operations {
     pub enabled: bool,
     crew_target: u16,
@@ -376,6 +376,13 @@ impl Operations {
             "researchDemand":RESEARCH_LIMIT.saturating_sub(exchange.research_ticks)/DATA_RESEARCH_TICKS,
             "sourceMaterials":city.economy.materials,"sourceSupplies":city.logistics.external_goods,
             "sourceFunding":city.treasury.saturating_sub(city.committed),"sourceName":city.name})
+    }
+    pub fn valid_or_default(&self, tick: u32) -> bool {
+        if self.enabled {
+            self.valid(tick)
+        } else {
+            self == &Self::default()
+        }
     }
     pub fn valid(&self, tick: u32) -> bool {
         if !self.enabled || self.crew_target > MAX_CREW {

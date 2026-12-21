@@ -248,7 +248,7 @@ pub struct Campaign {
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum RegionalCommand {
-    StationDeck { request: Option<crate::station::Request> },
+    StationDeck { request: Option<crate::station::Request>, #[serde(default)] deck: usize },
     #[serde(rename = "campaign_state")]
     State,
     #[serde(rename = "campaign_dispatch")]
@@ -1152,7 +1152,7 @@ impl Campaign {
     ) -> Result<Value, String> {
         match command {
             RegionalCommand::State => (),
-            RegionalCommand::StationDeck { request } => {
+            RegionalCommand::StationDeck { request, deck } => {
                 let active=slot.as_mut().unwrap();
                 let id=&active.management.as_ref().unwrap().id;
                 let flight=self.colonies.get(id).map_or(World::EarthOrbit,|c|c.world).flight();
@@ -1161,7 +1161,7 @@ impl Campaign {
                 let research=self.programs.get(id).map_or(0,|p|p.research_ticks);
                 let city_id=id.clone();
                 let mut exchange=crate::station::operations::Exchange {orbital:before, research_ticks:research,flight};
-                let result=self.station.command(active,request,&mut exchange);
+                let result=self.station.command(active,request,&mut exchange,deck);
                 if result.is_ok() {
                     if exchange.orbital[0]!=before[0] {self.orbital_stock.insert(World::EarthOrbit,exchange.orbital[0]);}
                     if exchange.orbital[1]!=before[1] {self.orbital_support.insert(World::EarthOrbit,exchange.orbital[1]);}

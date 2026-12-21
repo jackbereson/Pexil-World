@@ -144,3 +144,6 @@
 #deckLogisticsPanel #deckSource { margin:6px 0 10px; line-height:1.5; }
 
 #deckLogisticsPanel .stationQueue { margin:12px 0; padding:8px; border:1px solid var(--ui-border); border-radius:6px; }
+
+#stationDeck .deckLift { position:absolute; transform:translate(-50%,-50%); background:#133345; color:#91fff6; border:2px solid #60d2da; border-radius:5px;padding:5px; font:inherit;cursor:pointer; z-index:1; }
+#stationDeck #deckLevel {width:auto;margin:0;}

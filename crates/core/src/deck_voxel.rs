@@ -445,6 +445,28 @@ pub fn piece(grid: &mut Grid, kind: u32, x: i32, y: i32, span: u32, transpose: b
                 }
             }
         }
+        36 => {
+            // Cutaway lift cabin and rear service tower. Its shaft occupies the
+            // same two-by-two footprint on each connected floor.
+            p.block(0, 0, 0, 50, 50, 3, STEEL);
+            p.block(3, 3, 3, 44, 44, 2, IVORY);
+            p.block(5, 5, 5, 40, 40, 1, GLASS);
+            for x in [2, 43] {
+                for y in [2, 43] {
+                    p.block(x, y, 3, 5, 5, 30, GREY);
+                    p.block(x + 1, y + 1, 25, 3, 3, 7, MINT);
+                }
+            }
+            p.block(3, 3, 3, 44, 5, 28, STEEL);
+            p.block(9, 8, 8, 32, 2, 17, GLASS);
+            p.block(8, 3, 30, 34, 7, 4, IVORY);
+            p.block(12, 8, 26, 26, 2, 2, MINT);
+            p.block(42, 13, 6, 5, 6, 13, INK);
+            p.block(42, 15, 16, 5, 3, 2, LIGHT);
+            for y in [10, 20, 30] {
+                p.block(23, y, 6, 4, 6, 1, GOLD);
+            }
+        }
         _ => (),
     }
 }
@@ -456,7 +478,7 @@ mod tests {
     fn deck_recipes_clip_at_tile_edges() {
         for step in [1, 2] {
             let mut grid = Grid::default();
-            for kind in 0..36 {
+            for kind in 0..37 {
                 for flip in [true, false] {
                     grid.reset(step);
                     piece(&mut grid, kind, 0, 0, 3, flip);

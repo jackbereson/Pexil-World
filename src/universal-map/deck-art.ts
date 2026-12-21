@@ -52,6 +52,10 @@ export interface StationOperations {
   sourceName: string;
 }
 export interface Deck {
+  deckIndex: number;
+  deckCount: number;
+  stationCrew: number;
+  stationFree: number;
   operations: StationOperations;
   crew: CrewMember[];
   aisleWidth: number;
@@ -343,7 +347,8 @@ function deckLots(d: Deck, plan: Layout) {
         ...rect(arm === 1 || arm === 2 ? half + 2 : -half - 4, j, 2, 2),
       );
   }
-  piece(31, -1, -1, 2, 2);
+  if (d.deckIndex === 0) piece(31, -1, -1, 2, 2);
+  if (d.deckCount > 1) piece(36, 3, 3, 2, 2);
   for (const a of [-7, 6])
     for (const b of [-7, 6]) piece(a * b > 0 ? 33 : 32, a, b, 1, 1);
   for (const room of d.rooms) {
@@ -512,7 +517,7 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
       cube(0, 15, -1.6, 6, 4, 3, 0x29243d);
       cube(0, 16.5, 0, 6, 2, 6, m.id % 2 ? jacket : 0x25213b);
       cube(0, 14, 2.5, 5, 1.6, 1, 0x1a3551);
-      if (m.id === focus) {
+      if (m.id === d.crew[focus]?.id) {
         halo.visible = true;
         halo.position.set(x, deckHeight + 1, z);
       }
@@ -550,6 +555,8 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
       if (canvas.width !== innerWidth || canvas.height !== innerHeight)
         renderer.setSize(innerWidth, innerHeight, false);
       const state = [
+        d.deckIndex,
+        d.deckCount,
         d.revision,
         ...d.hulls.map((h) => +(h.ready <= d.tick)),
         ...d.rooms.map((r) => +(r.ready <= d.tick)),
@@ -653,6 +660,7 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
         proposals.setMatrixAt(i, transform.matrix);
       }
       proposals.instanceMatrix.needsUpdate = true;
+      globe.visible = d.deckIndex === 0;
       globe.rotation.y = now / 6400;
       residents(d, now, focus);
       renderer.render(scene, camera);

@@ -14,6 +14,8 @@ pub struct Station {
     revision: u32,
     #[serde(skip)]
     pub operations: operations::Operations,
+    #[serde(skip)]
+    pub upper_decks: Vec<Station>,
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
 struct Hull {
@@ -45,6 +47,7 @@ pub struct Request {
 enum Action {
     Launch,
     Connect,
+    AddDeck,
     Operate {
         order: operations::Order,
     },
@@ -101,6 +104,8 @@ const HULLS: [(&str, u8); 4] = [
     ("Station sector", 21),
 ];
 const LAUNCH: (u64, u64, u32) = (24000, 120, 40);
+const ADD_DECK: (u64, u64, u32) = (18000, 108, 40);
+const MAX_DECKS: usize = 3;
 fn price(area: u8) -> (u64, u64, u32) {
     (300 * u64::from(area), u64::from(area), 10)
 }
@@ -108,10 +113,58 @@ fn hull_price(len: u8) -> (u64, u64, u32) {
     (500 * u64::from(len), u64::from(len) * 3, 30)
 }
 
+struct DeckContext {
+    index: usize,
+    others: Vec<(usize, Station)>,
+}
+impl DeckContext {
+    fn total(&self, local: &Station, tick: u32) -> (i32, i32, i32, i32, i32) {
+        let (mut beds, mut air, mut water, mut power, mut free) = local.capacities(tick);
+        for (_, deck) in &self.others {
+            let (b, a, w, p, f) = deck.capacities(tick);
+            beds += b;
+            air += a;
+            water += w;
+            power += p - 32;
+            free += f;
+        }
+        (beds, air, water, power, free)
+    }
+    fn berths(&self, local: &Station, tick: u32, power: i32) -> usize {
+        local.berths(tick, power)
+            + self
+                .others
+                .iter()
+                .map(|(_, d)| d.berths(tick, power))
+                .sum::<usize>()
+    }
+    fn allocation(&self, local: &Station, tick: u32, crew: usize) -> [usize; MAX_DECKS] {
+        let mut beds = [0usize; MAX_DECKS];
+        beds[self.index] = local.capacities(tick).0 as usize;
+        for (i, deck) in &self.others {
+            beds[*i] = deck.capacities(tick).0 as usize;
+        }
+        let mut assigned = [0; MAX_DECKS];
+        let mut remaining = crew;
+        while remaining > 0 {
+            let before = remaining;
+            for i in 0..MAX_DECKS {
+                if assigned[i] < beds[i] && remaining > 0 {
+                    assigned[i] += 1;
+                    remaining -= 1;
+                }
+            }
+            if remaining == before {
+                break;
+            }
+        }
+        assigned
+    }
+}
 impl Station {
     // The first shift travels in half-tile steps. Derive the timetable from
     // commissioned doors and campaign time so saves need no parallel clock.
-    fn roster(&self, floor: &Floor, tick: u32, capacity: i32) -> Vec<Value> {
+    fn roster(&self, floor: &Floor, tick: u32, capacity: i32, id_offset: usize) -> Vec<Value> {
         if !self.started() || capacity <= 0 {
             return Vec::new();
         }
@@ -162,7 +215,7 @@ impl Station {
             }
             let phase=(tick.saturating_sub(self.hulls[0].ready)%elapsed+id as u32*37)%elapsed;
             let &(begin,duration,from,to,target)=legs.iter().rev().find(|l|l.0<=phase).unwrap();
-            json!({"id":id,"home":home,"work":work,"target":target,"from":from,"to":to,"duration":duration,"progress":phase-begin})
+            json!({"id":id+id_offset,"home":home,"work":work,"target":target,"from":from,"to":to,"duration":duration,"progress":phase-begin})
         }).collect()
     }
 
@@ -351,21 +404,82 @@ impl Station {
             .filter(|r| r.kind == 18 && r.ready <= tick)
             .count()
     }
+    fn layout_copy(&self) -> Station {
+        Station {
+            hulls: self.hulls.clone(),
+            rooms: self.rooms.clone(),
+            revision: self.revision,
+            ..Default::default()
+        }
+    }
+    fn level(&self, index: usize) -> Option<&Station> {
+        if index == 0 {
+            Some(self)
+        } else {
+            self.upper_decks.get(index - 1)
+        }
+    }
+    fn context(&self, index: usize) -> DeckContext {
+        DeckContext {
+            index,
+            others: (0..=self.upper_decks.len())
+                .filter(|&i| i != index)
+                .map(|i| (i, self.level(i).unwrap().layout_copy()))
+                .collect(),
+        }
+    }
+    fn new_deck(ready: u32, revision: u32) -> Station {
+        Station {
+            hulls: (0..4)
+                .map(|arm| Hull {
+                    arm,
+                    kind: 2,
+                    ready,
+                })
+                .collect(),
+            revision,
+            ..Default::default()
+        }
+    }
+    pub fn valid_decks(&self, tick: u32) -> bool {
+        self.upper_decks.len() < MAX_DECKS
+            && self.upper_decks.iter().all(|deck| {
+                deck.valid(tick)
+                    && !deck.expanded()
+                    && deck.revision <= self.revision
+                    && deck.hulls[..4]
+                        .iter()
+                        .all(|h| h.kind == 2 && h.ready == deck.hulls[0].ready)
+            })
+    }
     pub fn advance_operations(&mut self, tick: u32) {
         if !self.operations.enabled || !tick.is_multiple_of(60) {
             return;
         }
-        let (beds, air, water, power, _) = self.capacities(tick);
+        let context = self.context(0);
+        let (beds, air, water, power, _) = context.total(self, tick);
         let (capacity, _) = Self::capacity_limit(beds, air, water, power);
-        let berths = self.berths(tick, power);
-        let jobs = self.jobs(tick);
+        let berths = context.berths(self, tick, power);
         let crew = self.operations.crew_limit(capacity) as usize;
-        let lab_staff = (0..crew)
-            .filter(|&id| {
-                jobs.get(id * 7 % jobs.len().max(1))
-                    .is_some_and(|&i| self.rooms[i].kind == 12)
-            })
-            .count() as u64;
+        let allocation = context.allocation(self, tick, crew);
+        let lab_staff = if tick.is_multiple_of(3600) {
+            allocation
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &crew)| self.level(index).map(|level| (level, crew)))
+                .map(|(level, crew)| {
+                    let jobs = level.jobs(tick);
+                    (0..crew)
+                        .filter(|&id| {
+                            jobs.get(id * 7 % jobs.len().max(1))
+                                .is_some_and(|&i| level.rooms[i].kind == 12)
+                        })
+                        .count() as u64
+                })
+                .sum()
+        } else {
+            0
+        };
         self.operations.advance(tick, berths, capacity, lab_staff);
     }
     pub fn command(
@@ -373,6 +487,108 @@ impl Station {
         pop: &mut Population,
         request: Option<Request>,
         exchange: &mut operations::Exchange,
+        index: usize,
+    ) -> Result<Value, String> {
+        let tick = pop.clock();
+        if self.level(index).is_none() {
+            return Err("Unknown station deck".into());
+        }
+        if request
+            .as_ref()
+            .is_some_and(|r| matches!(r.action, Action::AddDeck))
+        {
+            let req = request.unwrap();
+            let city = pop
+                .management
+                .as_mut()
+                .filter(|c| c.founded)
+                .ok_or("Found a settlement first")?;
+            if req.revision != self.revision || req.payer.as_ref().is_some_and(|p| p != &city.id) {
+                return Err("Station or paying settlement changed. Assess again.".into());
+            }
+            if !self.started()
+                || self.upper_decks.len() + 1 >= MAX_DECKS
+                || (0..=self.upper_decks.len())
+                    .any(|i| self.level(i).unwrap().hulls[0].ready > tick)
+            {
+                return Err(
+                    "Commission the current lift and starter deck before adding another floor"
+                        .into(),
+                );
+            }
+            let (cost, material, duration) = ADD_DECK;
+            let revision = self.revision.checked_add(1).ok_or("Revision limit")?;
+            let new = Self::new_deck(tick.saturating_add(duration), revision);
+            let ctx = self.context(0);
+            let (beds, air, water, power, _) = ctx.total(self, tick.saturating_add(duration));
+            let (_, _, _, extra_power, free) = new.capacities(tick.saturating_add(duration));
+            let power = power + extra_power - 32;
+            let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
+            let (cash, materials, payer_name) = if self.operations.enabled {
+                (
+                    self.operations.balance,
+                    self.operations.materials(),
+                    "Station account",
+                )
+            } else {
+                (
+                    city.treasury.saturating_sub(city.committed),
+                    city.economy.materials,
+                    city.name.as_str(),
+                )
+            };
+            if req.assess {
+                return Ok(
+                    json!({"revision":self.revision,"payer":city.id,"payerName":payer_name,
+                    "cost":cost,"materials":material,"duration":duration,"affordable":cash>=cost&&materials>=material,
+                    "availableCash":cash,"availableMaterials":materials,"forecast":{"beds":beds,"air":air,"water":water,"power":power,"free":free,"capacity":capacity,"limiting":limiting},"placements":[]}),
+                );
+            }
+            let funded = if self.operations.enabled {
+                self.operations.build(cost, material)
+            } else {
+                city.fund_infrastructure(tick, cost, material, "orbital lift and deck contractors")
+            };
+            if !funded {
+                return Err("Insufficient available cash or materials".into());
+            }
+            self.revision = revision;
+            self.upper_decks.push(new);
+            return self.command(pop, None, exchange, self.upper_decks.len());
+        }
+        if index > 0
+            && request
+                .as_ref()
+                .is_some_and(|r| matches!(r.action, Action::Connect | Action::Launch))
+        {
+            return Err("Only the primary deck can launch or connect its habitat ring".into());
+        }
+        let mut local = self.level(index).unwrap().layout_copy();
+        local.revision = self.revision;
+        local.operations = self.operations.clone();
+        let ctx = self.context(index);
+        let mutate = request.as_ref().is_some_and(|r| !r.assess);
+        let result = local.command_local(pop, request, exchange, &ctx);
+        if result.is_ok() && mutate {
+            self.revision = local.revision;
+            self.operations = local.operations;
+            let target = if index == 0 {
+                self
+            } else {
+                &mut self.upper_decks[index - 1]
+            };
+            target.hulls = local.hulls;
+            target.rooms = local.rooms;
+            target.revision = local.revision;
+        }
+        result
+    }
+    fn command_local(
+        &mut self,
+        pop: &mut Population,
+        request: Option<Request>,
+        exchange: &mut operations::Exchange,
+        context: &DeckContext,
     ) -> Result<Value, String> {
         let tick = pop.clock();
         let city = pop
@@ -391,9 +607,9 @@ impl Station {
                 if !self.started() || self.hulls[0].ready > tick {
                     return Err("Commission the station before opening operations".into());
                 }
-                let (beds, air, water, power, free) = self.capacities(tick);
+                let (beds, air, water, power, free) = context.total(self, tick);
                 let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
-                let berths = self.berths(tick, power);
+                let berths = context.berths(self, tick, power);
                 let quote = self.operations.assess(city, order, exchange, berths)?;
                 if req.assess {
                     return Ok(json!({
@@ -416,6 +632,7 @@ impl Station {
                     hulls: self.hulls.clone(),
                     rooms: self.rooms.clone(),
                     operations: self.operations.clone(),
+                    upper_decks: Vec::new(),
                 };
                 let (cost, material, duration) = match req.action {
                     Action::Launch if !self.started() => {
@@ -561,7 +778,7 @@ impl Station {
                     };
                     let affordable = cash >= cost && materials >= material;
                     let (beds, air, water, power, free) =
-                        next.capacities(tick.saturating_add(duration));
+                        context.total(&next, tick.saturating_add(duration));
                     let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
                     return Ok(json!({
                         "revision":self.revision,"payer":city.id,"payerName":payer_name,
@@ -584,17 +801,25 @@ impl Station {
         }
         let preview = Self::starter(0);
         let layout: &Station = if self.started() { self } else { &preview };
-        let (beds, air, water, power, free) = layout.capacities(tick);
+        let (beds, air, water, power, total_free) = context.total(layout, tick);
+        let free = layout.capacities(tick).4;
         let (capacity, limiting) = Self::capacity_limit(beds, air, water, power);
+        let total_crew = if layout.revision > 0 {
+            self.operations.crew_limit(capacity)
+        } else {
+            0
+        };
+        let allocation = context.allocation(layout, tick, total_crew as usize);
         let floor = Floor::new(layout);
         let crew = layout.roster(
             &floor,
             tick,
             if layout.started() && layout.revision > 0 && power >= 0 {
-                self.operations.crew_limit(capacity)
+                allocation[context.index] as i32
             } else {
                 0
             },
+            allocation[..context.index].iter().sum(),
         );
         let (cash, materials, payer_name) = if self.operations.enabled {
             (
@@ -609,11 +834,15 @@ impl Station {
                 city.name.as_str(),
             )
         };
-        let ops = self
-            .operations
-            .view(tick, self.berths(tick, power), capacity, exchange, city);
+        let ops = self.operations.view(
+            tick,
+            context.berths(layout, tick, power),
+            capacity,
+            exchange,
+            city,
+        );
         Ok(
-            json!({"operations":ops,"aisleWidth":floor::AISLE_WIDTH,"sectorLength":HULLS[3].1,"positions":floor.positions,"passages":floor.passages,"ports":floor.ports,"expanded":layout.expanded(),"crew":crew,"tick":tick,"revision":layout.revision,"payer":city.id,"payerName":payer_name,"cash":cash,"materials":materials,
+            json!({"deckIndex":context.index,"deckCount":context.others.len()+1,"stationCrew":total_crew,"stationFree":total_free,"operations":ops,"aisleWidth":floor::AISLE_WIDTH,"sectorLength":HULLS[3].1,"positions":floor.positions,"passages":floor.passages,"ports":floor.ports,"expanded":layout.expanded(),"crew":crew,"tick":tick,"revision":layout.revision,"payer":city.id,"payerName":payer_name,"cash":cash,"materials":materials,
         "hulls":layout.hulls,"rooms":layout.rooms,"launch":LAUNCH,"beds":beds,"air":air,"power":power,"water":water,"free":free,"capacity":capacity,"limiting":limiting,
         "catalog":ROOMS.iter().map(|&(name,w,l,b,p,a,v)|json!([name,w,l,price(w*l),b,p,a,v])).collect::<Vec<_>>(),
         "shells":HULLS.iter().take(3).map(|&(name,len)|json!([name,len,hull_price(len)])).collect::<Vec<_>>() }),
