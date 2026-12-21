@@ -1,0 +1,13 @@
+# Index the active source, tests, configuration and project documents.
+# Historical implementations, generated visual assets and measurements are
+# reproducible from the source/docs and would distort the active graph.
+/bench/reference-*/
+/bench/*.json
+/bench/fixtures/
+/bench/*visual/
+/docs/assets/
+/public/**/*.png
+/public/**/*.webp
+/package-lock.json
+/Cargo.lock
+/graphify-out/

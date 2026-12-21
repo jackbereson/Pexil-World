@@ -14,3 +14,6 @@ Pexil-World/
 target/
 src/pixel_core.wasm
 bench/reference-rust/src/pixel_core.wasm
+
+# Local Graphify index, cache and visualization
+graphify-out/
