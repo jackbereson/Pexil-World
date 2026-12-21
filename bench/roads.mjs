@@ -1,3 +1,4 @@
+import { exportBackup } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -33,7 +34,7 @@ try {
   const save = async () => {
     const [d] = await Promise.all([
       p.waitForEvent("download"),
-      p.click("#save"),
+      exportBackup(p, "save"),
     ]);
     return JSON.parse(await fs.readFile(await d.path()));
   };

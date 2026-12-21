@@ -1,5 +1,7 @@
 import type { Campaign, MapScale } from "./campaign.ts";
 import type { ManagedCity, Project, Proposal } from "./management.ts";
+import { urbanAdvice, type UrbanAdvisorContext } from "./advisor-urban.ts";
+import { streetscapeDemand } from "./surface-materials.ts";
 
 export type Advice = {
   phase: string;
@@ -7,6 +9,8 @@ export type Advice = {
   message: string;
   target?: string;
   category?: string;
+  prerequisiteArea?: string;
+  promote?: number;
 };
 
 export type AdvisorContext = {
@@ -33,6 +37,7 @@ export type AdvisorContext = {
   campaign?: Campaign;
   scale: MapScale;
   location: string;
+  urban?: UrbanAdvisorContext;
 };
 const advice = (
   phase: string,
@@ -48,6 +53,66 @@ const transport = "networkToolGroup";
 const safety = "safetyToolGroup";
 const services = "serviceToolGroup";
 
+function constructionPrerequisite(ctx: AdvisorContext, pending: Project[]): Advice | undefined {
+  const { city, paused, speed } = ctx;
+  const flood = pending.find(p => p.reason?.includes("Flood"));
+  const outage = pending.find(p => p.reason?.includes("Power or water"));
+  const delivery = pending.find(p => p.reason?.includes("material delivery"));
+  const launch = pending.find(p => p.reason?.includes("launch pad"));
+  const pad = launch?.site != null ? city.sites[launch.site] : undefined;
+  const coverage = launch?.site != null ? city.utilities.coverage[launch.site] : undefined;
+  const padOutage = coverage && (coverage.power < coverage.power_demand || coverage.water < coverage.water_demand);
+  const repair = pad && pad.condition < 50;
+  const blocked = flood ?? outage ?? (padOutage || repair ? launch : undefined) ?? delivery;
+  if (!blocked) return;
+  const owner = city.plans.find(plan => plan.projects.includes(blocked));
+  const area = owner?.directive?.area;
+  if (!area) return;
+  const family = flood ? "recovery" : outage || padOutage ? "utility" : repair ? "repair" : "industry";
+  if (family === "industry") {
+    // Rust includes stock already on the road in the shortfall report.
+    if (!city.construction_shortfall || !ctx.residents || !city.logistics.raw ||
+        Object.values(city.logistics.businesses).some(b => b.kind === "workshop")) return;
+  }
+  const matches = (p: Project) => family === "utility"
+    ? p.work === "utilities" || p.work === "power" || p.work === "water"
+    : family === "industry" ? p.work === "workshop"
+    : family === "repair" ? p.work === "repair" && p.site === launch?.site
+    : p.work === "recovery";
+  const related = city.plans.filter(plan => family === "industry" || plan.directive.area.id === area.id);
+  const existing = related.find(plan => plan.projects.some(p =>
+    matches(p) && p.status !== "cancelled" && p.status !== "complete"));
+  const label = family === "utility" ? "utility reinforcement" : family === "industry"
+    ? "material production" : family === "repair" ? "launch pad repairs" : "flood recovery";
+  const phase = "M2 · Construction";
+  if (existing) {
+    if (existing.directive.priority < 5)
+      return { ...advice(phase, "Prioritize " + label,
+        "Move the approved plan to highest priority so blocked work can resume.", "pexiAction"),
+        promote: existing.id };
+    const problem = existing.projects.find(p => matches(p) && p.reason && p.status !== "cancelled");
+    if (problem?.reason && !problem.reason.includes("material delivery"))
+      return advice(phase, "Prerequisite needs attention", problem.reason, "planPortfolio", manage);
+    return advice(phase, paused ? "Resume priority construction" : "Completing " + label,
+      "The prerequisite is first in the queue. Crews will retry the blocked work automatically.",
+      paused ? "planPause" : speed < 4 ? "speed4" : undefined);
+  }
+  // A completed intervention that did not clear the same blocker needs inspection.
+  // Project IDs increase on approval and survive a save/load cycle.
+  if (related.some(plan => plan.directive.priority === 5 && plan.directive.family === family &&
+      plan.projects.some(p => matches(p) && p.id > blocked.id && p.status === "complete")))
+    return advice(phase, "Check the blocked site",
+      "The priority work is complete. " + blocked.reason + ". Inspect the project before funding another plan.",
+      paused ? "planPause" : "planPortfolio", manage);
+  if (family === "industry" && !city.economy.materials)
+    return advice(phase, "Materials exhausted", "Supply materials before starting a workshop.", "logisticsTool", manage);
+  const target = family === "utility" ? "utilityTool" : family === "industry"
+    ? "buildIndustry" : family === "repair" ? "paletteRepair" : "paletteRecovery";
+  return { ...advice(phase, "Prioritize " + label,
+    area.name + " needs " + label + ". Build it first, then retry the blocked project.", target),
+    prerequisiteArea: area.id };
+}
+
 function construction(
   ctx: AdvisorContext,
   pending: Project[],
@@ -55,6 +120,8 @@ function construction(
   total: number,
 ): Advice {
   const { city, paused, speed } = ctx;
+  const prerequisite = constructionPrerequisite(ctx, pending);
+  if (prerequisite) return prerequisite;
   const progress = complete + "/" + total + " projects complete. ";
   if (pending.some((p) => p.reason?.includes("Flood")))
     return advice(
@@ -342,9 +409,19 @@ function regionAdvice(ctx: AdvisorContext): Advice {
   );
 }
 
+export function missingEmergencyService(city: ManagedCity, kind: "fire" | "police") {
+  return !Object.values(city.services.facilities).some(f => f.kind === kind) &&
+    !city.plans.some(plan => plan.projects.some(p =>
+      p.work === kind && p.status !== "cancelled" && p.status !== "complete"));
+}
+
 export function cityAdvice(ctx: AdvisorContext): Advice {
   const { city, residents, proposal, paused } = ctx;
   if (ctx.scale !== "city") return regionAdvice(ctx);
+  if (ctx.urban?.phase === "review") {
+    const guidance = urbanAdvice(city, ctx.urban);
+    if (guidance) return guidance;
+  }
   if (proposal)
     return proposal.blockers.length
       ? advice(
@@ -411,11 +488,53 @@ export function cityAdvice(ctx: AdvisorContext): Advice {
               : "Complete the current draft on the map. I will check the city again when you finish.";
     return advice("M1 · Planning", "Place your development", instruction);
   }
+  if (ctx.urban) {
+    const guidance = urbanAdvice(city, ctx.urban);
+    if (guidance) return guidance;
+  }
   const projects = city.plans
     .flatMap((p) => p.projects)
     .filter((p) => p.status !== "cancelled");
   const pending = projects.filter((p) => p.status !== "complete");
   const plannedHomes = projects.some((p) => p.work === "housing");
+  const incident = city.services.incidents.find(i => i.status === "waiting") ??
+    city.services.incidents.find(i => i.status === "responding");
+  if (!ctx.directiveReady && incident) {
+    const kind = incident.kind === "fire" ? "fire" : "police";
+    if (incident.status === "waiting" && missingEmergencyService(city, kind))
+      return advice(
+        "M5 · Safety", kind === "fire" ? "Build a fire station" : "Build a police station",
+        "Dispatch is waiting. Prepare a station plan for the affected district.",
+        kind === "fire" ? "paletteFire" : "palettePolice", services,
+      );
+    if (pending.length)
+      return construction(ctx, pending, projects.length - pending.length, projects.length);
+    if (paused)
+      return advice("M5 · Safety", "Resume emergency response",
+        "Press Play to allow dispatch and emergency travel.", "planPause");
+    return advice("M5 · Safety", incident.status === "waiting" ? "Check emergency coverage" : "Response underway",
+      incident.status === "waiting"
+        ? "Check station staffing, power, water and road access. A busy station must finish its current trip."
+        : "Emergency crews are on their way.", "servicesTool", services);
+  }
+  const urgentEvent = city.world_events?.events.find(event => event.phase === "active" && (event.kind === "flood" || event.kind === "fire" || event.kind === "industrial_explosion"));
+  if (!ctx.directiveReady && urgentEvent && !pending.some(p => p.work === "recovery")) {
+    if (urgentEvent.kind === "flood") return advice(
+      "E1 · World events", "Recover flooded infrastructure",
+      "A river flood is active. Review the affected area in Events and assess funded recovery work.",
+      "paletteRecovery", safety,
+    );
+    if (urgentEvent.kind === "industrial_explosion") return advice(
+      "E3 · World events", "Industrial explosion reported",
+      "Inspect the blast footprint, review fire response and fund repairs when the fire is contained.",
+      `worldEvent-${urgentEvent.id}`,
+    );
+    return advice(
+      "E1 · World events", "Building fire reported",
+      "Inspect the fire in Event Center, then review emergency response and building repair.",
+      `worldEvent-${urgentEvent.id}`,
+    );
+  }
   if (city.greenfield && !residents && !plannedHomes && !pending.length) {
     if (!ctx.hasArea)
       return advice(
@@ -428,7 +547,7 @@ export function cityAdvice(ctx: AdvisorContext): Advice {
     return advice(
       "M1 · Planning",
       "Plan your first neighborhood",
-      "The starter plan includes 48 homes, 32 jobs, roads and utilities. Review it to begin development.",
+      "Review the starter plan for 48 homes, 32 jobs, roads and utilities, or open Layout to choose your own district pattern.",
       "guideStarter",
       zoning,
     );
@@ -493,23 +612,6 @@ export function cityAdvice(ctx: AdvisorContext): Advice {
       paused ? "planPause" : ctx.speed < 4 ? "speed4" : undefined,
     );
   const facilities = Object.values(city.services.facilities);
-  const incident = city.services.incidents.find((i) => i.status === "waiting");
-  if (incident) {
-    const kind = incident.kind === "fire" ? "fire" : "police";
-    return advice(
-      "M5 · Safety",
-      "Emergency response needed",
-      "A " +
-        incident.kind +
-        " incident is waiting for a response. Inspect civic service access and staffing.",
-      facilities.some((f) => f.kind === kind)
-        ? "servicesTool"
-        : kind === "fire"
-          ? "paletteFire"
-          : "palettePolice",
-      services,
-    );
-  }
   const clinicCapacity = facilities
     .filter((f) => f.kind === "clinic")
     .reduce((sum, f) => sum + f.staffed_capacity, 0);
@@ -566,11 +668,12 @@ export function cityAdvice(ctx: AdvisorContext): Advice {
       "transitTool",
       transport,
     );
-  if (city.sites.some((site) => site.kind >= 0 && site.condition < 80))
+  const damagedBuildings = city.sites.filter((site) => site.kind >= 0 && site.condition < 80).length;
+  if (damagedBuildings)
     return advice(
       "M4 · Maintenance",
       "Repair damaged buildings",
-      "Building condition is below 80%. Plan repairs in the affected district.",
+      `${damagedBuildings} building${damagedBuildings === 1 ? " is" : "s are"} below 80% condition. ${facilities.some((f) => f.kind === "maintenance") ? "Plan urgent repairs or review maintenance crew coverage." : "Build a maintenance center for ongoing repairs or repair the affected district."}`,
       "paletteRepair",
       safety,
     );
@@ -673,10 +776,13 @@ export function cityAdvice(ctx: AdvisorContext): Advice {
       manage,
     );
   }
+  if (ctx.hasArea && streetscapeDemand(city) > 0 && city.treasury > city.committed) {
+    return advice("Urban finishes", "Improve streets and building frontage", "Your earned city stage allows better pavement and landscaping. Assess the selected district and approve funded improvements.", "paletteStreetscape", transport);
+  }
   return advice(
     "M8 · Expansion",
     "Explore beyond your city",
-    "Survey regional sites, establish connections or develop the research and orbital program.",
+    "Use the district map to plan local city expansion and future layouts, or survey regional sites and develop the space program.",
     "regionTool",
   );
 }

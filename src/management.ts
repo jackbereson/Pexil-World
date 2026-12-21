@@ -1,9 +1,11 @@
 import * as T from "three";
+import { themePalette } from "./theme.ts";
 import { createEngine } from "./engine.ts";
 import { coords, pitch } from "./world.ts";
 import type { Corridor, Terrain } from "./terrain";
 import type { Area } from "./planning.ts";
 import type { UrbanState } from "./urban-layout";
+import { pavingColor, roadFinishColor } from "./surface-materials.ts";
 
 export type Family =
   | "residential"
@@ -22,7 +24,8 @@ export type Family =
   | "research"
   | "spaceport"
   | "launch"
-  | "life_support";
+  | "life_support"
+  | "streetscape";
 export type Directive = {
   area: Area;
   family: Family;
@@ -46,6 +49,7 @@ export type Project = {
     | "access"
     | "urban_access"
     | "urban_upgrade"
+    | "streetscape"
     | "demolition"
     | "utilities"
     | "housing"
@@ -63,6 +67,7 @@ export type Project = {
     | "fire"
     | "police"
     | "park"
+    | "maintenance"
     | "grade"
     | "recovery"
     | "corridor"
@@ -226,7 +231,7 @@ export type BusRoute = {
   boarded: number;
   completed: number;
 };
-export type ServiceKind = "school" | "clinic" | "fire" | "police" | "park";
+export type ServiceKind = "school" | "clinic" | "fire" | "police" | "park" | "maintenance";
 export type Facility = {
   site: number;
   kind: ServiceKind;
@@ -309,16 +314,27 @@ export type Strategy = {
   allocation_used: number[];
   forecast_30_days: number;
 };
+export type SpecialtyRoute = {
+  key: {site:number;peer:number|null;nodes:[number,number]};
+  mode: "rail"|"ferry"|"cable"|"skyport"|"shuttle"|"airship"|"bridge"|"walkway"|"lift"|"tunnel";
+  path: [number,number,number][];
+  headway:number; capacity:number; cargo_capacity:number; duration:number;
+  boarded:number; completed:number; cargo:number; lighthouse:number|null;
+};
 export type ManagedCity = {
+  construction_shortfall?: number;
   id: string;
   name: string;
   founded: boolean;
   greenfield: boolean;
+  clearance?: import("./nature").Clearance | null;
+  streetscape?: { parcels: number[]; roads: Record<number, number>; corridors?: number[] };
   treasury: number;
   committed: number;
   spent: number;
   revision: number;
   sites: Site[];
+  maintenance_radius: number;
   areas: Area[];
   plans: ApprovedPlan[];
   serviced: number[];
@@ -330,6 +346,29 @@ export type ManagedCity = {
   strategy: Strategy;
   terrain?: Terrain | null;
   urban?: UrbanState;
+  world_events?: import("./world-events").WorldEvents;
+  specializations?: {
+    facilities: Record<string, {
+      design: number;
+      operation: string;
+      active: boolean;
+      blocked: string;
+      staff: number;
+      visits: number;
+      slots: number;
+      bookings: number;
+      fees: number;
+      produced: number;
+      received: number;
+      consumed: number;
+      delivered:number;
+      stock: Record<string, number>;
+      covered: number[];
+    }>;
+    transit_losses: number;
+    mobility?: { routes: SpecialtyRoute[]; rides: Record<string,{key:SpecialtyRoute["key"];board:number;arrives:number}>; charging: Record<string,unknown> };
+    civic?: { cases: {resident:number;home:number;kind:string;filed:number;resolved:number|null;award:number}[]; permits:number[]; household_loans:Record<string,number>; business_loans:Record<string,{remaining:number}> };
+  };
   logistics: {
     businesses: Record<string, Business>;
     shipments: Shipment[];
@@ -350,12 +389,16 @@ export type ManagedCity = {
 
 export class ProjectOverlay {
   private group = new T.Group();
+  private volumes: T.InstancedMesh;
+  private volumeCapacity = 128;
   readonly streets: Int32Array;
   constructor(
     scene: T.Scene,
     readonly size: number,
   ) {
     scene.add(this.group);
+    this.volumes = this.createVolumes(this.volumeCapacity);
+    this.group.add(this.volumes);
     const engine = createEngine();
     const address = engine.street_layout(size);
     this.streets = new Int32Array(
@@ -363,6 +406,43 @@ export class ProjectOverlay {
       address,
       size * (size / 2 - 1) * 5,
     ).slice();
+  }
+  private createVolumes(capacity: number) {
+    const mesh = new T.InstancedMesh(
+      new T.BoxGeometry(),
+      new T.MeshBasicMaterial({ color: themePalette().selection, transparent: true, opacity: 0.32, depthWrite: false }),
+      capacity,
+    );
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    return mesh;
+  }
+  private setVolumes(preview: Project[]) {
+    const buildings = preview.filter((p) => p.site !== null && p.kind !== null && p.kind >= 0);
+    const count = buildings.length * 2;
+    if (count > this.volumeCapacity) {
+      this.group.remove(this.volumes);
+      this.volumes.geometry.dispose();
+      (this.volumes.material as T.Material).dispose();
+      this.volumes.dispose();
+      this.volumeCapacity = count;
+      this.volumes = this.createVolumes(count);
+      this.group.add(this.volumes);
+    }
+    const matrix = new T.Matrix4();
+    let index = 0;
+    for (const project of buildings) {
+      const [a, b] = coords(project.site!, this.size);
+      const x = (a + 0.5) * pitch, z = (b + 0.5) * pitch;
+      const height = 9 + Math.max(1, project.levels) * 6;
+      matrix.makeScale(27, height, 27).setPosition(x, 2 + height / 2, z);
+      this.volumes.setMatrixAt(index++, matrix);
+      matrix.makeScale(19, 3, 19).setPosition(x, 2 + height + 1.5, z);
+      this.volumes.setMatrixAt(index++, matrix);
+    }
+    this.volumes.count = index;
+    this.volumes.instanceMatrix.needsUpdate = true;
   }
   pickRoad(x: number, z: number) {
     let nearest = -1,
@@ -394,9 +474,16 @@ export class ProjectOverlay {
     reserve?: number | null,
     builtRoads: number[] = [],
     showTransit = false,
-    zoneColor = 0x78cf71,
+    zoneColor: T.ColorRepresentation = themePalette().zone.residential,
+    preview: Project[] = [],
+    finishes: Record<number, number> = {},
+    body = "terra",
   ) {
+    const ui = themePalette();
+    this.setVolumes(preview);
+    (this.volumes.material as T.MeshBasicMaterial).color.set(ui.selection);
     for (const object of this.group.children.slice()) {
+      if (object === this.volumes) continue;
       const mesh = object as T.Mesh;
       mesh.geometry.dispose();
       (mesh.material as T.Material).dispose();
@@ -404,7 +491,7 @@ export class ProjectOverlay {
     }
     const box = (
       site: number,
-      color: number,
+      color: T.ColorRepresentation,
       height: number,
       opacity: number,
     ) => {
@@ -423,7 +510,7 @@ export class ProjectOverlay {
     };
     const line = (
       id: number,
-      color: number,
+      color: T.ColorRepresentation,
       built = false,
       previewWidth = 3,
     ) => {
@@ -459,36 +546,51 @@ export class ProjectOverlay {
         }
       }
     };
-    for (const id of builtRoads) line(id, 0x3b3845, true);
+    for (const id of builtRoads) {
+      const tier = finishes[id] ?? 0;
+      line(id, roadFinishColor(tier), true);
+      if (!tier) continue;
+      const [a,b,c,d] = this.streets.subarray(id * 5, id * 5 + 4);
+      const length = Math.hypot(c-a,d-b);
+      if (length < 16) continue;
+      const width = tier >= 2 ? 3 : 2;
+      for (const side of [-1, 1]) {
+        const edge = 7.5 - width / 2;
+        const mesh = new T.Mesh(new T.BoxGeometry(length - 12, 0.25, width), new T.MeshBasicMaterial({ color: pavingColor(body, tier) }));
+        mesh.position.set((a+c)/2 - side*(d-b)/length*edge, 2.67, (b+d)/2 + side*(c-a)/length*edge);
+        mesh.rotation.y = -Math.atan2(d-b,c-a);
+        this.group.add(mesh);
+      }
+    }
     for (const id of zone) box(id, zoneColor, 0.3, 0.65);
-    for (const id of roads) line(id, 0xffbd68, false, 7);
+    for (const id of roads) line(id, ui.accent, false, 7);
     if (reserve !== null && reserve !== undefined)
-      box(reserve, 0xffd05e, 0.6, 0.5);
+      box(reserve, ui.warning, 0.6, 0.5);
     for (const project of projects) {
       if (
         project.status === "complete" &&
         project.work === "bus" &&
         showTransit
       ) {
-        for (const id of project.roads) line(id, 0x65ebd6);
+        for (const id of project.roads) line(id, ui.selection);
         continue;
       }
       if (project.status === "complete" || project.status === "cancelled")
         continue;
       const color =
         project.status === "building"
-          ? 0xffa05c
+          ? ui.construction
           : project.status === "blocked"
-            ? 0xff5959
-            : 0x51e7d3;
+            ? ui.danger
+            : ui.selection;
       if (project.site !== null) {
         const landColor =
           project.work === "housing"
-            ? 0x78cf71
+            ? ui.zone.residential
             : project.work === "employment"
-              ? 0x6dacf4
+              ? ui.zone.employment
               : project.work === "workshop"
-                ? 0xe9bc56
+                ? ui.zone.industry
                 : null;
         if (project.status !== "building") {
           if (landColor !== null) box(project.site, landColor, 0.2, 0.65);
@@ -530,8 +632,9 @@ export class MetricOverlay {
     for (let id = 0; id < this.size * this.size; id++)
       peak = Math.max(peak, counts[id * 2 + offset]);
     if (!peak) return 0;
-    const low = new T.Color(0x225e5b),
-      high = new T.Color(danger ? 0xff514d : 0xffbf45);
+    const ui = themePalette();
+    const low = new T.Color(ui.dataLow),
+      high = new T.Color(danger ? ui.danger : ui.warning);
     for (let id = 0; id < this.size * this.size; id++) {
       const count = counts[id * 2 + offset];
       if (!count) continue;
@@ -610,6 +713,7 @@ export class UtilityOverlay {
     this.markers.count = 0;
     this.sources.count = 0;
     if (!grid || !network || !coverage) return;
+    const ui = themePalette();
     const count = Object.keys(grid.conduits).length;
     if (count > this.links.instanceMatrix.count) {
       const prior = this.links;
@@ -648,12 +752,10 @@ export class UtilityOverlay {
         this.links.count++,
         new T.Color(
           !link.open
-            ? 0xff565e
+            ? ui.danger
             : link.segment === selected
-              ? 0xffffff
-              : network === "power"
-                ? 0xffca69
-                : 0x44baff,
+              ? ui.network.selected
+              : ui.network[network],
         ),
       );
     }
@@ -665,7 +767,7 @@ export class UtilityOverlay {
       const [x, z] = coords(id, this.size);
       this.matrix.makeTranslation((x + 0.5) * pitch, 7, (z + 0.5) * pitch);
       this.markers.setMatrixAt(this.markers.count, this.matrix);
-      this.markers.setColorAt(this.markers.count++, new T.Color(0xff514d));
+      this.markers.setColorAt(this.markers.count++, new T.Color(ui.danger));
     }
     for (const mesh of [this.links, this.markers]) {
       mesh.instanceMatrix.needsUpdate = true;
@@ -695,13 +797,7 @@ export class ServiceOverlay {
     this.mesh.count = 0;
     if (!facilities || !sites) return;
     const matrix = new T.Matrix4(),
-      colors = {
-        school: 0xffca69,
-        clinic: 0x62dced,
-        fire: 0xff6856,
-        police: 0x8789ff,
-        park: 0x68df85,
-      };
+      colors = themePalette().service;
     for (const f of Object.values(facilities)) {
       const [x, z] = coords(f.site, this.size);
       matrix.makeTranslation(

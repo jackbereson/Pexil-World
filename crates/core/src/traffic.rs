@@ -270,6 +270,11 @@ impl Traffic {
     // Resolve each junction using occupancy at the start of the tick. Only
     // reserve an exit if its first cell is free. Advance all lanes afterwards.
     pub fn step(&mut self, tick: u32, trips: &mut [Trip], arrivals: &mut Vec<usize>) {
+        self.step_with_road_conditions(tick, trips, arrivals, 0);
+    }
+    /// Weather increases travel time by holding lane movement at a deterministic
+    /// cadence. Junction reservations, route drains and vehicle IDs stay intact.
+    pub fn step_with_road_conditions(&mut self, tick: u32, trips: &mut [Trip], arrivals: &mut Vec<usize>, delay: u32) {
         let mut replan_budget = 16;
         let mut alternate = Vec::new();
         let n = self.net.nodes.len();
@@ -450,15 +455,19 @@ impl Traffic {
                 if lane.slots[last] != EMPTY {
                     self.stopped += 1
                 }
-                for i in (0..last).rev() {
-                    if lane.slots[i] == EMPTY {
-                        continue;
+                if delay == 0 || !tick.wrapping_add(edge as u32).is_multiple_of(delay) {
+                    for i in (0..last).rev() {
+                        if lane.slots[i] == EMPTY {
+                            continue;
+                        }
+                        if lane.slots[i + 1] == EMPTY {
+                            lane.slots.swap(i, i + 1)
+                        } else {
+                            self.stopped += 1
+                        }
                     }
-                    if lane.slots[i + 1] == EMPTY {
-                        lane.slots.swap(i, i + 1)
-                    } else {
-                        self.stopped += 1
-                    }
+                } else {
+                    self.stopped += lane.load as usize - usize::from(lane.slots[last] != EMPTY);
                 }
             }
             if lane.incoming != EMPTY {

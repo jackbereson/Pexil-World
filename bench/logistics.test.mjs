@@ -93,6 +93,26 @@ function conserve(city, report) {
   );
 }
 
+test("construction shortfall counts stock and materials in transit in both reports", () => {
+  const run = residents({ size: 12, count: 0, seed: 1842, kinds: new Int8Array(144).fill(-1) });
+  const area = { id: "west", name: "West", polygon: rectangle(-250, -150, 0, 200) };
+  run.command({ command: "initialize", id: "stock", founded: false,
+    levels: Array(144).fill(1), locks: Array(144).fill(false) });
+  run.command({ command: "found", name: "Stock", budget: 1500000, area });
+  approve(run, directive(area, "residential", 60, { starter_jobs: 16 }));
+  for (let day = 0; day < 12; day++) run.advance(view, true, 3600);
+  const before = run.command({ command: "state" });
+  approve(run, directive(area, "utility", 10000, { budget: 500000 }));
+  const city = run.command({ command: "state" });
+  const deficit = Math.ceil(city.plans.at(-1).cost / 100) - before.economy.materials;
+  assert(deficit > 0);
+  assert.equal(city.construction_shortfall, deficit);
+  run.advance(view, false, 60);
+  const report = run.command({ command: "ui_state" });
+  assert(report.economy.materials < before.economy.materials);
+  assert.equal(report.construction_shortfall, deficit);
+});
+
 test("M3: staffed production, warehouse shipments, route closure, delivery recovery and conserved goods", () => {
   const size = 12,
     kinds = new Int8Array(size * size).fill(-1);

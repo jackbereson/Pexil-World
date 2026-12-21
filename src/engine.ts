@@ -2,6 +2,7 @@
 // allocates, or transfer an instance's backing memory to another worker.
 type Engine = {
   memory: WebAssembly.Memory;
+  natural_sample(seed: number, x: number, z: number, zone: number): number;
   seed_for(id: number, seed: number): number;
   make_lot(
     id: number,
@@ -21,6 +22,12 @@ type Engine = {
     step: number,
     omitStreets: boolean,
   ): number;
+  plot_streetscape(kind: number, levels: number, variant: number, seed: number, x: number, y: number, step: number, omitStreets: boolean, role: number, tier: number, outdoorPlanting: boolean, destruction: number): number;
+  deck_begin(step: number): void;
+  deck_piece(kind: number, x: number, y: number, span: number, transpose: boolean): void;
+  deck_finish(): number;
+  fractures_ptr(): number;
+  fractures_len(): number;
   positions_ptr(): number;
   normals_ptr(): number;
   indices_ptr(): number;
@@ -35,6 +42,7 @@ type Engine = {
   snapshot_ptr(length: number): number;
   snapshot_load(size: number, count: number): number;
   population_report(): number;
+  event_alert_revision(): number;
   command_ptr(length: number): number;
   management_command(): number;
   road_draining(): number;
@@ -42,6 +50,8 @@ type Engine = {
   kinds_ptr(size: number): number;
   apply_lots(): number;
   init_population(count: number, seed: number, size: number): void;
+  set_building_damage(enabled: boolean): void;
+  set_profile_rules(frequency: number, severity: number, support: number, wear: number, disasters: boolean, incidents: boolean, eventGroups: number): void;
   tick_population(x: number, y: number, w: number, h: number): number;
   tick_motion(x: number, y: number, w: number, h: number): number;
   vehicles_ptr(): number;

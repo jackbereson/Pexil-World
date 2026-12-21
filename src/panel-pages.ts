@@ -35,6 +35,7 @@ const atomic = [
   ".metrics > div",
   ".selected-template",
   ".capacity-templates",
+  ".finance-amount-control",
   ".row",
   ".panel-subheading",
   ".section-tabs",
@@ -78,6 +79,20 @@ export function revealPanelElement(element: HTMLElement) {
 export function isOnPanelPage(element: HTMLElement) {
   const panel = element.closest<HTMLElement>(".page-panel");
   return panel ? (controllers.get(panel)?.contains(element) ?? false) : false;
+}
+
+/** A continuous panel keeps all controls reachable without navigation clicks. */
+export function installScrollablePanel(panel: HTMLElement) {
+  panel.classList.add("page-panel", "continuous-panel");
+  controllers.set(panel, {
+    reset: () => { panel.scrollTop = 0; },
+    reveal: (element) => {
+      if (!element.getClientRects().length) return false;
+      element.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return true;
+    },
+    contains: (element) => element.getClientRects().length > 0,
+  });
 }
 
 /** Paginate complete DOM controls, retaining their original state and event handlers. */

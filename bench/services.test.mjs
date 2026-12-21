@@ -152,4 +152,6 @@ test("M5: staffed safety dispatch uses actual road travel and records response o
     ),
   );
   assert(city.services.safety_resolved > 0);
+  const resolved = city.services.incidents.find((i) => i.status === "resolved");
+  assert.equal(city.world_events.events.find(e => e.id === `incident-${resolved.id}`).phase, "resolved");
 });

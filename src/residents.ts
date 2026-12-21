@@ -206,10 +206,14 @@ export function residents(
     (view: View = [44, 44, 240, 145], heat = false) => sample(view, heat, true),
     {
       inspect: (view: View, heat: boolean) => sample(view, heat, false),
-      advance: (view: View, heat: boolean, ticks: number) => {
-        for (let i = 0; i < ticks; i++) engine.tick_population(...view);
+      advance: (view: View, heat: boolean, ticks: number, stop?: () => boolean) => {
+        for (let i = 0; i < ticks; i++) {
+          engine.tick_population(...view);
+          if (stop?.()) break;
+        }
         return sample(view, heat, false);
       },
+      eventAlertRevision: () => engine.event_alert_revision(),
       advanceMotion: (view: View, ticks: number) => {
         for (let i = 0; i < ticks; i++) engine.tick_motion(...view);
         return sample(view, false, false);
@@ -221,6 +225,8 @@ export function residents(
         return new Uint8Array(engine.memory.buffer, address, length).slice();
       },
       applyRoads,
+      setBuildingDamage: (enabled: boolean) => engine.set_building_damage(enabled),
+      setProfileRules: (rules: import("./profile-rules").SimulationRules) => engine.set_profile_rules(rules.frequency, rules.severity, rules.support, rules.wear, rules.disasters, rules.incidents, rules.eventGroups),
       command: (command: object) => {
         const bytes = new TextEncoder().encode(JSON.stringify(command));
         const address = engine.command_ptr(bytes.length);
@@ -284,4 +290,5 @@ export type Report = PopulationSample & {
   warmup: number;
   motion?: MotionReport | null;
   motionReset?: boolean;
+  criticalEvent?: boolean;
 };

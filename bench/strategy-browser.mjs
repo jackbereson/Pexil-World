@@ -1,4 +1,4 @@
-import { clickTool } from "./planning-tools.mjs";
+import { clickControl, clickTool, revealControl, exportBackup, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -16,7 +16,7 @@ try {
   });
   await p.goto("http://localhost:5194/?mode=planning&size=12");
   await p.waitForSelector("#foundSettlement");
-  await p.click("#planPause");
+  await toggleSimulation(p);
   await p.click("#foundSettlement");
   await p.waitForSelector("#directiveForm");
   await p.fill("#directiveTarget", "48");
@@ -24,12 +24,19 @@ try {
   await p.click("#assessDirective");
   await p.waitForSelector("#proposalReview");
   await p.click("#approveProposal");
+  await p.waitForSelector("#portfolio");
   for (let i = 0; i < 12; i++) {
+    const before = await p.locator("#calendar").textContent();
     await p.click("#nextDay");
+    await p.waitForFunction(
+      (previous) =>
+        document.querySelector("#calendar").textContent !== previous,
+      before,
+    );
     await p.waitForFunction(
       () =>
         !document.querySelector("#nextDay").disabled &&
-        document.querySelector("#nextDay").textContent === "Skip day",
+        document.querySelector("#nextDayText").textContent.trim() === "Skip day",
     );
   }
   await clickTool(p, "financeTool");
@@ -40,31 +47,40 @@ try {
   await p.click("#policyTab");
   await p.fill("#taxRate", "20");
   await p.fill("#rentCap", "10");
-  await p.click("#applyPolicy");
+  await clickControl(p, "#applyPolicy");
   await p.waitForFunction(
     () =>
       !document.querySelector("#applyPolicy").disabled &&
       document.querySelector("#taxRate").value === "20",
   );
   await p.click("#budgetTab");
-  await p.fill("#loanAmount", "25000");
-  await p.click("#borrowLoan");
+  const loan = await revealControl(p, "#loanAmount");
+  assert.equal(await loan.getAttribute("max"), "200000");
+  await loan.press("End");
+  assert.equal(await loan.inputValue(), "200000");
+  await loan.fill("25000");
+  await clickControl(p, "#borrowLoan");
   await p.waitForFunction(() =>
     document.querySelector("#financeMetrics").textContent.includes("25,000"),
   );
-  await p.fill("#loanAmount", "10000");
-  await p.click("#repayLoan");
+  const repayment = await revealControl(p, "#repayAmount");
+  assert.equal(await repayment.getAttribute("max"), "25000");
+  await repayment.press("End");
+  assert.equal(await repayment.inputValue(), "25000");
+  await repayment.fill("10000");
+  await clickControl(p, "#repayLoan");
   await p.waitForFunction(() =>
     document.querySelector("#financeMetrics").textContent.includes("15,000"),
   );
   await p.screenshot({ path: "bench/m6-finance.png" });
   const [download] = await Promise.all([
     p.waitForEvent("download"),
-    p.click("#planSave"),
+    exportBackup(p),
   ]);
   const data = JSON.parse(await fs.readFile(await download.path(), "utf8"));
-  await p.fill("#loanAmount", "1000");
-  await p.click("#repayLoan");
+  assert.equal(await repayment.getAttribute("max"), "15000");
+  await (await revealControl(p, "#repayAmount")).fill("1000");
+  await clickControl(p, "#repayLoan");
   await p.waitForFunction(() =>
     document.querySelector("#financeMetrics").textContent.includes("14,000"),
   );

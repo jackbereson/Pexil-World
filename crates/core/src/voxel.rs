@@ -25,6 +25,12 @@ pub const BEACON: u8 = 23;
 pub const SOLAR: u8 = 24;
 pub const BLUE: u8 = 25;
 pub const WHITE: u8 = 26;
+pub const NATIVE_GROUND: u8 = 37;
+pub const NATIVE_SHADE: u8 = 38;
+pub const NATIVE_LIGHT: u8 = 39;
+pub const NATIVE_STONE: u8 = 40;
+pub const PAVING: u8 = 41;
+pub const PAVING_JOINT: u8 = 42;
 
 // Grid coordinates use z for elevation. The renderer swaps y/z at mesh export.
 #[derive(Default)]
@@ -34,15 +40,124 @@ pub struct Grid {
     pub side: usize,
     pub step: usize,
     omit_streets: bool,
+    pub outdoor_planting: bool,
 }
 impl Grid {
     pub fn reset(&mut self, step: usize) {
         self.step = step;
         self.height = 0;
+        self.outdoor_planting = true;
         self.side = 50 / step;
         self.cells
             .resize(self.side * self.side * (86 / step + 1), 0);
         self.cells.fill(0);
+    }
+
+    /// Give undeveloped ground independent material IDs before a building can
+    /// place structural clay, stone, concrete or intentional garden surfaces.
+    pub fn native_ground(&mut self, developed: bool, outdoor_planting: bool) {
+        self.outdoor_planting = outdoor_planting;
+        let layer = self.side * self.side;
+        for (index, cell) in self.cells.iter_mut().take(self.height * layer).enumerate() {
+            *cell = match *cell {
+                SAND => NATIVE_GROUND,
+                CLAY if index < layer => NATIVE_SHADE,
+                DUST => NATIVE_LIGHT,
+                ROCK if index < layer && developed => NATIVE_GROUND,
+                CLAY | ROCK if developed => 0,
+                CLAY | ROCK => NATIVE_STONE,
+                other => other,
+            };
+        }
+    }
+
+    /// Finish only exposed native voxels. Building-specific slabs, grass,
+    /// equipment, road markings and entrances retain their authored material.
+    /// Role: 0 residential, 1 commercial, 2 industrial, 3 civic, 4 park,
+    /// 5 agriculture, 6 utility/transport, 7 undeveloped terrain.
+    pub fn finish_parcel(&mut self, role: u32, tier: u32) {
+        if role == 7 {
+            return;
+        }
+        let side = self.side;
+        let step = self.step;
+        let layer = side * side;
+        for z in 0..side {
+            for x in 0..side {
+                let index = z * side + x;
+                let px = x * step;
+                let pz = z * step;
+                if !self.omit_streets
+                    && tier > 0
+                    && self.cells[index] == CURB
+                    && (px >= 38 || pz >= 38)
+                {
+                    self.cells[index] = PAVING;
+                }
+                if !self.outdoor_planting && self.cells[index + layer] == LEAF {
+                    self.cells[index + layer] = PAVING;
+                }
+                if !matches!(
+                    self.cells[index],
+                    NATIVE_GROUND | NATIVE_SHADE | NATIVE_LIGHT
+                ) {
+                    continue;
+                }
+                let frontage = (14..=23).contains(&px) && pz >= 28;
+                let nature = matches!(role, 4 | 5);
+                let hard_yard =
+                    matches!(role, 1 | 2 | 3 | 6) && (3..35).contains(&px) && (3..37).contains(&pz);
+                let paving = frontage
+                    || hard_yard
+                    || (!nature && (tier >= 2 || tier == 1 && px < 38 && pz < 38));
+                if paving {
+                    self.cells[index] = if tier >= 2 && (px % 7 < step || pz % 7 < step) {
+                        PAVING_JOINT
+                    } else if role == 2 && tier < 2 {
+                        GREY
+                    } else {
+                        PAVING
+                    };
+                }
+            }
+        }
+        // Furnish only clear ground inside the buildable pad. Authored
+        // buildings, entrances and operational equipment take precedence.
+        if tier >= 1 && matches!(role, 0 | 1 | 3 | 4) && self.outdoor_planting {
+            for (x, z) in [(5, 5), (29, 5), (5, 29), (29, 29)] {
+                if self.open_yard(x, z, 5, 5) {
+                    self.fill(x, z, 1, 5, 5, 1, CURB);
+                    self.fill(x + 1, z + 1, 2, 3, 3, 1, LEAF);
+                    self.fill(x + 2, z + 2, 3, 1, 1, 3, RUST);
+                    self.fill(x + 1, z + 1, 6, 3, 3, 2, LEAF);
+                    self.fill(x + 2, z + 2, 8, 2, 2, 1, LIME);
+                }
+            }
+        }
+        if tier >= 1 && role == 2 {
+            for x in [5, 12, 25, 32] {
+                if self.open_yard(x, 29, 2, 5) {
+                    self.fill(x, 29, 1, 1, 5, 1, PAINT);
+                }
+            }
+        }
+    }
+
+    fn open_yard(&self, x: usize, z: usize, width: usize, depth: usize) -> bool {
+        let layer = self.side * self.side;
+        for row in z / self.step..(z + depth).div_ceil(self.step) {
+            for col in x / self.step..(x + width).div_ceil(self.step) {
+                let index = row * self.side + col;
+                if !matches!(
+                    self.cells[index],
+                    NATIVE_GROUND | NATIVE_SHADE | NATIVE_LIGHT | PAVING | PAVING_JOINT
+                ) || (1..self.height).any(|h| self.cells[index + h * layer] != 0)
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
     #[allow(clippy::too_many_arguments)]
     pub fn fill(&mut self, x: usize, y: usize, z: usize, w: usize, d: usize, h: usize, c: u8) {

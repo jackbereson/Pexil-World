@@ -2,11 +2,7 @@ import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { layoutStyles } from "../src/urban-layout.ts";
-import {
-  clickControl,
-  revealControl,
-  chooseControl,
-} from "./planning-tools.mjs";
+import { clickControl, revealControl, chooseControl, exportBackup } from "./planning-tools.mjs";
 const browser = await chromium.launch({
   channel: "chrome",
   args: ["--enable-unsafe-swiftshader"],
@@ -46,7 +42,7 @@ try {
   const save = async () => {
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      page.click("#save"),
+      exportBackup(page, "save"),
     ]);
     return JSON.parse(await fs.readFile(await download.path(), "utf8"));
   };

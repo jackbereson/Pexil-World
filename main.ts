@@ -1,10 +1,37 @@
-import { cityAdvice, type Advice } from "./src/advisor.ts";
-import { RegionalMap, type Campaign, type MapScale } from "./src/campaign";
+import { stationDeck } from "./src/universal-map/station-deck";
+import { celestial, objectById } from "./src/universal-map/catalog";
+import { cityAdvice, missingEmergencyService, type Advice } from "./src/advisor.ts";
+import { BuildQueue, projectLabel } from "./src/build-queue";
+import { connectGameMenu } from "./src/game-menu";
+import { activeProfile, storeProfileProject } from "./src/profiles";
+import { formatMoney } from "./src/money";
+import { normalizeRules, simulationRules } from "./src/profile-rules";
+import { themePalette } from "./src/theme";
+import {
+  buildingDamageEnabled,
+  isAdvisorMinimized,
+  renderResolution,
+  setAdvisorMinimizedPreference,
+  setBuildingDamagePreference,
+} from "./src/game-settings";
+import type {
+  UrbanAdvisorContext,
+  UrbanGrowthMode,
+} from "./src/advisor-urban.ts";
+import { development, worldName, type Campaign, type MapScale } from "./src/campaign";
+import { nativeFallback, finishTier } from "./src/surface-materials.ts";
+import { UniversalMap } from "./src/universal-map/map";
+import type { GeometrySeed } from "./src/geometry";
+import { fleetControls, layers, sectorReport, type GalaxyLayer } from "./src/universal-map/galaxy-layers";
+import { signatureName } from "./src/universal-map/galaxy";
+import { bodies, knownSystems, isGenerated, observationBody, materialFor, bodyInfo, minimumZoom, geographicAnchor, bodyView, isMapScale, mapLevelNames, validUniversalView, type BodyId, type UniversalView } from "./src/universal-map/catalog";
+import { NaturalLand, compactSurvey } from "./src/nature";
 import { TerrainOverlay } from "./src/terrain";
 import { ConstructionOverlay } from "./src/construction";
 import { buildingIssues, type BuildingIssue } from "./src/building-status";
 import {
   PlacementOverlay,
+  MaintenanceRangeOverlay,
   placementRules,
   type PlacementMode,
 } from "./src/placement-preview";
@@ -39,6 +66,7 @@ import {
 import {
   layoutStyles,
   layoutThumbnail,
+  repaintThemeThumbnails,
   type LayoutCandidate,
   type LayoutSettings,
   type ExpansionSuggestion,
@@ -48,7 +76,7 @@ import {
 import { roadEditor } from "./src/road-editor";
 import { installOptionGrid, setOptionValue } from "./src/option-grid";
 import {
-  installPanelPages,
+  installScrollablePanel,
   resetPanelPages,
   revealPanelElement,
   isOnPanelPage,
@@ -58,7 +86,7 @@ import { Population } from "./src/population";
 import { monitor } from "./src/monitor";
 import { traffic } from "./traffic";
 import { streets } from "./src/streets";
-import { transit } from "./src/transit";
+import { transit, specialtyRouteOverlay } from "./src/transit";
 import "@fontsource/space-grotesk/latin-700.css";
 import "@fontsource/ibm-plex-mono/latin-600.css";
 import "./style.css";
@@ -66,9 +94,11 @@ import {
   types,
   sizes,
   districtLot,
+  eraLot,
   firstComplex,
   footprint,
   intact,
+  intactCampusGroups,
   placeDistricts,
   seedFor,
   cameraBounds,
@@ -76,12 +106,30 @@ import {
   coords,
   type Lot,
 } from "./src/world";
-import { environment } from "./src/lighting";
+import { architectures, architectureCategories, architectureRole, architectureImage, commissionedArchitectureDetails, renderArchitectureCatalog, refreshArchitectureRequirementStatuses, validArchitectureSelection, validCampusSelection, architectureEra, eras, architectureLevels, architectureParcelCount, architectureFootprint, architectureStyles, architectureAllowed, styledArchitecture, civicArchitecture, type Architecture, type ArchitectureStyle, type Era } from "./src/architectures";
+import { aimCityCamera, cityRenderer, environment } from "./src/lighting";
 import { TileCache } from "./src/tiles";
+import {
+  installRandomName,
+  installSlider,
+  setSliderBounds,
+  setSliderValue,
+} from "./src/form-controls";
+import { cityNeeds, planForAdvice, recommendedRepairDistrict, recommendedService, recommendedUtility, type QuickPlan } from "./src/overview";
+import { EventCenter, isWeather, type WorldEvent } from "./src/world-events";
+import { DebrisEffects, FireEffects, IndustrialExplosionEffects, WeatherEffects } from "./src/city-effects";
+import { StructuralDestructionEffects } from "./src/destruction-effects";
 const el = (id: string) => document.getElementById(id) as HTMLInputElement;
-document.querySelectorAll("select").forEach(installOptionGrid);
+document
+  .querySelectorAll<HTMLInputElement>('input[type="range"]')
+  .forEach((input) => {
+    if (!["density", "limit", "floor"].includes(input.id)) installSlider(input);
+  });
+for (const id of ["settlementName", "regionName", "areaName"])
+  installRandomName(el(id), id === "areaName");
+document.querySelectorAll<HTMLSelectElement>("select:not([data-native-select])").forEach(installOptionGrid);
 for (const id of ["planningPanel", "regionalPanel", "roadPanel", "edit"])
-  installPanelPages(el(id));
+  installScrollablePanel(el(id));
 function uiIconPath(name: string) {
   return "/ui-icons/" + name + ".png";
 }
@@ -106,8 +154,12 @@ function renderMetricCards(id: string, metrics: MetricCard[]) {
       const card = document.createElement("div");
       const amount = document.createElement("strong");
       const caption = document.createElement("small");
-      amount.textContent =
-        typeof value === "number" ? value.toLocaleString() : value;
+      if (typeof value === "number" && (id === "financeMetrics" || icon === "treasury" || icon === "finance")) {
+        amount.textContent = formatMoney(value);
+        amount.title = value.toLocaleString();
+      } else {
+        amount.textContent = typeof value === "number" ? value.toLocaleString() : value;
+      }
       caption.textContent = label;
       card.append(makeUiIcon(icon), amount, caption);
       return card;
@@ -122,24 +174,36 @@ document
   .querySelectorAll("button[title]")
   .forEach((b) => b.setAttribute("aria-label", b.getAttribute("title")!));
 const canvas = document.querySelector("canvas")!;
-const renderer = new T.WebGLRenderer({ canvas, preserveDrawingBuffer: true });
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = T.BasicShadowMap;
-renderer.shadowMap.autoUpdate = false;
+const renderer = cityRenderer(canvas);
 const scene = new T.Scene(),
   cam = new T.OrthographicCamera(-1, 1, 1, -1, 1, 2500);
 const sizeParam = Number(new URLSearchParams(location.search).get("size"));
 const size = sizes.find((n) => n === sizeParam) ?? 12;
 const bounds = cameraBounds(size);
-const { material, sky, sun, evening, undeveloped } = environment(scene, size);
+const { material, sky, sun, evening, wetWeather, rainTime, undeveloped, ground: desertPlane } = environment(scene, size);
+let citySurroundings:T.Group|undefined;
+function setSurroundings(group?:T.Group){
+  citySurroundings?.removeFromParent();
+  citySurroundings=group;
+  desertPlane.visible=!group;
+  if(group)scene.add(group);
+}
 const cityGeometry = new T.Group();
 scene.add(cityGeometry);
+const fireEffects = new FireEffects(cityGeometry);
+const weatherEffects = new WeatherEffects(scene);
+const debrisEffects = new DebrisEffects(cityGeometry);
+const industrialExplosionEffects = new IndustrialExplosionEffects(cityGeometry);
+const structuralDestruction = new StructuralDestructionEffects(cityGeometry, () => draw());
 const animate = traffic(cityGeometry, size);
 const infrastructureGeometry = new T.Group();
 cityGeometry.add(infrastructureGeometry);
 const tiles = new TileCache(cityGeometry, material, size);
+let lastStreamingShadow = 0;
+let streamingShadowDirty = false;
 const streetArt = streets(infrastructureGeometry, size);
 const transport = transit(infrastructureGeometry, size);
+const showSpecialtyRoutes = specialtyRouteOverlay(cityGeometry);
 function rebuildStreets() {
   streetArt.rebuild(tiles.active, state.lots);
   transport.rebuild(tiles.active, state.lots);
@@ -160,6 +224,8 @@ const population = new Population(
     ? count
     : 0,
   size,
+  buildingDamageEnabled(),
+  { ...simulationRules(normalizeRules(activeProfile?.profile.rules)), criticalPause: !!activeProfile && normalizeRules(activeProfile.profile.rules).criticalPause },
 );
 const reportFrame = monitor(renderer, tiles, size, population);
 for (const side of sizes) {
@@ -197,7 +263,7 @@ type CityView = {
 let state = {
   version: 1,
   roads: [] as number[],
-  seed: 1842,
+  seed: activeProfile?.profile.seed ?? 1842,
   density: 86,
   limit: 5,
   zoom: 3,
@@ -205,13 +271,15 @@ let state = {
   y: 12,
   time: new URLSearchParams(location.search).get("time") === "night" ? 2 : 0,
   seconds: 0,
-  paused: false,
+  paused: activeProfile?.profile.rules?.initialSpeed === 0,
   lots: [] as Lot[],
   planning: initialPlanning(size, emptyStart),
   campaignViews: {} as Record<string, CityView>,
   mapScale: "city" as MapScale,
   regionSite: "neon-bay",
+  universeView: undefined as UniversalView | undefined,
   sandboxPreset: undefined as string | undefined,
+  sandboxEra: undefined as Era | undefined,
 };
 const roadTool = roadEditor(
   size,
@@ -266,8 +334,12 @@ function light() {
   times.forEach((id, i) => el(id).classList.toggle("active", i === t));
   renderer.shadowMap.needsUpdate = true;
 }
+type CityLanding = import("./src/universal-map/map").Landing;
+let arrival: (CityLanding & {start:number}) | undefined;
 const levels = [0.55, 0.75, 1, 1.5, 2, 3, 4];
+let cityZoomMotion: { from: number; to: number; started: number; value: number } | undefined;
 let following = false;
+let projectAnchor: T.Vector3 | undefined;
 let trackedCar = -1;
 let trackedShipment: number | null = null;
 el("rail").hidden = !population.count;
@@ -305,6 +377,7 @@ let targetWidth = 0,
   initialBacklog = 0;
 function draw() {
   if (state.mapScale !== "city" && campaign) {
+    eventCenter.hide();
     updatePlanningView();
     void pollManagement();
     void pollCampaign();
@@ -370,13 +443,20 @@ function draw() {
       T.MathUtils.lerp(old?.rz ?? motion.rz, motion.rz, a) - motion.ry,
     );
   }
-  const zoom =
-    levels[state.zoom] * (managed?.terrain && state.zoom === 0 ? 0.62 : 1);
+  const destination = levels[state.zoom] * (managed?.terrain && state.zoom === 0 ? 0.62 : 1);
+  const zoom = cityZoomMotion?.value ?? destination;
+  naturalLand.focus(state.x,state.y,zoom);
   const W = canvas.width,
     H = canvas.height;
-  unit = zoom * Math.SQRT2 * (W < 660 ? 0.5 : W > 1680 ? 1.5 : 1);
+  const pixelScale = Math.SQRT2 * (W < 660 ? 0.5 : W > 1680 ? 1.5 : 1);
+  unit = zoom * pixelScale;
   const w = W / unit / 2,
     h = H / unit / 2;
+  // During expansion plan the destination once. Shrinking still needs the
+  // outer plots until they have actually left the current frustum.
+  const plannedUnit = Math.min(zoom, destination) * pixelScale;
+  const plannedWidth = W / plannedUnit / 2;
+  const plannedHeight = H / plannedUnit / 2;
   cityGeometry.visible =
     !state.planning.undeveloped ||
     !!managed?.serviced.length ||
@@ -386,32 +466,40 @@ function draw() {
   undeveloped.value = Number(state.planning.undeveloped);
   if (
     cityGeometry.visible &&
-    tiles.update({ ...state, sparse: state.planning.undeveloped }, w, h)
+    tiles.update({ ...state, sparse: state.planning.undeveloped, surface: currentSurface(), surveyCells: managed?.terrain?.cells }, plannedWidth, plannedHeight)
   ) {
-    rebuildStreets();
+    if (tiles.membershipChanged) rebuildStreets();
     const dx = Math.round(state.x / 100) * 100 - sun.target.position.x;
     const dz = Math.round(state.y / 100) * 100 - sun.target.position.z;
     sun.position.x += dx;
     sun.position.z += dz;
     sun.target.position.x += dx;
     sun.target.position.z += dz;
+    // Keep the existing shadow texture during bursts of geometry uploads.
+    // Always refresh on the final batch and when moving the light frustum.
+    streamingShadowDirty = true;
+    if (dx || dz) lastStreamingShadow = -Infinity;
+  }
+  if (streamingShadowDirty && (!tiles.pending || performance.now() - lastStreamingShadow > 160)) {
+    streamingShadowDirty = false;
     renderer.shadowMap.needsUpdate = true;
+    lastStreamingShadow = performance.now();
   }
   // Plan against the destination frustum immediately. Expand the visible
   // frustum with the incoming rings rather than exposing empty terrain.
-  if (targetWidth !== w) {
+  if (targetWidth !== plannedWidth) {
     fromWidth = displayWidth || w;
-    targetWidth = w;
+    targetWidth = plannedWidth;
     initialBacklog = tiles.pending;
   }
-  if (w > fromWidth && initialBacklog > 70 && tiles.pending) {
+  if (plannedWidth > fromWidth && initialBacklog > 70 && tiles.pending) {
     const progress = Math.max(
       0.035,
       Math.min(1, (1 - tiles.pending / initialBacklog) * 1.15),
     );
     displayWidth = Math.max(
       displayWidth,
-      fromWidth + (w - fromWidth) * progress,
+      Math.min(w, fromWidth + (plannedWidth - fromWidth) * progress),
     );
   } else {
     displayWidth = w;
@@ -419,25 +507,33 @@ function draw() {
   }
   const displayHeight = (h * displayWidth) / w;
   unit = W / (2 * displayWidth);
-  const panelOffset =
+  let panelOffset =
     planningMode && innerWidth > 760 && !el("planningPanel").hidden
       ? -(el("planningPanel").offsetWidth + 14) / (2 * unit)
       : 0;
+  let verticalOffset=0;
+  if (planningMode && innerWidth <= 900 && projectAnchor && panelCollapsed) {
+    const top = el("pexiAdvisor").getBoundingClientRect().bottom;
+    const bottom = el("planningRail").getBoundingClientRect().top || innerHeight;
+    verticalOffset = Math.max(0, (top + bottom) / innerHeight - 1) * displayHeight;
+  }
+  if(arrival && state.mapScale==="city"){
+    const blend=1-T.MathUtils.smoothstep(performance.now()-arrival.start,220,700);
+    const dx=arrival.x-state.x,dy=arrival.y-state.y;
+    const sin=490/Math.hypot(490,600,600);
+    panelOffset=T.MathUtils.lerp(panelOffset,(.5-arrival.u)*W/unit+(dx-dy)/Math.SQRT2,blend);
+    verticalOffset=((arrival.v-.5)*H/unit-(dx+dy)*sin/Math.SQRT2)*blend;
+    if(!blend)arrival=undefined;
+  }
   Object.assign(cam, {
     left: -displayWidth + panelOffset,
     right: displayWidth + panelOffset,
-    top: displayHeight,
-    bottom: -displayHeight,
+    top: displayHeight+verticalOffset,
+    bottom: -displayHeight+verticalOffset,
   });
   const distance = managed?.terrain ? Math.max(600, displayHeight * 1.25) : 600;
   cam.far = managed?.terrain ? distance * 5 : 2500;
-  cam.position.set(
-    state.x + distance,
-    (490 / 600) * distance,
-    state.y + distance,
-  );
-  cam.lookAt(state.x, 0, state.y);
-  cam.updateProjectionMatrix();
+  aimCityCamera(cam, state.x, state.y, distance);
   population.setCamera(state.x, state.y, displayWidth, displayHeight);
   animate(
     state.seconds,
@@ -464,16 +560,16 @@ function draw() {
     following && !roadFollow,
   );
   roadTool.update();
-  if (planningMode) {
-    const tick = r?.tick ?? 0;
-    const priorTick = population.priorReport?.tick ?? tick;
-    const visualTick = state.paused
+  const tick = r?.tick ?? 0;
+  const priorTick = population.priorReport?.tick ?? tick;
+  const visualTick = state.paused
       ? tick
       : T.MathUtils.lerp(
           Math.min(tick, priorTick),
           tick,
           Math.min(1, (performance.now() - population.received) / 100),
         );
+  if (planningMode) {
     const construction = constructionOverlay.update(
       visualTick,
       state.x,
@@ -490,8 +586,36 @@ function draw() {
   }
   updatePlacementPreview();
   updateBuildingStatuses();
+  positionProjectPin();
+  const fireVisuals = fireEffects.update(planningMode ? managed?.world_events : undefined, tiles.active, population.latest?.tick ?? 0, state.seconds, managed?.id ?? "");
+  canvas.dataset.fireFlames = String(fireVisuals.flames);
+  canvas.dataset.fireSmoke = String(fireVisuals.smoke);
+  canvas.dataset.fireSparks = String(fireVisuals.sparks);
+  canvas.dataset.fireIgnition = String(fireVisuals.ignition);
+  canvas.dataset.damageBursts = String(fireVisuals.bursts);
+  const weatherVisuals = weatherEffects.update(planningMode ? managed?.world_events : undefined, distance, innerWidth, innerHeight, innerWidth / W, state.seconds);
+  canvas.dataset.weather = weatherVisuals.condition;
+  canvas.dataset.weatherParticles = String(weatherVisuals.particles);
+  canvas.dataset.weatherMotionTime = String(weatherVisuals.motionTime);
+  canvas.dataset.weatherLightning = String(weatherVisuals.lightning);
+  wetWeather.value = weatherVisuals.wetness;
+  rainTime.value = weatherVisuals.motionTime;
+  const debris = debrisEffects.update(planningMode ? managed?.world_events : undefined, tiles.active, visualTick);
+  canvas.dataset.disasterDebris = String(debris.count);
+  const physical = structuralDestruction.update(planningMode ? managed?.world_events : undefined, tiles.active, visualTick, managed?.id ?? "");
+  canvas.dataset.destroyedBuildings = String(physical.destroyed);
+  canvas.dataset.explosionDebris = String(physical.moving);
+  canvas.dataset.explosionRubble = String(physical.rubble);
+  canvas.dataset.destructionPhysics = physical.physics;
+  const blast = industrialExplosionEffects.update(planningMode ? managed?.world_events : undefined, tiles.active, visualTick, managed?.id ?? "");
+  canvas.dataset.explosionFireball = String(blast.fireball);
+  canvas.dataset.explosionSmoke = String(blast.smoke);
+  canvas.dataset.explosionSparks = String(blast.sparks);
+  canvas.dataset.explosionShockwave = String(blast.shockwave);
   renderer.render(scene, cam);
-  canvas.dataset.pending = String(tiles.pending + Number(undoPending));
+  weatherEffects.render(renderer);
+  canvas.dataset.pending = String(tiles.pending + Number(undoPending) + Number(!!cityZoomMotion));
+  canvas.dataset.handoff = String(tiles.handoffCount);
   el("export").disabled = tiles.pending > 0;
   reportFrame();
   el("scale").textContent = Math.round(zoom * 50) + "%";
@@ -500,7 +624,11 @@ function draw() {
 }
 function resize() {
   if (state.mapScale !== "city" && campaign) renderRegion();
-  const factor = innerWidth < 2100 ? 1 : 2;
+  const resolution = renderResolution();
+  const factor =
+    resolution === "half" || (resolution === "auto" && innerWidth >= 2100)
+      ? 2
+      : 1;
   renderer.setSize(
     Math.round(innerWidth / factor),
     Math.round(innerHeight / factor),
@@ -512,6 +640,17 @@ window.onresize = resize;
 let selected = -1;
 let busy = false;
 let undoPending = false;
+let profileReady = false;
+let profileSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let profileRevisionKey = "";
+function queueProfileSave() {
+  if (!profileReady || !activeProfile) return;
+  clearTimeout(profileSaveTimer);
+  profileSaveTimer = setTimeout(() => {
+    if (busy) queueProfileSave();
+    else void autosaveProfile();
+  }, 1000);
+}
 function notice(message: string) {
   el("notice").hidden = false;
   el("notice").textContent = message;
@@ -532,19 +671,21 @@ function record(reset = false) {
       : undefined,
   });
   if (history.length > 40) history.shift();
-  el("undo").disabled = false;
+  el("undo").disabled = el("planUndo").disabled = false;
+  queueProfileSave();
 }
 function sync() {
   setUiIcon("playIcon", state.paused ? "play" : "pause");
-  el("seed").value = String(state.seed);
+  setSliderValue(el("seed"), String(state.seed));
   for (const id of ["density", "limit"] as const) {
     el(id).value = String(state[id]);
     el(id + "Text").textContent = state[id] + (id === "density" ? "%" : "");
   }
-  el("undo").disabled = !history.length;
+  el("sandboxEra").value = state.sandboxEra ?? "";
+  el("undo").disabled = el("planUndo").disabled = !history.length;
   light();
 }
-function refresh(reset = false) {
+function refresh(reset = false, previewGeometry: readonly GeometrySeed[] = []) {
   follow(false);
   sync();
   if (reset)
@@ -552,6 +693,7 @@ function refresh(reset = false) {
       .reset(state.lots, state.seed, state.paused, state.roads)
       .catch((error) => notice(String(error)));
   tiles.clear();
+  if (previewGeometry.length) tiles.prime(previewGeometry);
   rebuildStreets();
   resize();
 }
@@ -563,6 +705,7 @@ function generate(seed: number) {
     managed = undefined;
     hasManagedBuildings = false;
     urbanOverlay.set();
+    naturalLand.setLand();
     terrainOverlay.set(null);
     projectOverlay.set([]);
     el("applySandboxLayout").disabled = true;
@@ -575,15 +718,26 @@ function generate(seed: number) {
       if (before !== seed) old.originalSeed ??= seedFor(i, before);
       return old;
     }
-    return districtLot(i, size, state);
+    return state.sandboxEra ? eraLot(i,size,state,state.sandboxEra) : districtLot(i, size, state);
   });
-  placeDistricts(state.lots, size, state);
+  if (!state.sandboxEra) placeDistricts(state.lots, size, state);
   close();
   refresh(true);
 }
 function close() {
   selected = -1;
   el("edit").hidden = true;
+}
+function editGroup(id: number) {
+  const lot = state.lots[id];
+  if (lot.campusAnchor !== undefined && lot.design !== undefined)
+    return architectureFootprint(lot.campusAnchor, size, architectures[lot.design]);
+  return footprint(id, size, lot.kind);
+}
+function targetGroup(id: number, kind: number) {
+  return architectures[kind]?.parcels
+    ? architectureFootprint(state.lots[id].campusAnchor ?? id, size, architectures[kind])
+    : footprint(id, size, kind);
 }
 function panel(i: number) {
   resetPanelPages(el("edit"));
@@ -596,26 +750,25 @@ function panel(i: number) {
     i < 0 ? "City settings" : "Plot " + String(i + 1).padStart(3, "0");
   if (i < 0) return;
   const l = state.lots[i];
-  const group = footprint(i, size, l.kind);
+  const group = editGroup(i);
   if (group.length > 1)
     el("name").textContent = "Plots " + group.map((j) => j + 1).join(" · ");
   for (const option of el("kind").querySelectorAll("option")) {
-    option.disabled =
-      +option.value >= firstComplex &&
-      footprint(i, size, +option.value).some(
-        (j) =>
-          !group.includes(j) &&
-          (state.lots[j].locked ||
-            state.lots[j].kind >= firstComplex ||
-            [11, 12, 18].includes(state.lots[j].kind)),
-      );
+    const target = targetGroup(i, +option.value);
+    option.disabled = !target.length || target.some(
+      (j) => !group.includes(j) &&
+        (state.lots[j].locked ||
+         state.lots[j].campusAnchor !== undefined ||
+         state.lots[j].kind >= firstComplex ||
+         [11, 12, 18].includes(state.lots[j].kind)),
+    );
   }
   el("lock").checked = l.locked;
-  setOptionValue(el("kind"), String(l.kind));
-  el("floor").max = String(l.kind === 1 ? 2 : l.kind === 5 ? 4 : 7);
+  setOptionValue(el("kind"), String(l.design ?? l.kind));
+  el("floor").max = "7";
   el("floor").value = String(l.levels);
   el("floorText").textContent = el("floor").value;
-  el("floorLabel").hidden = ![0, 1, 5].includes(l.kind);
+  el("floorLabel").hidden = l.design !== undefined || ![0, 1, 3, 5].includes(l.kind);
 }
 el("kind").innerHTML = ["Bare rock", ...types]
   .map((v, i) => '<option value="' + (i - 1) + '">' + v + "</option>")
@@ -628,17 +781,31 @@ for (const id of ["kind", "lock", "floor", "reroll"]) {
     if (sandboxPreview) clearSandboxPreview();
     record();
     const l = state.lots[selected];
-    const group = footprint(selected, size, l.kind);
+    const group = editGroup(selected);
     if (id === "lock")
       for (const j of group) state.lots[j].locked = el(id).checked;
     if (id === "floor") l.levels = +el(id).value;
     if (id === "kind" || id === "reroll") {
       const next = id === "kind" ? +el(id).value : (l.kind + 1) % firstComplex;
       if (id === "reroll") l.variant++;
-      const target = footprint(selected, size, next);
-      for (const j of group) if (!target.includes(j)) state.lots[j].kind = 9;
-      for (const j of target) {
-        state.lots[j].kind = next;
+      const target = targetGroup(selected, next);
+      if (!target.length) {
+        busy = false;
+        history.pop();
+        panel(selected);
+        return;
+      }
+      for (const j of group) if (!target.includes(j)) {
+        state.lots[j].kind = 9;
+        delete state.lots[j].design;
+        delete state.lots[j].campusAnchor;
+        delete state.lots[j].campusPart;
+      }
+      for (const [part, j] of target.entries()) {
+        state.lots[j].kind = next >= 30 ? architectures[next].base : next;
+        state.lots[j].design = next >= 30 ? next : undefined;
+        state.lots[j].campusAnchor = architectures[next]?.parcels ? target[0] : undefined;
+        state.lots[j].campusPart = architectures[next]?.parcels ? part : undefined;
         state.lots[j].locked = l.locked;
         if (!group.includes(j)) group.push(j);
       }
@@ -675,6 +842,17 @@ for (const id of ["density", "limit"] as const) {
     panel(-1);
   };
 }
+el("sandboxEra").onchange = () => {
+  record(true);
+  state.sandboxEra = (el("sandboxEra").value || undefined) as Era | undefined;
+  if (state.sandboxEra) {
+    const tier = eras.indexOf(state.sandboxEra);
+    state.limit = [2,4,6,7][tier];
+    state.density = [55,70,82,90][tier];
+  }
+  generate(state.seed);
+  panel(-1);
+};
 on("close", close);
 on("settings", () =>
   !el("edit").hidden && selected < 0 ? close() : panel(-1),
@@ -733,7 +911,7 @@ function newSeed() {
   return Math.floor(Math.random() * 99999999);
 }
 on("dice", () => {
-  el("seed").value = String(newSeed());
+  setSliderValue(el("seed"), String(newSeed()));
 });
 on("generate", () => {
   if (!el("seed").reportValidity()) return;
@@ -750,14 +928,33 @@ times.forEach((id, i) =>
     draw();
   }),
 );
+let deferredExit: string | undefined;
 function zoom(d: number) {
+  deferredExit = undefined;
+  if (d < 0 && state.zoom === 0 && planningMode && managed?.founded) {
+    if (busy) {
+      deferredExit = managed.id;
+      return;
+    }
+    void openRegion("region", false, true);
+    return;
+  }
+  const before = cityZoomMotion?.value ?? levels[state.zoom] * (managed?.terrain && state.zoom === 0 ? 0.62 : 1);
   state.zoom = T.MathUtils.clamp(state.zoom + d, 0, levels.length - 1);
-  draw();
+  const target = levels[state.zoom] * (managed?.terrain && state.zoom === 0 ? 0.62 : 1);
+  if (before !== target) cityZoomMotion = { from: Math.log(before), to: Math.log(target), started: performance.now(), value: before };
+  else cityZoomMotion = undefined;
+  // Coalesce wheel bursts into the next animation frame.
+  el("in").disabled = state.zoom === levels.length - 1;
+  el("out").disabled = !state.zoom;
+  if (cityZoomMotion) canvas.dataset.pending = "1";
+  else draw();
 }
 on("in", () => zoom(1));
 on("out", () => zoom(-1));
 on("home", () => {
   follow(false);
+  cityZoomMotion = undefined;
   state.x = state.y = 12;
   state.zoom = 3;
   close();
@@ -769,8 +966,28 @@ canvas.onwheel = (e) => {
 };
 let drag: number[] | null = null;
 let painting = false;
+const cityTouches = new Map<number, [number, number]>();
+let pinchSpan = 0;
+function touchSpan() {
+  const [a, b] = cityTouches.values();
+  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+function releaseCityTouch(event: PointerEvent) {
+  cityTouches.delete(event.pointerId);
+  if (!cityTouches.size) pinchSpan = 0;
+}
+canvas.addEventListener("lostpointercapture", releaseCityTouch);
 let placementPointer: Point | undefined;
 canvas.onpointerdown = (e) => {
+  if (e.pointerType === "touch" && planningMode && !activeDraftTool && !painting) {
+    canvas.setPointerCapture(e.pointerId);
+    cityTouches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (cityTouches.size >= 2) {
+      drag = null;
+      pinchSpan = Math.max(1, touchSpan());
+      return;
+    }
+  }
   placementPointer = [e.clientX, e.clientY];
   follow(false);
   canvas.setPointerCapture(e.pointerId);
@@ -787,6 +1004,18 @@ canvas.onpointerdown = (e) => {
   drag = [e.clientX, e.clientY, state.x, state.y];
 };
 canvas.onpointermove = (e) => {
+  if (cityTouches.has(e.pointerId)) {
+    cityTouches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinchSpan) {
+      if (cityTouches.size !== 2 || state.mapScale !== "city") return;
+      const span = Math.max(1, touchSpan());
+      if (Math.abs(Math.log(span / pinchSpan)) >= 0.24) {
+        zoom(span > pinchSpan ? 1 : -1);
+        pinchSpan = span;
+      }
+      return;
+    }
+  }
   placementPointer = [e.clientX, e.clientY];
   if (painting) {
     const ground = groundAt(e.clientX, e.clientY);
@@ -814,7 +1043,8 @@ canvas.onpointerleave = () => {
   placementPointer = undefined;
   if (placementMode() && !painting) draw();
 };
-canvas.onpointercancel = () => {
+canvas.onpointercancel = (e) => {
+  releaseCityTouch(e);
   placementPointer = undefined;
   drag = null;
   painting = false;
@@ -826,6 +1056,7 @@ canvas.onpointercancel = () => {
   }
 };
 canvas.onpointerup = (e) => {
+  releaseCityTouch(e);
   if (painting) {
     painting = false;
     if (quickZone || directBuilding) {
@@ -836,6 +1067,12 @@ canvas.onpointerup = (e) => {
   }
   if (drag && Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) < 5) {
     if (planningMode && panelCollapsed) {
+      const ground = groundAt(e.clientX, e.clientY);
+      if (ground) {
+        buildQueue.select();
+        selectMaintenanceRange(projectOverlay.pickLot(...ground));
+        draw();
+      }
       drag = null;
       return;
     }
@@ -889,6 +1126,13 @@ canvas.onpointerup = (e) => {
         updateBoundary();
         updateDraft();
       } else if (ground) {
+        buildQueue.select();
+        const plot = hit?.object.userData.plotId ?? projectOverlay.pickLot(ground.x, ground.z);
+        if (selectMaintenanceRange(plot)) {
+          draw();
+          drag = null;
+          return;
+        }
         const area = state.planning.areas.find(
           (a) => a.polygon && containsArea(a.polygon, ground.x, ground.z),
         );
@@ -959,29 +1203,54 @@ async function hashSnapshot(bytes: Uint8Array) {
     (n) => n.toString(16).padStart(2, "0"),
   ).join("");
 }
+async function captureProject(paused = state.paused) {
+  await managedReady;
+  const snapshot = await population.snapshot();
+  if (snapshot.bytes.length > 135_000_000)
+    throw new Error("Simulation snapshot exceeds the supported size");
+  if (snapshot.management && planningMode) {
+    managed = snapshot.management as ManagedCity;
+    refreshManagement();
+  }
+  rememberCityView();
+  if (regionalMap.visible) state.universeView = regionalMap.view;
+  const rules = activeProfile ? normalizeRules(activeProfile.profile.rules) : undefined;
+  const project = JSON.stringify({
+    ...structuredClone(state),
+    version: 2,
+    paused,
+    speed: gameSpeed,
+    mode: planningMode ? "planning" : "sandbox",
+    profileRules: rules,
+    simulation: {
+      count: snapshot.count,
+      data: encodeSnapshot(snapshot.bytes),
+      hash: await hashSnapshot(snapshot.bytes),
+    },
+  });
+  const city = planningMode ? managed : undefined;
+  return {
+    project,
+    rules,
+    summary: {
+      city: city?.name || (planningMode ? activeProfile?.profile.cityName || "Undeveloped region" : "Sandbox"),
+      residents: snapshot.count,
+      treasury: city?.founded ? city.treasury : undefined,
+      stage: city?.founded ? city.strategy.stage : planningMode ? "Undeveloped" : "Sandbox",
+      tick: snapshot.tick,
+    },
+  };
+}
 async function saveProject() {
+  if (savingProfile) await savingProfile;
   if (busy) return;
   busy = true;
   try {
-    await managedReady;
-    const snapshot = await population.snapshot();
-    if (snapshot.management && planningMode) {
-      managed = snapshot.management as ManagedCity;
-      refreshManagement();
-    }
-    rememberCityView();
-    const city = {
-      ...state,
-      version: 2,
-      mode: planningMode ? "planning" : "sandbox",
-      simulation: {
-        count: snapshot.count,
-        data: encodeSnapshot(snapshot.bytes),
-        hash: await hashSnapshot(snapshot.bytes),
-      },
-    };
+    const { project } = await captureProject(
+      menuPausedSimulation ? false : state.paused,
+    );
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(city)], { type: "application/json" }),
+      new Blob([project], { type: "application/json" }),
     );
     download(url, "json");
     setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1006,10 +1275,11 @@ on("save", () => {
     campaignViews: _views,
     mapScale: _scale,
     regionSite: _site,
+    universeView: _universe,
     ...layout
   } = state;
   const url = URL.createObjectURL(
-    new Blob([JSON.stringify({ ...layout, version: 1 })], {
+    new Blob([JSON.stringify({ ...layout, version: 1, paused: menuPausedSimulation ? false : layout.paused })], {
       type: "application/json",
     }),
   );
@@ -1018,116 +1288,162 @@ on("save", () => {
 });
 el("saveSimulation").onclick = saveProject;
 on("open", () => el("file").click());
+async function restoreProject(project: string, importing = false) {
+  const next: typeof state & {
+    mode?: string;
+    speed?: number;
+    simulation?: { count: number; data: string; hash: string };
+    profileRules?: unknown;
+  } = JSON.parse(project);
+  if (next.roads === undefined) next.roads = [];
+  // Earlier catalog revisions used the Workshop kind for these two warehouses.
+  const migrateWarehouseKinds = (lots: typeof state.lots) => {
+    for (const lot of lots) {
+      if (lot?.kind === 3 && (lot.design === 146 || lot.design === 157)) lot.kind = 10;
+    }
+  };
+  if (Array.isArray(next.lots)) migrateWarehouseKinds(next.lots);
+  next.campaignViews ??= {};
+  if (
+    typeof next.campaignViews !== "object" ||
+    Array.isArray(next.campaignViews)
+  )
+    throw Error("Invalid campaign views");
+  for (const [id, view] of Object.entries(next.campaignViews)) {
+    if (view && Array.isArray(view.lots)) migrateWarehouseKinds(view.lots);
+    if (
+      !view ||
+      view.planning?.cityId !== id ||
+      !validPlanning(view.planning, size) ||
+      !Array.isArray(view.lots) ||
+      view.lots.length !== size * size ||
+      view.lots.some((lot, id) => !lot || !validArchitectureSelection(lot.kind, lot.design) || !validCampusSelection(lot, id, size)) ||
+      !Number.isInteger(view.zoom) ||
+      view.zoom < 0 ||
+      view.zoom > 6 ||
+      ![view.x, view.y].every(
+        (v) => Number.isFinite(v) && v >= bounds.min && v <= bounds.max,
+      )
+    )
+      throw Error("Invalid campaign city view");
+  }
+  next.mapScale = isMapScale(next.mapScale) ? next.mapScale : "city";
+  next.universeView = validUniversalView(next.universeView) ? next.universeView : undefined;
+  next.regionSite ??= "neon-bay";
+  const num = (x: number, a: number, b: number) =>
+    Number.isInteger(x) && x >= a && x <= b;
+  if (
+    ![1, 2].includes(next.version) ||
+    !Number.isFinite(next.seconds) ||
+    typeof next.paused !== "boolean" ||
+    !num(next.seed, 0, 999999999) ||
+    !num(next.zoom, 0, 6) ||
+    !num(next.time, 0, 2) ||
+    !num(next.density, 20, 100) ||
+    !num(next.limit, 1, 7) ||
+    ![next.x, next.y].every(
+      (v) => Number.isFinite(v) && v >= bounds.min && v <= bounds.max,
+    ) ||
+    next.lots.length !== size * size ||
+    !next.lots.every(
+      (l, id) =>
+        num(l.kind, -1, 29) &&
+        validArchitectureSelection(l.kind, l.design) &&
+        validCampusSelection(l, id, size) &&
+        num(l.levels, 1, 7) &&
+        num(l.variant, 0, 1e8) &&
+        typeof l.locked === "boolean" &&
+        (l.originalSeed === undefined ||
+          num(l.originalSeed, 0, 4294967295)) &&
+        (l.urbanYaw === undefined || num(l.urbanYaw, 0, 359)) &&
+        (l.visualCondition === undefined || num(l.visualCondition, 0, 100)) &&
+        (l.visualDestruction === undefined || (Number.isInteger(l.visualDestruction) && num(l.visualDestruction, 0, 3))) &&
+        (l.finish === undefined || num(l.finish, 0, 3)) &&
+        (l.visualVacant === undefined || typeof l.visualVacant === "boolean") &&
+        (l.campusAnchor === undefined || num(l.campusAnchor, 0, size * size - 1)) &&
+        (l.campusPart === undefined || l.design !== undefined && num(l.campusPart, 0, architectureParcelCount(architectures[l.design])-1)) &&
+        ((l.campusPart === undefined) === (l.campusAnchor === undefined)) &&
+        (l.visualBuilding === undefined || typeof l.visualBuilding === "string" && l.visualBuilding.length <= 256),
+    ) ||
+    (next.sandboxPreset !== undefined &&
+      (next.mode !== "sandbox" ||
+        !layoutStyles.some(([style]) => style === next.sandboxPreset))) ||
+    (next.sandboxEra !== undefined && !eras.includes(next.sandboxEra)) ||
+    !roadTool.valid(next.roads) ||
+    !intact(next.lots, size) ||
+    (next.mode !== "planning" && !intactCampusGroups(next.lots, size))
+  )
+    throw Error("Layout validation failed");
+  let bytes: Uint8Array | undefined;
+  let loadedCount = count;
+  if (next.version === 2) {
+    if (
+      !next.simulation ||
+      !num(next.simulation.count, 0, 100000) ||
+      !validPlanning(next.planning, size)
+    )
+      throw Error("Invalid managed city");
+    bytes = decodeSnapshot(next.simulation.data);
+    if ((await hashSnapshot(bytes)) !== next.simulation.hash)
+      throw Error("Invalid snapshot checksum");
+    loadedCount = next.simulation.count;
+  } else next.planning = initialPlanning(size, false);
+  const importedRules = importing && activeProfile && next.profileRules !== undefined
+    ? normalizeRules(next.profileRules) : undefined;
+  await population.reset(
+    next.lots,
+    next.seed,
+    next.paused,
+    next.roads,
+    bytes,
+    loadedCount,
+    importedRules ? { buildingDamage: importedRules.buildingDamage, rules: simulationRules(importedRules) } : undefined,
+  );
+  if (importedRules && activeProfile) {
+    activeProfile.profile.rules = importedRules;
+    advisorMinimized = !importedRules.advisor;
+  }
+  history.length = 0;
+  planningMode = next.mode === "planning";
+  gameSpeed = next.speed === 2 || next.speed === 4 ? next.speed : 1;
+  appliedSpeed = 0;
+  delete next.speed;
+  delete next.simulation;
+  delete next.mode;
+  delete next.profileRules;
+  state = next;
+  cityZoomMotion = undefined;
+  deferredExit=undefined;
+  arrival=undefined;
+  setSurroundings();
+  regionalMap.reset();
+  eventCenter.reset();
+  lastVacancyDay = "";
+  campaign = undefined;
+  close();
+  syncPlanningMode();
+  await initializeManagement(Boolean(bytes));
+  if (state.mapScale !== "city") await openRegion(state.mapScale, true);
+  else syncRegion();
+  updateAreas();
+  refresh();
+}
 el("file").onchange = async () => {
   const file = el("file").files?.[0];
+  if (savingProfile) await savingProfile;
   if (!file || busy) return;
   busy = true;
   try {
-    const next: typeof state & {
-      mode?: string;
-      simulation?: { count: number; data: string; hash: string };
-    } = JSON.parse(await file.text());
-    if (next.roads === undefined) next.roads = [];
-    next.campaignViews ??= {};
-    if (
-      typeof next.campaignViews !== "object" ||
-      Array.isArray(next.campaignViews)
-    )
-      throw Error("Invalid campaign views");
-    for (const [id, view] of Object.entries(next.campaignViews)) {
-      if (
-        !view ||
-        view.planning?.cityId !== id ||
-        !validPlanning(view.planning, size) ||
-        !Array.isArray(view.lots) ||
-        view.lots.length !== size * size ||
-        !Number.isInteger(view.zoom) ||
-        view.zoom < 0 ||
-        view.zoom > 6 ||
-        ![view.x, view.y].every(
-          (v) => Number.isFinite(v) && v >= bounds.min && v <= bounds.max,
-        )
-      )
-        throw Error("Invalid campaign city view");
-    }
-    next.mapScale = ["region", "planet"].includes(next.mapScale)
-      ? next.mapScale
-      : "city";
-    next.regionSite ??= "neon-bay";
-    const num = (x: number, a: number, b: number) =>
-      Number.isInteger(x) && x >= a && x <= b;
-    if (
-      ![1, 2].includes(next.version) ||
-      !Number.isFinite(next.seconds) ||
-      typeof next.paused !== "boolean" ||
-      !num(next.seed, 0, 999999999) ||
-      !num(next.zoom, 0, 6) ||
-      !num(next.time, 0, 2) ||
-      !num(next.density, 20, 100) ||
-      !num(next.limit, 1, 7) ||
-      ![next.x, next.y].every(
-        (v) => Number.isFinite(v) && v >= bounds.min && v <= bounds.max,
-      ) ||
-      next.lots.length !== size * size ||
-      !next.lots.every(
-        (l) =>
-          num(l.kind, -1, types.length - 1) &&
-          num(l.levels, 1, 7) &&
-          num(l.variant, 0, 1e8) &&
-          typeof l.locked === "boolean" &&
-          (l.originalSeed === undefined ||
-            num(l.originalSeed, 0, 4294967295)) &&
-          (l.urbanYaw === undefined || num(l.urbanYaw, 0, 359)),
-      ) ||
-      (next.sandboxPreset !== undefined &&
-        (next.mode !== "sandbox" ||
-          !layoutStyles.some(([style]) => style === next.sandboxPreset))) ||
-      !roadTool.valid(next.roads) ||
-      !intact(next.lots, size)
-    )
-      throw Error();
-    let bytes: Uint8Array | undefined;
-    let loadedCount = count;
-    if (next.version === 2) {
-      if (
-        !next.simulation ||
-        !num(next.simulation.count, 0, 100000) ||
-        !validPlanning(next.planning, size)
-      )
-        throw Error("Invalid managed city");
-      bytes = decodeSnapshot(next.simulation.data);
-      if ((await hashSnapshot(bytes)) !== next.simulation.hash)
-        throw Error("Invalid snapshot checksum");
-      loadedCount = next.simulation.count;
-    } else next.planning = initialPlanning(size, false);
-    await population.reset(
-      next.lots,
-      next.seed,
-      next.paused,
-      next.roads,
-      bytes,
-      loadedCount,
-    );
-    history.length = 0;
-    planningMode = next.mode === "planning";
-    delete next.simulation;
-    delete next.mode;
-    state = next;
-    campaign = undefined;
-    close();
-    syncPlanningMode();
-    await initializeManagement(Boolean(bytes));
-    if (state.mapScale !== "city") await openRegion(state.mapScale);
-    else syncRegion();
-    updateAreas();
-    refresh();
-  } catch {
-    el("notice").hidden = false;
-    el("notice").textContent = "Invalid Pixel City project";
-    setTimeout(() => (el("notice").hidden = true), 2500);
+    await restoreProject(await file.text(), true);
+    menuPausedSimulation = false;
+    (document.getElementById("gameMenu") as HTMLDialogElement).close();
+  } catch (error) {
+    notice("Invalid Pixel City project" + (error instanceof Error && error.message ? " · " + error.message : ""));
+  } finally {
+    busy = false;
+    el("file").value = "";
   }
-  busy = false;
-  el("file").value = "";
+  void autosaveProfile();
 };
 const areaOverlay = new AreaOverlay(scene);
 const projectOverlay = new ProjectOverlay(scene, size);
@@ -1136,6 +1452,10 @@ const placementOverlay = new PlacementOverlay(
   size,
   projectOverlay.streets,
 );
+const maintenanceRangeOverlay = new MaintenanceRangeOverlay(scene, size);
+let selectedMaintenanceRange: { city: string; site: number } | undefined;
+let maintenanceCoverage: { key: string; plots: number[] } | undefined;
+let maintenanceCoverageRequest: string | undefined;
 let statusCity: ManagedCity | undefined;
 let statusIssues = new Map<number, BuildingIssue[]>();
 const statusLabels = new Map<number, HTMLDivElement>();
@@ -1155,6 +1475,19 @@ const constructionOverlay = new ConstructionOverlay(
   projectOverlay.streets,
 );
 const terrainOverlay = new TerrainOverlay(scene, size);
+let natureFrame = 0;
+const naturalLand = new NaturalLand(() => {
+  if (!natureFrame) natureFrame = requestAnimationFrame(() => {
+    natureFrame = 0;
+    canvas.dataset.nature = naturalLand.busy ? "loading" : "ready";
+    if (!naturalLand.busy) {
+      canvas.dataset.trees = String(naturalLand.children.reduce((n,t) => n + t.userData.trees, 0));
+      canvas.dataset.rocks = String(naturalLand.children.reduce((n,t) => n + t.userData.rocks, 0));
+    }
+    if (state.mapScale === "city") draw();
+  });
+});
+scene.add(naturalLand);
 const urbanOverlay = new UrbanOverlay(scene);
 let sandboxPreview:
   | {
@@ -1316,9 +1649,10 @@ let selectedLayout = 0;
 let layoutRequest:
   { directive: Directive; settings: LayoutSettings } | undefined;
 let layoutContext: Partial<LayoutSettings> = {};
+let urbanAdviceFailure: { key: string; message: string } | undefined;
 let masterViewKey = "";
 let reviewResume = false;
-let gameSpeed = 1;
+let gameSpeed = activeProfile?.profile.rules?.initialSpeed || 1;
 let appliedSpeed = 1;
 let acceleratedClock = false;
 function applyGameSpeed() {
@@ -1338,6 +1672,7 @@ function resumeReview() {
 let activeDraftTool: "roads" | "zones" | null = null;
 let quickZone = false;
 let directBuilding = false;
+let selectedArchitecture: Architecture | undefined;
 let freeRoadDraft = false;
 const cityEdge = (1 - size / 2) * pitch;
 const freePlacementArea = {
@@ -1355,6 +1690,7 @@ let draftRoads: number[] = [];
 let draftZone: number[] = [];
 let portfolioOpen = false;
 let panelView: "district" | "build" = "district";
+let expansionFocused = false;
 let activeCategory = "mapToolGroup";
 let catalogOpen = false;
 let panelCollapsed = false;
@@ -1373,7 +1709,10 @@ let observed: Metrics | undefined;
 let lastManagementTick = -60;
 let lastManagementPoll = 0;
 let querying = false;
+let criticalRefresh = false;
 async function initializeManagement(restore = false) {
+  buildQueue.clear();
+  emergencyPaused = false;
   panelView = "district";
   activeCategory = "mapToolGroup";
   catalogOpen = false;
@@ -1381,6 +1720,9 @@ async function initializeManagement(restore = false) {
   placementContext = undefined;
   placementPointer = undefined;
   placementOverlay.clear();
+  selectedMaintenanceRange = undefined;
+  maintenanceCoverage = undefined;
+  maintenanceRangeOverlay.clear();
   statusCity = undefined;
   statusIssues.clear();
   hideBuildingStatusTooltip();
@@ -1404,6 +1746,7 @@ async function initializeManagement(restore = false) {
   draftZone = [];
   quickZone = false;
   directBuilding = false;
+  selectedArchitecture = undefined;
   freeRoadDraft = false;
   zoneStart = null;
   if (!planningMode) {
@@ -1415,7 +1758,8 @@ async function initializeManagement(restore = false) {
       updateProjectOverlay();
     } else {
       projectOverlay.set([]);
-      terrainOverlay.set(null);
+      naturalLand.setLand();
+    terrainOverlay.set(null);
       urbanOverlay.set();
     }
     return;
@@ -1423,6 +1767,9 @@ async function initializeManagement(restore = false) {
   try {
     if (restore) {
       managed = await population.command<ManagedCity>({ command: "ui_state" });
+      if (managed.founded && Object.keys(state.campaignViews ?? {}).length) {
+        campaign = await population.command<Campaign>({ command: "campaign_state" });
+      }
     } else {
       managed = await population.command<ManagedCity>({
         command: "initialize",
@@ -1464,9 +1811,111 @@ async function initializeManagement(restore = false) {
     notice(String(error));
   }
 }
+let lastArchitectureCatalogStage = "";
+function focusWorldEvent(event: WorldEvent, response: boolean) {
+  if (busy || proposal || !managed) return;
+  const site = event.sites[0];
+  const position = site === undefined ? undefined : coords(site, size);
+  const area = state.planning.areas.find(a => a.id === event.area?.id) ??
+    (position && state.planning.areas.find(a => containsArea(a.polygon, (position[0] + 0.5) * pitch, (position[1] + 0.5) * pitch)));
+  if (area) selectArea(area.id);
+  if (position) {
+    state.x = T.MathUtils.clamp((position[0] + 0.5) * pitch, bounds.min, bounds.max);
+    state.y = T.MathUtils.clamp((position[1] + 0.5) * pitch, bounds.min, bounds.max);
+    state.zoom = 4;
+  } else if (area) {
+    state.x = T.MathUtils.clamp(area.polygon.reduce((sum, p) => sum + p[0], 0) / area.polygon.length, bounds.min, bounds.max);
+    state.y = T.MathUtils.clamp(area.polygon.reduce((sum, p) => sum + p[1], 0) / area.polygon.length, bounds.min, bounds.max);
+    state.zoom = 2;
+  }
+  if (event.kind === "flood" && managed.terrain && !response) {
+    terrainOpen = true;
+    refreshManagement();
+  }
+  if (event.kind === "power_shortage" || event.kind === "water_shortage") {
+    utilityNetwork = event.kind === "power_shortage" ? "power" : "water";
+    el("utilityNetwork").value = utilityNetwork;
+    selectedBranch = -1;
+    if (!utilityOpen) el("utilityTool").click();
+    else renderUtilities();
+  }
+  if (response) {
+    if (event.kind === "flood" && area) chooseDirective("recovery");
+    else if ((event.kind === "structural_risk" || event.kind === "earthquake" || event.kind === "landslide") && area && buildingDamageEnabled()) chooseDirective("repair");
+    else if (event.kind === "housing_pressure") chooseDirective("residential");
+    else if (event.kind === "transit_disruption") {
+      if (!transitOpen) el("transitTool").click();
+    } else if (event.kind === "supply_disruption") {
+      if (!logisticsOpen) el("logisticsTool").click();
+    } else if (event.kind === "life_support_shortage") {
+      if (campaign) el("regionTool").click();
+    } else if (event.kind === "fiscal_pressure" || event.kind === "persistent_pollution") {
+      if (!financeOpen) el("financeTool").click();
+      el(event.kind === "persistent_pollution" ? "policyTab" : "budgetTab").click();
+    } else if (event.kind === "health_pressure" || event.kind === "service_access_concern" || event.kind === "smog" || event.kind === "urban_heat_island") {
+      if (!servicesOpen) el("servicesTool").click();
+    }
+    else if (event.kind === "fire" || event.kind === "safety" || event.kind === "industrial_explosion") {
+      if (event.phase === "recovering" && area && buildingDamageEnabled()) chooseDirective("repair");
+      else if (event.phase === "active" && missingEmergencyService(managed, event.kind === "safety" ? "police" : "fire"))
+        prepareQuickPlan({ family: "service", service: event.kind === "safety" ? "police" : "fire", target: 12 });
+      else if (!servicesOpen) el("servicesTool").click();
+    } else if ((event.kind === "waste_overload" || isWeather(event.kind)) && !utilityOpen) {
+      if (event.kind === "drought") {
+        utilityNetwork = "water";
+        el("utilityNetwork").value = utilityNetwork;
+      }
+      el("utilityTool").click();
+    }
+  }
+  draw();
+}
+async function runManagedCommand(command: object) {
+  if (busy || proposal || !managed) return;
+  busy = true;
+  try {
+    managed = await population.command<ManagedCity>(command);
+    refreshManagement();
+    draw();
+  } catch (error) {
+    notice(String(error));
+  } finally {
+    busy = false;
+  }
+}
+const eventCenter = new EventCenter({
+  inspect: focusWorldEvent,
+  schedule: area => runManagedCommand({ command: "event_schedule_flood", area, delay: 3600 }),
+  cancel: () => runManagedCommand({ command: "event_cancel_forecast" }),
+  automatic: enabled => runManagedCommand({ command: "event_automatic_floods", enabled }),
+});
+population.onCriticalEvent = () => {
+  emergencyPaused = !state.paused;
+  state.paused = true;
+  setUiIcon("playIcon", "play");
+  lastManagementTick = -60;
+  lastManagementPoll = 0;
+  criticalRefresh = true;
+  notice("Simulation paused: new critical event");
+  queueProfileSave();
+  void pollManagement();
+};
+function currentSurface() {
+  const location = campaign?.locations.find(l => l.city === managed?.id);
+  return { body: location ? campaign?.world_locations[location.id] ?? "terra" : "terra", site: location?.id ?? "neon-bay", seed: state.seed, finish: !planningMode && state.sandboxEra ? eras.indexOf(state.sandboxEra) : undefined };
+}
+
 function refreshManagement() {
+  const profileKey = managed && `${managed.id}/${managed.founded}/${managed.revision}`;
+  if (profileKey && profileKey !== profileRevisionKey) {
+    profileRevisionKey = profileKey;
+    queueProfileSave();
+  }
   applyGameSpeed();
+  eventCenter.update(managed, areaState(), population.latest?.tick ?? 0, planningMode && state.mapScale === "city", activeProfile?.profile.rules?.events.disasters !== false);
   if (!planningMode) return;
+  el("paletteRepair").hidden = !buildingDamageEnabled();
+  el("repairDirective").hidden = !buildingDamageEnabled();
   const reporting =
     portfolioOpen ||
     impactOpen ||
@@ -1489,6 +1938,19 @@ function refreshManagement() {
       activeCategory = "manageToolGroup";
   }
   renderCategoryCatalog();
+  if (catalogOpen && activeCategory === "architectureToolGroup") refreshArchitectureRequirementStatuses(managed);
+  const catalogStage = managed?.id + "/" + managed?.strategy.stage;
+  if (catalogOpen && activeCategory === "architectureToolGroup" && catalogStage !== lastArchitectureCatalogStage) {
+    lastArchitectureCatalogStage = catalogStage;
+    refreshArchitectureCatalog();
+  }
+  const starterOverview = building && !proposal && !quickZone && !directBuilding &&
+    !freeRoadDraft && !managed?.plans.length &&
+    el("directiveFamily").value === "residential" &&
+    el("directiveForm").dataset.settingsPage === "plan";
+  el("cityOverview").hidden = !managed?.founded || (!district && !starterOverview);
+  el("overviewHome").hidden = !managed?.founded || !!proposal || (district && !catalogOpen);
+  if (managed?.founded && (district || starterOverview)) renderCityNeeds(managed);
   el("districtDetails").hidden = !district;
   el("urbanExpansionPanel").hidden =
     !district || !managed?.founded || !areaState();
@@ -1500,13 +1962,14 @@ function refreshManagement() {
         ? "Build in district"
         : "Selected district";
   el("districtScopeField").hidden =
-    quickZone || directBuilding || freeRoadDraft;
+    quickZone || directBuilding || freeRoadDraft ||
+    (catalogOpen && activeCategory === "architectureToolGroup");
   el("freePlacementScope").hidden =
     !quickZone && !directBuilding && !freeRoadDraft;
   el("directPlacementInstructions").hidden = !directBuilding;
   el("assessDirective").hidden = directBuilding;
   el("finishDirectPlacement").hidden = !directBuilding;
-  el("planDistrictInstead").hidden = !directBuilding;
+  el("planDistrictInstead").hidden = !directBuilding || !!selectedArchitecture;
   el("areaMode").textContent = managed?.founded ? "DISTRICT" : "SURVEY";
   el("buildEmpty").hidden =
     !building ||
@@ -1516,22 +1979,25 @@ function refreshManagement() {
     directBuilding ||
     freeRoadDraft;
   el("zoneBrushPanel").hidden = !building || !quickZone || !!proposal;
-  el("cityTitle").textContent = managed?.founded
-    ? managed.name.toUpperCase()
-    : managed?.terrain
-      ? "NEON BAY · SURVEY"
-      : "UNDEVELOPED WORLD";
+  updateLocationTitle();
   el("showTraffic").disabled =
     state.planning.undeveloped && !managed?.serviced.length;
   el("planRoads").disabled = !managed?.founded;
-  el("cityTreasury").hidden = !managed?.founded;
+  if (managed?.founded) {
+    setSliderBounds(
+      el("directiveBudget"),
+      1,
+      managed.treasury - managed.committed,
+    );
+    el("assessDirective").disabled = el("directiveBudget").disabled;
+  }
   el("denseOption").disabled =
     !managed || managed.strategy.stage === "settlement";
   el("towerOption").disabled =
     !managed || ["settlement", "town"].includes(managed.strategy.stage);
-  el("cityTreasuryText").textContent = managed
-    ? managed.treasury.toLocaleString()
-    : "";
+  const treasury = managed?.treasury ?? 0;
+  el("cityTreasuryText").textContent = formatMoney(treasury);
+  el("cityTreasuryText").title = treasury.toLocaleString();
   el("foundingForm").hidden = !managed || managed.founded || !areaState();
   el("directiveForm").hidden =
     !building ||
@@ -1576,19 +2042,71 @@ function refreshManagement() {
   el("captureArea").hidden = el("drawArea").hidden = !district || !!proposal;
   if (managed) {
     hasManagedBuildings = false;
+    const designs = commissionedArchitectureDetails(managed);
+    const blastOrigins = new Set<number>();
+    const blastSites = new Set<number>();
+    for (const event of managed.world_events?.events ?? []) {
+      if (event.kind === "industrial_explosion" && event.condition_loss > 0 && (event.phase === "active" || event.phase === "recovering")) {
+        blastOrigins.add(event.sites[0]);
+        for (const site of event.sites) blastSites.add(site);
+      }
+    }
     for (let i = 0; i < managed.sites.length; i++) {
       const site = managed.sites[i];
       if (site.kind >= 0) hasManagedBuildings = true;
       const lot = state.lots[i];
       const urbanYaw = managed.urban?.parcels[i]?.yaw;
+      const identity = site.building ?? undefined;
+      const explicit = designs.get(i);
+      let design = explicit?.design;
+      if (design === undefined && site.kind >= 0) {
+        if (lot.visualBuilding === identity && identity && lot.kind === site.kind && lot.levels === site.levels)
+          design = lot.design;
+        else {
+          design = civicArchitecture(managed, i);
+          if (design === undefined && [0,1,3].includes(site.kind)) {
+            const [x, z] = coords(i, size);
+            const preferences = state.planning.architectureStyles ?? {};
+            const district = [...state.planning.areas].reverse().find((area) =>
+              preferences[area.id] && containsArea(area.polygon, (x + 0.5) * pitch, (z + 0.5) * pitch));
+            const style = district && preferences[district.id];
+            design = styledArchitecture(site.kind, site.levels, style, seedFor(i, state.seed), managed.strategy.stage);
+          }
+        }
+      }
+      const condition = site.kind >= 0 && site.condition < 80 ? Math.floor(site.condition / 20) * 20 : undefined;
+      let destruction: number | undefined;
+      if (site.kind >= 0 && blastSites.has(i)) {
+        if (site.condition <= 35 || (blastOrigins.has(i) && site.condition <= 60)) destruction = 3;
+        else if (site.condition <= 78) destruction = 2;
+        else if (site.condition <= 90) destruction = 1;
+      }
+      const visualVacant = site.condition < 40 && lot.visualBuilding === identity ? lot.visualVacant : undefined;
+      const finish = managed.streetscape?.parcels[i] ?? finishTier(managed.strategy.stage);
       if (
         site.kind !== lot.kind ||
+        lot.design !== design ||
+        lot.visualBuilding !== identity ||
+        lot.campusPart !== explicit?.campusPart ||
+        lot.campusAnchor !== explicit?.campusAnchor ||
+        lot.visualCondition !== condition ||
+        lot.visualDestruction !== destruction ||
+        lot.visualVacant !== visualVacant ||
+        lot.finish !== finish ||
         site.levels !== lot.levels ||
         lot.urbanYaw !== urbanYaw
       ) {
         state.lots[i] = {
           ...lot,
           kind: site.kind,
+          design,
+          visualBuilding: identity,
+          campusPart: explicit?.campusPart,
+          campusAnchor: explicit?.campusAnchor,
+          visualCondition: condition,
+          visualDestruction: destruction,
+          visualVacant,
+          finish,
           levels: site.levels,
           locked: site.locked,
           urbanYaw,
@@ -1599,7 +2117,8 @@ function refreshManagement() {
   }
   if (managed)
     state.roads = managed.road_modes.some(Boolean) ? managed.road_modes : [];
-  el("buildToolGroup").hidden =
+  el("architectureToolGroup").hidden =
+    el("buildToolGroup").hidden =
     el("networkToolGroup").hidden =
     el("utilityToolGroup").hidden =
     el("serviceToolGroup").hidden =
@@ -1721,12 +2240,14 @@ function updatePlacementPreview() {
     if (placementContext) placementOverlay.clear();
     placementContext = undefined;
     hint.hidden = true;
+    updateMaintenanceRange();
     return;
   }
   const rules = currentPlacement(mode);
   if (!rules || !placementPointer) {
     placementOverlay.hideHover();
     hint.hidden = true;
+    updateMaintenanceRange();
     return;
   }
   cam.updateMatrixWorld();
@@ -1736,16 +2257,26 @@ function updatePlacementPreview() {
       ? projectOverlay.pickLot(...ground)
       : projectOverlay.pickRoad(...ground)
     : -1;
-  const reason = mode === "zones" ? rules.plotReason(id) : rules.roadReason(id);
-  placementOverlay.show(mode, id, reason);
+  const campus = mode === "zones" && directBuilding && selectedArchitecture?.parcels
+    ? architectureFootprint(id, size, selectedArchitecture)
+    : undefined;
+  const reason = campus
+    ? !campus.length ? "Campus footprint extends outside the map" : campus.map(rules.plotReason).find(Boolean) ?? null
+    : mode === "zones" ? rules.plotReason(id) : rules.roadReason(id);
+  placementOverlay.show(mode, id, reason, campus);
+  const maintenancePreview = !reason && mode === "zones" && directBuilding &&
+    el("directiveFamily").value === "service" && el("directiveService").value === "maintenance";
+  updateMaintenanceRange(maintenancePreview ? id : undefined);
   hint.hidden = false;
   hint.dataset.valid = String(!reason);
   el("placementCursorTitle").textContent =
     reason ??
-    (mode === "roads" ? "Available street alignment" : "Available plot");
+    (mode === "roads" ? "Available street alignment" : campus ? campus.length + " available campus plots" : "Available plot");
   el("placementCursorDetail").textContent = reason
     ? "Cannot select here"
-    : directBuilding
+    : maintenancePreview
+      ? `Click to build · ${managed?.maintenance_radius ?? 6}-plot range · roads required`
+      : directBuilding
       ? "Click to construct · connections affect operation"
       : quickZone
         ? "Drag to zone · connections affect operation"
@@ -1755,7 +2286,75 @@ function updatePlacementPreview() {
   hint.style.left = Math.min(placementPointer[0] + 15, innerWidth - 245) + "px";
   hint.style.top = Math.min(placementPointer[1] + 18, innerHeight - 126) + "px";
 }
+
+function selectMaintenanceRange(site: number) {
+  if (!managed || managed.services.facilities[site]?.kind !== "maintenance") {
+    selectedMaintenanceRange = undefined;
+    maintenanceCoverage = undefined;
+    return false;
+  }
+  if (selectedMaintenanceRange?.site !== site || selectedMaintenanceRange.city !== managed.id) {
+    selectedMaintenanceRange = { city: managed.id, site };
+    maintenanceCoverage = undefined;
+  }
+  return true;
+}
+
+function updateMaintenanceRange(preview?: number) {
+  const legend = el("maintenanceRangeLegend");
+  const previewLegend = el("maintenancePreviewLegend");
+  const city = managed;
+  const selected = selectedMaintenanceRange;
+  const radius = city?.maintenance_radius ?? 6;
+  if (planningMode && city && state.mapScale === "city" && preview !== undefined) {
+    const count = maintenanceRangeOverlay.show(preview, radius, city.terrain);
+    legend.hidden = true;
+    previewLegend.hidden = false;
+    canvas.dataset.maintenanceRange = "preview";
+    canvas.dataset.maintenanceRangePlots = String(count);
+    delete canvas.dataset.maintenanceConnectedPlots;
+    return;
+  }
+  previewLegend.hidden = true;
+  if (!planningMode || !city || state.mapScale !== "city" || placementMode() ||
+      !selected || selected.city !== city.id ||
+      city.services.facilities[selected.site]?.kind !== "maintenance") {
+    maintenanceRangeOverlay.clear();
+    legend.hidden = true;
+    delete canvas.dataset.maintenanceRange;
+    delete canvas.dataset.maintenanceRangePlots;
+    delete canvas.dataset.maintenanceConnectedPlots;
+    return;
+  }
+  const key = `${city.id}/${selected.site}/${city.revision}`;
+  if (maintenanceCoverage?.key !== key && maintenanceCoverageRequest === undefined && !busy) {
+    maintenanceCoverageRequest = key;
+    void population.command<number[]>({ command: "maintenance_coverage", site: selected.site })
+      .then((plots) => {
+        if (selectedMaintenanceRange === selected) maintenanceCoverage = { key, plots };
+      })
+      .catch(() => {
+        if (selectedMaintenanceRange === selected) maintenanceCoverage = { key, plots: [] };
+      })
+      .finally(() => {
+        maintenanceCoverageRequest = undefined;
+        draw();
+      });
+  }
+  const connected = maintenanceCoverage?.plots;
+  const count = maintenanceRangeOverlay.show(selected.site, radius, city.terrain, connected);
+  legend.hidden = false;
+  const title = `Maintenance center · ${radius}-plot radius`;
+  if (el("maintenanceRangeTitle").textContent !== title)
+    el("maintenanceRangeTitle").textContent = title;
+  canvas.dataset.maintenanceRange = "selected";
+  canvas.dataset.maintenanceRangePlots = String(count);
+  if (connected) canvas.dataset.maintenanceConnectedPlots = String(connected.length);
+  else delete canvas.dataset.maintenanceConnectedPlots;
+}
 function updateProjectOverlay() {
+  const ui = themePalette();
+  const surface = currentSurface();
   const approved = managed?.plans.flatMap((plan) => plan.projects) ?? [];
   constructionOverlay.set(
     approved,
@@ -1774,11 +2373,17 @@ function updateProjectOverlay() {
     managed?.greenfield && !managed.terrain ? managed.serviced : [],
     transitOpen,
     el("directiveFamily").value === "employment"
-      ? 0x6dacf4
+      ? ui.zone.employment
       : el("directiveFamily").value === "industry"
-        ? 0xe9bc56
-        : 0x78cf71,
+        ? ui.zone.industry
+        : ui.zone.residential,
+    !managed?.terrain && !managed?.urban?.streets.length && !layoutCandidates.length
+      ? proposal?.projects
+      : undefined,
+    managed?.streetscape?.roads,
+    surface.body,
   );
+  desertPlane.material.color.setHex(nativeFallback(surface.body));
   terrainOverlay.set(
     managed?.terrain,
     managed?.sites,
@@ -1786,25 +2391,164 @@ function updateProjectOverlay() {
     [...approved, ...(proposal?.projects ?? [])],
     managed?.road_modes,
     managed?.urban,
+    surface,
+    managed?.streetscape?.roads,
+    managed?.streetscape?.corridors,
   );
+  const location = campaign?.locations.find(l => l.city === managed?.id);
+  naturalLand.setLand(planningMode && managed?.greenfield ? {
+    size, seed: state.seed, site: location?.id ?? "neon-bay",
+    body: surface.body,
+    clearance: managed.clearance, survey: compactSurvey(managed.terrain),
+    heights: managed.terrain ? terrainOverlay.heights : undefined, regional: false,
+  } : undefined);
   urbanOverlay.set(
     managed,
     layoutCandidates[selectedLayout],
     el("showMasterPlan").checked,
     projectOverlay.streets,
+    surface.body,
   );
 }
-let advisorMinimized = false;
-try {
-  advisorMinimized = localStorage.getItem("pexi-minimized") === "true";
-} catch {
-  // Guidance remains available when browser storage is disabled.
-}
+let advisorMinimized = isAdvisorMinimized();
 let advisorTarget: HTMLElement | undefined;
 let advisorAdvice: Advice | undefined;
 let lastAdvisorUpdate = -Infinity;
+let advisorAutoEnabled = false;
+let advisorAutoDispatching = false;
+let advisorAutoManualSpeed = false;
+let emergencyPaused = false;
+let advisorAutoProposal: Proposal | undefined;
+let advisorAutoLastAction = "";
+let advisorAutoNextAction = 0;
+let advisorAutoAim: {
+  key: string;
+  target: HTMLElement;
+  x: number;
+  y: number;
+  readyAt: number;
+} | undefined;
+
+function hideAdvisorAutoCursor() {
+  advisorAutoAim = undefined;
+  el("pexiAutoCursor").hidden = true;
+}
+
+function moveAdvisorAutoCursor(target: HTMLElement, x: number, y: number, phase: string) {
+  const cursor = el("pexiAutoCursor");
+  if (cursor.hidden) {
+    const robot = el("pexiToggle").getBoundingClientRect();
+    cursor.style.transform = `translate3d(${robot.x + robot.width / 2}px, ${robot.y + robot.height / 2}px, 0)`;
+    cursor.hidden = false;
+    cursor.getBoundingClientRect();
+  }
+  cursor.dataset.target = target.id;
+  cursor.dataset.phase = phase;
+  cursor.dataset.edge = y < 64 ? "top" : "";
+  cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+}
+
+function aimAdvisorAutoCursor(key: string, target: HTMLElement, now: number) {
+  if (advisorAutoAim?.target !== target || advisorAutoAim.key !== key)
+    revealPanelElement(target);
+  const rect = target.getBoundingClientRect();
+  const x = rect.x + rect.width / 2;
+  const y = rect.y + rect.height / 2;
+  if (!rect.width || !rect.height || x < 0 || x > innerWidth || y < 0 || y > innerHeight) {
+    hideAdvisorAutoCursor();
+    return false;
+  }
+  if (advisorAutoAim?.target !== target || advisorAutoAim.key !== key ||
+      Math.abs(advisorAutoAim.x - x) > 3 || Math.abs(advisorAutoAim.y - y) > 3) {
+    advisorAutoAim = { key, target, x, y, readyAt: now + 450 };
+    moveAdvisorAutoCursor(target, x, y, "moving");
+    return false;
+  }
+  if (now < advisorAutoAim.readyAt) return false;
+  moveAdvisorAutoCursor(target, x, y, "clicked");
+  advisorAutoAim = undefined;
+  return true;
+}
+
+function finishAdvisorAutoAction() {
+  advisorAutoNextAction = performance.now() + 2000;
+}
+
+function setAdvisorAuto(enabled: boolean) {
+  if (advisorAutoEnabled !== enabled) advisorAutoLastAction = "";
+  advisorAutoEnabled = enabled;
+  if (!enabled) hideAdvisorAutoCursor();
+  el("pexiAutoPlay").setAttribute("aria-pressed", String(enabled));
+  el("pexiAutoPause").setAttribute("aria-pressed", String(!enabled));
+  updateAdvisor(true);
+}
+
+function runAdvisorAuto(next: Advice, quickPlan: QuickPlan | undefined, now: number) {
+  if (!advisorAutoEnabled || !managed || (activeProfile && !profileReady) ||
+      document.querySelector("#gameMenu[open]") || state.mapScale !== "city" ||
+      quickZone || directBuilding || freeRoadDraft || activeDraftTool || drawing) {
+    hideAdvisorAutoCursor();
+    return;
+  }
+  if (busy || criticalRefresh || now < advisorAutoNextAction) {
+    if (advisorAutoAim) hideAdvisorAutoCursor();
+    return;
+  }
+
+  let action: (() => void) | undefined;
+  let control: HTMLElement | undefined;
+  let key = next.target ?? "";
+  if (proposal) {
+    if (proposal === advisorAutoProposal && !proposal.blockers.length && !el("approveProposal").disabled) {
+      key = "approveProposal";
+      control = advisorVisible("approveProposal");
+      action = () => el("approveProposal").click();
+    }
+  } else if (next.promote !== undefined) {
+    key = "prioritize:" + next.promote;
+    control = advisorVisible("pexiAction");
+    action = () => el("pexiAction").click();
+  } else if (quickPlan && (areaState() || quickPlan.areaId ||
+      ((quickPlan.family === "repair" || quickPlan.service === "fire" || quickPlan.service === "police") && state.planning.areas.length)) &&
+      managed.treasury > managed.committed) {
+    key = "plan:" + quickPlan.family + ":" + (quickPlan.service ?? quickPlan.utility ?? "");
+    control = advisorVisible("pexiAction");
+    action = () => el("pexiAction").click();
+  } else if (next.target === "foundSettlement" || next.target === "guideStarter") {
+    const button = el(next.target);
+    if (areaState() && !button.disabled) {
+      control = advisorVisible(button.id) ?? advisorVisible("pexiAction");
+      action = () => control?.click();
+    }
+  } else if ((!advisorAutoManualSpeed || emergencyPaused) && next.target === "planPause" && state.paused) {
+    control = advisorVisible("planPause");
+    action = () => setSimulationRate(emergencyPaused ? gameSpeed : 1, true);
+  } else if (!advisorAutoManualSpeed && gameSpeed < 4 && !state.paused && (
+    next.target === "speed4" || next.title === "Check material deliveries" ||
+    next.title === "Track the delivery"
+  )) {
+    key = "speed4";
+    control = advisorVisible("planPause");
+    action = () => setSimulationRate(4, true);
+  }
+  if (!action || !control || key === advisorAutoLastAction) {
+    if (key !== advisorAutoLastAction) advisorAutoLastAction = "";
+    hideAdvisorAutoCursor();
+    return;
+  }
+  if (!aimAdvisorAutoCursor(key, control, now)) return;
+  advisorAutoLastAction = key;
+  advisorAutoNextAction = Infinity;
+  advisorAutoDispatching = true;
+  try {
+    action();
+  } finally {
+    advisorAutoDispatching = false;
+    if (!busy) finishAdvisorAutoAction();
+  }
+}
 function advisorVisible(id: string): HTMLElement | undefined {
-  const target = document.getElementById(id);
+  const target = document.getElementById(id === "speed4" ? "planPause" : id);
   if (
     !target ||
     (!target.getClientRects().length && !isOnPanelPage(target)) ||
@@ -1815,6 +2559,95 @@ function advisorVisible(id: string): HTMLElement | undefined {
   )
     return;
   return target;
+}
+function urbanAdvisorKey(ctx: UrbanAdvisorContext): string {
+  if (ctx.phase === "review")
+    return JSON.stringify([
+      managed?.id,
+      ctx.phase,
+      ctx.selected,
+      ctx.candidates[ctx.selected]?.proposal.revision,
+      ctx.candidates[ctx.selected]?.seed,
+    ]);
+  if (ctx.phase === "district")
+    return JSON.stringify([
+      managed?.id,
+      ctx.phase,
+      ctx.area.id,
+      ctx.mode,
+      ctx.direction,
+      el("expansionExtent").value,
+    ]);
+  return JSON.stringify([
+    managed?.id,
+    ctx.phase,
+    areaState()?.id,
+    ctx.family,
+    ctx.style,
+    ctx.master,
+    ctx.expansion,
+    ...[
+      "layoutSeed",
+      "layoutBlockSize",
+      "layoutRotation",
+      "hybridFirst",
+      "hybridSecond",
+      "directiveTarget",
+      "directiveBudget",
+    ].map((id) => el(id).value),
+  ]);
+}
+function urbanAdvisorContext(): UrbanAdvisorContext | undefined {
+  let context: UrbanAdvisorContext | undefined;
+  const page = el("directiveForm").dataset.settingsPage ?? "plan";
+  const style = el("layoutStyle").value;
+  const area = areaState();
+  if (proposal && layoutCandidates.length)
+    context = {
+      phase: "review",
+      candidates: layoutCandidates,
+      selected: selectedLayout,
+      master: layoutRequest?.settings.master,
+      reserve: el("reserveFutureLand").checked,
+    };
+  else if (
+    !el("directiveForm").hidden &&
+    !el("layoutControls").hidden &&
+    (page === "layout" || page === "layout-details" || !!style)
+  )
+    context = {
+      phase: "configure",
+      page,
+      style,
+      family: el("directiveFamily").value as Family,
+      available: Array.from(
+        (el("layoutStyle") as unknown as HTMLSelectElement).options,
+      )
+        .filter((option) => !option.disabled)
+        .map((option) => option.value),
+      expansion: layoutContext.expansion,
+      master: layoutContext.master,
+    };
+  else if (expansionFocused && !el("urbanExpansionPanel").hidden && area)
+    context = {
+      phase: "district",
+      area,
+      size,
+      mode: el("expansionMode").value as UrbanGrowthMode,
+      direction: el("expansionDirection").value,
+      showMaster: el("showMasterPlan").checked,
+    };
+  if (context && urbanAdviceFailure?.key === urbanAdvisorKey(context))
+    context.error = urbanAdviceFailure.message;
+  return context;
+}
+function beginUrbanAdviceRequest(): (error: unknown) => void {
+  const context = urbanAdvisorContext();
+  const key = context && urbanAdvisorKey(context);
+  urbanAdviceFailure = undefined;
+  return (error) => {
+    if (key) urbanAdviceFailure = { key, message: String(error) };
+  };
 }
 function resolveAdvisorTarget(next: Advice): HTMLElement | undefined {
   if (!next.target || busy) return;
@@ -1855,32 +2688,84 @@ function updateAdvisorMarker() {
   }
 }
 function updateCompactPanelSpace() {
+  const bar = el("planningBar").getBoundingClientRect();
+  const advisor = el("pexiAdvisor");
+  const tray = el("worldEventTray").getBoundingClientRect();
+  advisor.style.top = `${Math.max(66, bar.bottom + 7, tray.bottom + 4)}px`;
+  const advisorBounds = advisor.getBoundingClientRect();
+  const top = Math.max(75, bar.bottom + 7, advisorBounds.bottom + 8);
+  document.body.style.setProperty("--regional-panel-top", `${innerWidth > 780 ? bar.bottom + 12 : top}px`);
   if (innerWidth > 900) {
     document.body.style.removeProperty("--compact-panel-top");
     document.body.style.removeProperty("--compact-panel-bottom");
     return;
   }
-  const bar = el("planningBar").getBoundingClientRect();
-  const advisor = el("pexiAdvisor").getBoundingClientRect();
   const dock = el("planningRail").getBoundingClientRect();
-  const top = Math.max(75, bar.bottom + 7, advisor.bottom + 8);
   const bottom = dock.height ? innerHeight - dock.top + 7 : 12;
   document.body.style.setProperty("--compact-panel-top", `${top}px`);
   document.body.style.setProperty("--compact-panel-bottom", `${bottom}px`);
 }
 const compactPanelResize = new ResizeObserver(updateCompactPanelSpace);
-for (const id of ["planningBar", "planningRail", "pexiAdvisor"])
+for (const id of ["planningBar", "planningRail", "pexiAdvisor", "worldEventTray"])
   compactPanelResize.observe(el(id));
 window.addEventListener("resize", updateCompactPanelSpace);
-function positionAdvisor() {
-  const advisor = el("pexiAdvisor");
-  const top = Math.max(
-    66,
-    el("planningBar").getBoundingClientRect().bottom + 7,
-  );
-  advisor.style.top = top + "px";
-  updateCompactPanelSpace();
+const buildQueue = new BuildQueue(project => {
+  projectAnchor = undefined;
+  const pin = el("projectPin");
+  pin.hidden = true;
+  if (!project || !managed) return;
+  const site = project.site;
+  let point: number[] | undefined;
+  if (site !== null && managed.sites[site]) {
+    const [x, z] = coords(site, size);
+    point = [(x + 0.5) * pitch, (z + 0.5) * pitch];
+  } else if (project.corridor) {
+    const points = project.corridor.profile.points;
+    point = points[Math.floor(points.length / 2)];
+  } else if (project.roads.length) {
+    const offset = project.roads[0] * 5;
+    const [x, z, x2, z2] = projectOverlay.streets.subarray(offset, offset + 4);
+    if (x !== undefined) point = [(x + x2) / 2, (z + z2) / 2];
+  } else if (project.bus_stops) {
+    centerJunction(project.bus_stops[0]);
+    point = [state.x, state.y];
+  }
+  if (!point) {
+    notice("No individual map location for this project.");
+    return;
+  }
+  follow(false);
+  cityZoomMotion = undefined;
+  if (innerWidth <= 900 && !proposal && !panelCollapsed) {
+    panelCollapsed = true;
+    renderCategoryCatalog();
+  }
+  state.x = T.MathUtils.clamp(point[0], bounds.min, bounds.max);
+  state.y = T.MathUtils.clamp(point[1], bounds.min, bounds.max);
+  state.zoom = 4;
+  projectAnchor = new T.Vector3(point[0], 5, point[1]);
+  pin.dataset.project = String(project.id);
+  pin.dataset.site = site === null ? "" : String(site);
+  pin.textContent = projectLabel(project);
+  if (state.mapScale !== "city") closeRegion();
+  else draw();
+}, notice);
+
+function positionProjectPin() {
+  if (!projectAnchor) return;
+  const pin = el("projectPin");
+  const mesh = tiles.active.get(Number(pin.dataset.site));
+  const pos = projectAnchor.clone();
+  if (pin.dataset.site && mesh) {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    pos.y = (mesh.geometry.boundingBox?.max.y ?? 5) + 6;
+  }
+  pos.project(cam);
+  pin.hidden = Math.abs(pos.x) > 1 || Math.abs(pos.y) > 1;
+  pin.style.left = (1 + pos.x) * 50 + "%";
+  pin.style.top = (1 - pos.y) * 50 + "%";
 }
+
 function updateAdvisor(force = false) {
   const now = performance.now();
   if (!force && now - lastAdvisorUpdate < 200) return;
@@ -1888,12 +2773,15 @@ function updateAdvisor(force = false) {
   const active = planningMode && !!managed;
   el("pexiAdvisor").hidden = !active;
   if (!active || !managed) {
+    hideAdvisorAutoCursor();
     advisorTarget?.removeAttribute("data-pexi-target");
     advisorTarget = undefined;
     updateAdvisorMarker();
     return;
   }
-  positionAdvisor();
+  updateCompactPanelSpace();
+  buildQueue.update(managed, population.latest?.tick ?? 0);
+  if (state.mapScale !== "city") el("projectPin").hidden = true;
   const next = cityAdvice({
     city: managed,
     residents: population.latest?.count ?? population.count,
@@ -1932,6 +2820,7 @@ function updateAdvisor(force = false) {
     campaign,
     scale: state.mapScale,
     location: state.regionSite,
+    urban: urbanAdvisorContext(),
   });
   if (
     !advisorAdvice ||
@@ -1950,7 +2839,39 @@ function updateAdvisor(force = false) {
     advisorTarget = target;
     advisorTarget?.setAttribute("data-pexi-target", "");
   }
-  el("pexiLocate").hidden = !advisorTarget;
+  const quickPlan = state.mapScale === "city" && !proposal &&
+    !quickZone && !directBuilding && !activeDraftTool && !drawing
+    ? planForAdvice(next, managed) : undefined;
+  const directTarget = next.target && (
+    ["guideStarter", "foundSettlement", "planPause", "speed4", "financeTool",
+      "servicesTool", "logisticsTool", "transitTool", "planPortfolio", "regionTool",
+      "regionEnter", "regionReturn", "budgetTab", "goalTab", "surveyExpansion",
+      "layoutSettingsTab", "layoutDetailsTab", "assessDirective"].includes(next.target) ||
+    next.target.startsWith("master-review-") ||
+    next.target.startsWith("layout-variant-")
+  ) ? el(next.target === "speed4" ? "planPause" : next.target) : undefined;
+  const showBubble = !advisorMinimized || (advisorAutoEnabled &&
+    (!!quickPlan || next.promote !== undefined || (!!directTarget && ["foundSettlement", "guideStarter"].includes(directTarget.id) &&
+      !advisorVisible(directTarget.id))));
+  el("pexiAction").hidden = !showBubble || (!quickPlan && !directTarget && next.promote === undefined);
+  el("pexiAction").disabled = busy || (!!quickPlan && managed.treasury <= managed.committed);
+  el("pexiAction").textContent = next.promote !== undefined ? "Move plan to highest priority →" :
+    quickPlan ? "Prepare recommended plan →" :
+    directTarget ? (directTarget.id === "guideStarter" ? "Review starter plan →" :
+      directTarget.id === "foundSettlement" ? "Establish settlement" :
+      next.target === "speed4" ? "Play at 4×" :
+      directTarget.id === "planPause" ? "Resume simulation" : "Open " + (directTarget.textContent?.trim().split("\n")[0] || "details")) : "";
+  el("pexiAction").onclick = () => {
+    if (busy) return;
+    if (next.promote !== undefined && managed) {
+      const automatic = advisorAutoDispatching;
+      void runManagedCommand({ command: "prioritize", plan_id: next.promote, priority: 5, revision: managed.revision })
+        .finally(() => { if (automatic) finishAdvisorAutoAction(); });
+    } else if (quickPlan) prepareQuickPlan(quickPlan);
+    else if (next.target === "speed4") setSimulationRate(4);
+    else if (directTarget && !directTarget.disabled) directTarget.click();
+  };
+  el("pexiLocate").hidden = !advisorTarget || !el("pexiAction").hidden;
   if (advisorTarget) {
     const label = (
       advisorTarget.getAttribute("aria-label") ||
@@ -1964,23 +2885,27 @@ function updateAdvisor(force = false) {
     if (el("pexiLocate").textContent !== action)
       el("pexiLocate").textContent = action;
   }
-  el("pexiBubble").hidden = advisorMinimized;
-  el("pexiToggle").setAttribute("aria-expanded", String(!advisorMinimized));
+  el("pexiBubble").hidden = !showBubble;
+  el("pexiToggle").setAttribute("aria-expanded", String(showBubble));
   updateAdvisorMarker();
+  runAdvisorAuto(next, quickPlan, now);
 }
 function setAdvisorMinimized(minimized: boolean) {
   advisorMinimized = minimized;
-  try {
-    localStorage.setItem("pexi-minimized", String(minimized));
-  } catch {
-    // Keep the in-memory preference.
-  }
+  setAdvisorMinimizedPreference(minimized);
+  queueProfileSave();
   updateAdvisor(true);
 }
 on("pexiToggle", () => setAdvisorMinimized(!advisorMinimized));
+on("pexiAutoPlay", () => setAdvisorAuto(true));
+on("pexiAutoPause", () => setAdvisorAuto(false));
 on("pexiMinimize", () => setAdvisorMinimized(true));
 on("pexiLocate", () => {
-  if (advisorTarget) revealPanelElement(advisorTarget);
+  if (advisorTarget) {
+    const group = advisorTarget.closest("details");
+    if (group) group.open = true;
+    revealPanelElement(advisorTarget);
+  }
   advisorTarget?.focus({ preventScroll: true });
   updateAdvisorMarker();
 });
@@ -2082,10 +3007,10 @@ on("guideAdvance", () => {
 on("guideStarter", () => {
   if (!managed?.founded || !areaState() || busy) return;
   chooseDirective("residential");
-  el("directiveTarget").value = "48";
-  el("starterJobs").value = "32";
+  setSliderValue(el("directiveTarget"), "48");
+  setSliderValue(el("starterJobs"), "32");
   setOptionValue(el("directiveDensity"), "2");
-  el("directiveBudget").value = "150000";
+  setSliderValue(el("directiveBudget"), "150000");
   setOptionValue(el("directivePriority"), "3");
   el("privateGrowth").checked = false;
   el("reserveService").checked = false;
@@ -2093,11 +3018,88 @@ on("guideStarter", () => {
   el("assessDirective").click();
 });
 let campaign: Campaign | undefined;
+function updateLocationTitle() {
+  const city = managed?.founded ? managed : undefined;
+  const location =
+    city && campaign?.locations.find((item) => item.city === city.id);
+  const colony = city && campaign?.colonies[city.id];
+  const stationOpen = document.querySelector<HTMLDialogElement>("#stationDeck")?.open;
+  const world = stationOpen ? "EARTH ORBIT" : worldName(
+    colony?.world ?? (location && campaign?.world_locations[location.id]),
+  ).toUpperCase();
+  const region = stationOpen ? "ORBITAL STATION" : (
+    location?.name ||
+    city?.name ||
+    (managed?.terrain ? "Neon Bay Survey" : "Undeveloped region")
+  ).toUpperCase();
+  if (el("worldTitle").textContent !== world) el("worldTitle").textContent = world;
+  if (el("cityTitle").textContent !== region) el("cityTitle").textContent = region;
+  const title = `${world} - ${region}`;
+  el("cityTreasury").title = stationOpen ? `Funding settlement: ${city?.name ?? "City"}` : "Treasury";
+  if (el("locationMenu").title !== `${title} · Main menu`) {
+    el("locationMenu").title = `${title} · Main menu`;
+    el("locationMenu").setAttribute("aria-label", `${title} · Open main menu`);
+  }
+}
 let campaignQuery = false,
   lastCampaignPoll = 0;
-const regionalMap = new RegionalMap(
-  document.getElementById("regionalCanvas") as HTMLCanvasElement,
+let inspectingTerrain = false;
+const enterStation = stationDeck(
+  <R,>(message: object) => population.command<R>(message),
+  () => state.paused,
+  () => {
+    queueProfileSave();
+    void population.command<ManagedCity>({ command: "ui_state" }).then(city => {
+      if (city.id === managed?.id) { managed = city; refreshManagement(); }
+    }).catch(error => notice(String(error)));
+  },
+  updateLocationTitle,
 );
+el("regionalCanvas").addEventListener("stationdeck", enterStation);
+const regionalMap = new UniversalMap(
+  document.getElementById("regionalCanvas") as HTMLCanvasElement,
+  el("universalLabels"),
+  <R,>(command: object) => population.command<R>(command),
+  {
+    art: {
+      streets: projectOverlay.streets,
+      lots: id => id === managed?.id ? state.lots : state.campaignViews[id]?.lots,
+      plot: (id, lot) => id === managed?.id ? tiles.active.get(lot) : undefined,
+      infrastructure: id => {
+        if (id !== managed?.id) return;
+        const group = transport.preview();
+        group.add(streetArt.preview());
+        return group;
+      },
+    },
+    level: (scale, view) => {
+      state.mapScale = scale;
+      state.universeView = view;
+      renderRegion();
+    },
+    select: (target) => {
+      if (!campaign) return;
+      inspectingTerrain = !!target.terrain;
+      if (target.terrain || target.system || target.sector !== undefined) renderRegion();
+      if (target.location) regionSelect(target.location);
+      if (target.body) {
+        const body = target.body;
+        if (body !== "terra" && !observationBody(body)) setOptionValue(el("launchTarget"), body);
+        const site = campaign.locations.find((location) => (campaign!.world_locations[location.id] ?? "terra") === body);
+        if (site) regionSelect(site.id);
+        else renderRegion();
+      }
+    },
+    cityUnit: surveyed=>levels[0]*(surveyed?.62:1)*Math.SQRT2*(canvas.width<660?.5:canvas.width>1680?1.5:1)*innerWidth/canvas.width,
+    enterCity: (wheel,landing) => {
+      const location = campaign?.locations.find((l) => l.id === state.regionSite);
+      if (regionalMap.view.object || inspectingTerrain || !location?.city || busy || (campaign?.world_locations[location.id] ?? "terra") !== regionalMap.view.body) return false;
+      enterSettlement(!!wheel,landing);
+      return true;
+    },
+  },
+);
+let openingRegion = false;
 function rememberCityView() {
   if (!managed || !planningMode || !campaign) return;
   state.campaignViews[managed.id] = {
@@ -2111,11 +3113,16 @@ function rememberCityView() {
   };
 }
 function syncRegion() {
+  updateLocationTitle();
   const open = planningMode && state.mapScale !== "city";
-  if (open && campaign?.world_locations[state.regionSite])
-    state.mapScale = "planet";
   document.body.classList.toggle("regional", open);
-  el("regionalCanvas").hidden = el("regionalPanel").hidden = !open;
+  el("regionalPanel").hidden = !open;
+  el("universalNavigation").hidden = !open;
+  if (open && !regionalMap.visible) {
+    const body: BodyId = campaign?.world_locations[state.regionSite] ?? "terra";
+    setSurroundings();
+    regionalMap.show(state.mapScale, state.universeView ?? bodyView(body, state.mapScale));
+  } else if (!open) regionalMap.hide();
   setUiIcon("regionIcon", open ? "city" : "region");
   el("regionToolText").textContent = open ? "City" : "Region";
   el("regionTool").setAttribute(
@@ -2124,45 +3131,101 @@ function syncRegion() {
   );
   if (open && campaign) renderRegion();
 }
-async function openRegion(scale: MapScale = "region") {
-  if (!managed?.founded) return;
+async function openRegion(scale: MapScale = "region", restoring = false, fromCity = false) {
+  if (!managed?.founded || openingRegion || regionalMap.visible) return;
+  openingRegion = true;
+  inspectingTerrain = false;
   try {
     campaign = await population.command<Campaign>({
       command: "campaign_state",
     });
+    if (!restoring) {
+      const site = campaign.locations.find((location) => location.city === campaign!.active);
+      if (site) state.regionSite = site.id;
+      state.universeView = bodyView(campaign.world_locations[state.regionSite] ?? "terra", scale);
+      if (fromCity && site) {
+        state.universeView.zoom = 0.25;
+        if (state.universeView.body === "terra") state.universeView.focus = geographicAnchor(site.position);
+      }
+    } else if (!state.universeView) {
+      state.universeView = bodyView(campaign.world_locations[state.regionSite] ?? "terra", scale);
+    }
+    const center=arrival??{x:state.x,y:state.y,u:.5+(planningMode && innerWidth>760 && !el("planningPanel").hidden?(el("planningPanel").offsetWidth+14)/(2*canvas.width):0),v:.5};
+    arrival=undefined;
     state.mapScale = scale;
     syncRegion();
+    const source=campaign.locations.find(l=>l.city===campaign!.active);
+    if(fromCity && source)regionalMap.resumeCity(source,size,center);
+    if (restoring && state.universeView?.cityReturn?.site === state.regionSite)
+      regionalMap.restoreReturn(state.universeView);
     draw();
   } catch (error) {
     notice(String(error));
+  } finally {
+    openingRegion = false;
   }
 }
 function closeRegion() {
+  if (regionalMap.visible) state.universeView = regionalMap.view;
   state.mapScale = "city";
+  cityZoomMotion = undefined;
   syncRegion();
   draw();
 }
 function regionSelect(id: string) {
+  inspectingTerrain = false;
   resetPanelPages(el("regionalPanel"));
   state.regionSite = id;
-  if (campaign?.world_locations[id]) state.mapScale = "planet";
   const location = campaign?.locations.find((l) => l.id === id);
-  if (location) el("regionName").value = location.name;
+  if (location) {
+    el("regionName").value = location.name;
+    regionalMap.selectLocation(location, campaign?.world_locations[id] ?? "terra");
+  }
   renderRegion();
 }
+let galaxyLayer: GalaxyLayer = "Atlas";
+const updateFleetPanel = fleetControls(
+  id => regionalMap.selectSector(id),
+  command => void regionalCommand(command),
+);
+const galaxyButtons = layers.map(layer => {
+  const button = document.createElement("button");
+  button.textContent = layer;
+  button.onclick = () => {
+    galaxyLayer = layer;
+    regionalMap.setGalaxyLayer(layer);
+    renderRegion();
+  };
+  el("galaxyModes").append(button);
+  return button;
+});
 function renderRegion() {
   if (!campaign || state.mapScale === "city") return;
   el("campaignOverview").textContent =
-    `${campaign.cities.length} settlements · ${campaign.cities.reduce((sum, city) => sum + city.residents, 0).toLocaleString()} residents`;
-  el("regionScale").setAttribute(
-    "aria-pressed",
-    String(state.mapScale === "region"),
-  );
-  el("planetScale").setAttribute(
-    "aria-pressed",
-    String(state.mapScale === "planet"),
-  );
-  regionalMap.draw(campaign, state.regionSite, state.mapScale);
+    `${campaign.cities.length} settlement${campaign.cities.length === 1 ? "" : "s"} · ${campaign.cities.reduce((sum, city) => sum + city.residents, 0).toLocaleString()} residents`;
+  regionalMap.update(campaign, inspectingTerrain ? "" : state.regionSite, managed, state.time);
+  const scale = state.mapScale;
+  const panel = el("regionalPanel");
+  el("galaxyLayers").hidden = scale !== "galaxy" && scale !== "sectors";
+  if (!el("galaxyLayers").hidden) {
+    const { sector } = regionalMap.atlasSelection;
+    updateFleetPanel(galaxyLayer, sector, campaign);
+    galaxyButtons.forEach((button, i) =>
+      button.setAttribute("aria-pressed", String(layers[i] === galaxyLayer)));
+    el("galaxyReadout").textContent = sector
+      ? (galaxyLayer === "Atlas" ? signatureName(sector.id) + " · " : "") +
+        sectorReport(galaxyLayer, sector, campaign).text
+      : "Loading sector data…";
+  }
+  if (panel.dataset.level !== scale) {
+    if (innerWidth <= 780 && (scale === "galaxy" || scale === "region"))
+      setMapCollapsed(scale === "galaxy");
+    panel.dataset.level = scale;
+    resetPanelPages(panel);
+  }
+  el("universalLevel").textContent = mapLevelNames[scale] + " overview";
+  for (const button of document.querySelectorAll<HTMLButtonElement>("#universalNavigation [data-map-level]"))
+    button.setAttribute("aria-pressed", String(button.dataset.mapLevel === state.mapScale));
   const picker = el("regionLocation") as unknown as HTMLSelectElement;
   if (
     picker.options.length !== campaign.locations.length ||
@@ -2181,11 +3244,119 @@ function renderRegion() {
   const location =
     campaign.locations.find((l) => l.id === state.regionSite) ??
     campaign.locations[0];
-  setOptionValue(picker, location.id);
+  for (const [i, place] of campaign.locations.entries()) {
+    const settlement = campaign.cities.find(c => c.id === place.city);
+    const summary = settlement ? `${development(settlement)} · ${settlement.built} built` : `Open · ${place.specialization}`;
+    if (picker.options[i].dataset.summary !== summary) picker.options[i].dataset.summary = summary;
+  }
   el("regionTitle").textContent = location.name;
   const city = campaign.cities.find((c) => c.id === location.city);
   const active = campaign.cities.find((c) => c.id === campaign!.active)!;
   const world = campaign.world_locations[location.id];
+  const body = regionalMap.view.body;
+  const focusObject=objectById(regionalMap.view.object);
+  const localWorlds = regionalMap.atlasSelection.system?.bodies.filter(isGenerated) ?? [];
+  const localKey = localWorlds.join("|");
+  if (localKey !== localGroup.dataset.worlds) {
+    localGroup.dataset.worlds = localKey;
+    localGroup.remove();
+    localGroup.replaceChildren(...localWorlds.map(id =>
+      new Option(bodyInfo(id).name + " / " + materialFor(id).environment, id)));
+    if (localWorlds.length) planetPicker.prepend(localGroup);
+  }
+  planetPicker.value = regionalMap.uncharted || focusObject ? "" : body;
+  celestialPicker.value=focusObject?.id??"";
+  el("regionalPanel").classList.toggle("celestial-focus",!!focusObject);
+  el("celestialPreview").textContent=regionalMap.previewing?"Stop preview":"Preview motion";
+  el("celestialPreview").setAttribute("aria-pressed",String(regionalMap.previewing));
+  const related=objectById(focusObject?.parent)??(focusObject && celestial.find(o=>o.parent===focusObject.id));
+  el("celestialRelated").hidden=!related;
+  if(related)el("celestialRelated").textContent="View "+related.name;
+  const observation = !!focusObject || (observationBody(body) && !regionalMap.uncharted);
+  const station = !focusObject && body === "earth_orbit";
+  el("spaceProgram").hidden = observation;
+  picker.closest("label")!.hidden = observation || station;
+  el("campaignOverview").hidden = observation || station;
+  const noPlanet = regionalMap.uncharted;
+  el("planetScale").disabled = noPlanet;
+  el("regionScale").disabled = noPlanet || !!focusObject || station || minimumZoom(body) === 2;
+  const remote = (world ?? "terra") !== body;
+  const uncharted = regionalMap.uncharted;
+  const terrain = !!focusObject || inspectingTerrain || remote || uncharted;
+  setOptionValue(picker, terrain ? "" : location.id);
+  el("regionContext").textContent=terrain ? "TERRAIN" : city?.id===active.id ? "ACTIVE CITY" : city ? "INSPECTING SETTLEMENT" : "SETTLEMENT SITE";
+  if(focusObject){
+    el("regionContext").textContent=focusObject.system.toUpperCase()+" / "+focusObject.family.toUpperCase();
+    el("regionTitle").textContent=focusObject.name;
+  } else if (uncharted) {
+    el("regionContext").textContent = "UNCHARTED SYSTEM";
+    el("regionTitle").textContent = regionalMap.view.system.toUpperCase();
+  } else if (terrain) {
+    el("regionTitle").textContent = bodyInfo(body).name;
+
+  }
+  el("regionStatus").textContent = focusObject
+    ? focusObject.kind+" / "+(regionalMap.previewing?"Motion preview":focusObject.duration?(campaign.tick<focusObject.start?"Precursor":campaign.tick<focusObject.start+focusObject.duration?"Expanding":"Remnant"):"Observation only")+" / Drag to orbit"
+    : uncharted
+    ? "No surveyed destinations. Zoom out to Current Sector or use Back to return."
+    : observationBody(body)
+    ? materialFor(body).environment + (minimumZoom(body) === 2 ? " / Cloud deck only" : " / Observation only")
+    : terrain
+    ? "No settlement at this location. Select a marked site or survey a destination."
+    : city
+      ? `${development(city)} · ${city.built} buildings · ${city.building} in progress · ${city.queued} queued · ${city.blocked} blocked`
+      : `Undeveloped site · ${location.specialization} · No buildings`;
+  const local = scale === "region" || scale === "planet";
+  const drill = el("mapDrill");
+  drill.hidden = true;
+  el("localActions").hidden = !local || observation;
+  el("regionEnter").hidden = !local || terrain || !city;
+  el("settlementStats").hidden = terrain || scale !== "region";
+  el("celestialTools").hidden = !focusObject || !local;
+  if (!local) {
+    const { sector, system } = regionalMap.atlasSelection;
+    const view = regionalMap.view;
+    const sectorName = sector?.name ?? `Sector ${view.sector}`;
+    const systemName = system?.name ?? view.system.toUpperCase();
+    const outer = scale === "galaxy" || scale === "sectors";
+    el("regionContext").textContent = outer ? "SELECTED SECTOR" :
+      scale === "sector" ? "SELECTED SYSTEM" : "STAR SYSTEM";
+    el("regionTitle").textContent = outer ? sectorName : systemName;
+    el("regionStatus").textContent = outer
+      ? sector ? galaxyLayer === "Exploration"
+        ? campaign.frontier.sectors.filter(s => s.state !== "unknown").length + " / 64 sectors charted"
+        : galaxyLayer === "Military"
+          ? campaign.frontier.fleets.filter(f => !f.arrival).length + " / 2 fleets ready"
+          : sector.known + " catalogued systems"
+        : "Loading sector data…"
+      : scale === "sector" ? localWorlds.length ? sectorName + " / " + localWorlds.length + " planets" : sectorName
+      : uncharted ? "No surveyed destinations" :
+        focusObject?.name ?? (body === "earth_orbit" ? "Earth orbit" : bodyInfo(body).name);
+    drill.dataset.level = outer ? "sector" : scale === "sector" ? "system" : noPlanet ? "sector" : "planet";
+    drill.textContent = outer ? "Explore sector" : scale === "sector" ? "View system" :
+      noPlanet ? "View sector" : "Inspect " + (focusObject?.name ?? bodyInfo(body).name);
+    drill.hidden = false;
+    return;
+  }
+  if (scale === "planet" && station && !uncharted) {
+    drill.dataset.level = "station";
+    drill.textContent = "Enter deck";
+    drill.hidden = false;
+    el("universalLevel").textContent = "Station overview";
+    el("regionContext").textContent = "ORBITAL STATION";
+    el("regionTitle").textContent = "Earth orbit";
+    el("regionStatus").textContent = "Drag to orbit · Zoom in twice to build";
+  } else if (scale === "planet" && !observation && !uncharted) {
+    el("regionContext").textContent = "PLANET";
+    el("regionTitle").textContent = bodyInfo(body).name;
+    el("regionStatus").textContent = terrain ? "Select a marked settlement site" :
+      location.name + " · " + (city ? development(city) : location.specialization);
+    if (!el("regionScale").disabled && el("regionEnter").hidden) {
+      drill.dataset.level = "region";
+      drill.textContent = "View region";
+      drill.hidden = false;
+    }
+  }
   const colony = city ? campaign.colonies[city.id] : undefined;
   const sameWorld =
     (campaign.colonies[active.id]?.world ?? null) === (colony?.world ?? null);
@@ -2231,15 +3402,21 @@ function renderRegion() {
     ? `Landing reserves: ${stock}/100 material · ${kits}/40 life-support kits${licensed ? "" : " · Native polity license required"}`
     : "";
   el("regionLicense").hidden = !world || licensed || !!city;
+  setSliderBounds(
+    el("regionBudget"),
+    150000,
+    Math.min(500000, active.treasury - active.committed),
+  );
   el("regionFound").disabled =
-    !!world && (!licensed || stock < 100 || kits < 40);
+    el("regionBudget").disabled ||
+    (!!world && (!licensed || stock < 100 || kits < 40));
   (el("regionSpecies") as unknown as HTMLSelectElement).options[1].disabled =
     !campaign.licenses.includes("tide_garden");
   (el("regionSpecies") as unknown as HTMLSelectElement).options[2].disabled =
     !campaign.licenses.includes("stone_ring");
   renderMetricCards("regionSummary", stats);
-  el("regionFounding").hidden = !!city;
-  el("regionCity").hidden = !city;
+  el("regionFounding").hidden = terrain || !!city;
+  el("regionCity").hidden = terrain || !city;
   if (!city && !el("regionName").value) el("regionName").value = location.name;
   const route =
     city &&
@@ -2249,8 +3426,26 @@ function renderRegion() {
         (r.to === active.id && r.from === city.id),
     );
   el("regionConnect").hidden =
-    !city || city.id === active.id || !!route || !sameWorld;
-  el("regionTrade").hidden = !route?.complete;
+    terrain || !city || city.id === active.id || !!route || !sameWorld;
+  el("regionTrade").hidden = terrain || !route?.complete;
+  const buyer = el("regionDirection").value === "export" ? city : active;
+  const price =
+    el("regionCargo").value === "material"
+      ? 45
+      : el("regionCargo").value === "goods"
+        ? 30
+        : 12;
+  const occupied = campaign.deliveries
+    .filter((delivery) => !delivery.delivered && delivery.route === route?.id)
+    .reduce((total, delivery) => total + delivery.quantity, 0);
+  setSliderBounds(
+    el("regionQuantity"),
+    1,
+    route?.complete && buyer
+      ? Math.min(route.capacity - occupied, (buyer.treasury - buyer.committed) / price)
+      : 0,
+  );
+  el("regionShip").disabled = el("regionQuantity").disabled;
   el("regionRouteStatus").textContent = route
     ? route.complete
       ? `Regional corridor · ${route.capacity} units capacity`
@@ -2273,8 +3468,19 @@ function renderRegion() {
   el("planLifeSupport").hidden = !campaign.colonies[active.id];
   el("planResearch").disabled = el("planSpaceport").disabled =
     !managed || managed.strategy.stage === "settlement";
+  const payload = el("launchCargo").value;
+  const stockLimit =
+    payload === "life_support" ? active.goods : payload === "raw" ? active.raw : 100;
+  setSliderBounds(
+    el("launchPayload"),
+    1,
+    Math.min(100, stockLimit, (active.treasury - active.committed) / 100 - 100),
+  );
   el("launchMission").disabled =
-    research < 8 || (program?.pad_staff ?? 0) < 2 || active.production === 0;
+    el("launchPayload").disabled ||
+    research < 8 ||
+    (program?.pad_staff ?? 0) < 2 ||
+    active.production === 0;
   el("missionList").replaceChildren(
     ...campaign.missions
       .slice(-6)
@@ -2285,6 +3491,8 @@ function renderRegion() {
         return row;
       }),
   );
+  el("regionDeliveries").hidden = terrain || !city || !campaign.deliveries.length;
+  el("regionShipmentsTitle").hidden = el("regionDeliveries").hidden;
   el("regionDeliveries").replaceChildren(
     ...campaign.deliveries
       .slice(-12)
@@ -2338,23 +3546,63 @@ on("regionTool", () => {
   if (state.mapScale === "city") void openRegion();
   else closeRegion();
 });
-on("regionScale", () => {
-  if (campaign?.world_locations[state.regionSite])
-    state.regionSite = campaign.locations[0].id;
-  state.mapScale = "region";
-  syncRegion();
+const celestialPicker = document.querySelector<HTMLSelectElement>("#celestialPicker")!;
+for(const family of new Set(celestial.map(o=>o.family))){
+  const group=document.createElement("optgroup");
+  group.label=family;
+  for(const o of celestial.filter(o=>o.family===family)){
+    group.append(new Option(o.name+" - "+o.kind+" ("+o.system.toUpperCase()+")",o.id));
+  }
+  celestialPicker.append(group);
+}
+celestialPicker.addEventListener("change",()=>regionalMap.inspectObject(celestialPicker.value));
+on("celestialPreview",()=>{
+  if(!regionalMap.previewing)regionalMap.navigate("planet",false);
+  regionalMap.togglePreview();
+  renderRegion();
 });
-on("planetScale", () => {
-  state.mapScale = "planet";
-  syncRegion();
+on("celestialRelated",()=>{
+  const item=objectById(regionalMap.view.object);
+  if(item)regionalMap.inspectObject(item.parent??celestial.find(o=>o.parent===item.id)?.id??"");
+});
+const localGroup = document.createElement("optgroup");
+localGroup.label = "Current system";
+const planetPicker = document.querySelector<HTMLSelectElement>("#browsePlanet")!;
+for (const system of knownSystems) {
+  const group = document.createElement("optgroup");
+  group.label = system[0].toUpperCase() + system.slice(1);
+  for (const [id, body] of Object.entries(bodies)) {
+    if (body.system === system) group.append(new Option(body.name, id));
+  }
+  planetPicker.append(group);
+}
+planetPicker.addEventListener("change", () => {
+  if (Object.hasOwn(bodies, planetPicker.value) || regionalMap.atlasSelection.system?.bodies.includes(planetPicker.value as BodyId)) regionalMap.inspectBody(planetPicker.value as BodyId);
+});
+function setMapCollapsed(collapsed: boolean) {
+  el("mapContent").hidden = collapsed;
+  el("mapCollapse").setAttribute("aria-expanded", String(!collapsed));
+  el("mapCollapse").textContent = collapsed ? "+" : "−";
+}
+on("mapCollapse", () => setMapCollapsed(!el("mapContent").hidden));
+on("mapDrill", () => {
+  const level = el("mapDrill").dataset.level;
+  if (level === "station") return enterStation();
+  if (isMapScale(level)) regionalMap.navigate(level);
 });
 on("regionReturn", closeRegion);
+on("universalBack", () => regionalMap.back());
+for (const button of document.querySelectorAll<HTMLButtonElement>("#universalNavigation [data-map-level]"))
+  button.addEventListener("click", () => {
+    const level = button.dataset.mapLevel;
+    if (level === "city" && el("regionEnter").hidden) closeRegion();
+    else if (isMapScale(level)) regionalMap.navigate(level);
+  });
 el("regionLocation").onchange = () => regionSelect(el("regionLocation").value);
-el("regionalCanvas").onclick = (event) => {
-  const id = regionalMap.pick(event.clientX, event.clientY);
-  if (id) regionSelect(id);
-};
+for (const id of ["regionDirection", "regionCargo", "launchCargo"])
+  el(id).addEventListener("change", renderRegion);
 on("regionFound", () => {
+  if (el("regionBudget").disabled) return;
   void regionalCommand({
     command: "campaign_found",
     location: state.regionSite,
@@ -2370,6 +3618,7 @@ on("regionConnect", () => {
   if (city) void regionalCommand({ command: "campaign_connect", city });
 });
 on("regionShip", () => {
+  if (el("regionQuantity").disabled) return;
   const selected = campaign?.locations.find(
       (l) => l.id === state.regionSite,
     )?.city,
@@ -2401,6 +3650,7 @@ on("planSpaceport", () => {
   startBuildingPlacement("spaceport");
 });
 on("launchMission", () => {
+  if (el("launchPayload").disabled) return;
   void regionalCommand({
     command: "campaign_launch",
     target: el("launchTarget").value,
@@ -2408,10 +3658,28 @@ on("launchMission", () => {
     cargo: el("launchCargo").value,
   });
 });
-on("regionEnter", () => {
+on("regionDetails",()=>{
+  const expanded=el("regionalPanel").classList.toggle("details-open");
+  el("regionDetails").setAttribute("aria-expanded",String(expanded));
+  el("regionDetails").textContent=expanded?"Fewer actions":"More actions";
+});
+on("regionEnter", () => enterSettlement(false));
+function enterSettlement(wheel: boolean, landing?:CityLanding) {
+  function placeCamera(){
+    if(managed?.greenfield)setSurroundings(regionalMap.citySurroundings(managed.id,size));
+    if(!wheel)return;
+    state.zoom=0;
+    cityZoomMotion=undefined;
+    if(!landing)return;
+    state.x=T.MathUtils.clamp(landing.x,bounds.min,bounds.max);
+    state.y=T.MathUtils.clamp(landing.y,bounds.min,bounds.max);
+    arrival={...landing,start:performance.now()};
+  }
   const id = campaign?.locations.find((l) => l.id === state.regionSite)?.city;
   if (!id || busy) return;
   if (id === managed?.id) {
+    placeCamera();
+    tiles.prime(regionalMap.geometryForCity(id));
     closeRegion();
     return;
   }
@@ -2423,6 +3691,7 @@ on("regionEnter", () => {
       city: id,
     })
     .then((result) => {
+      const previewGeometry = regionalMap.geometryForCity(id);
       campaign = result.campaign;
       managed = result.city;
       const previous = state.campaignViews[id];
@@ -2443,6 +3712,7 @@ on("regionEnter", () => {
       state.x = previous?.x ?? 44;
       state.y = previous?.y ?? 44;
       state.zoom = previous?.zoom ?? 2;
+      placeCamera();
       state.time = previous?.time ?? 0;
       state.mapScale = "city";
       history.length = 0;
@@ -2451,14 +3721,14 @@ on("regionEnter", () => {
       clearProjectDraft();
       syncRegion();
       updateAreas();
-      refresh();
+      refresh(false, previewGeometry);
       lastManagementTick = -60;
     })
     .catch((error) => notice(String(error)))
     .finally(() => {
       busy = false;
     });
-});
+}
 function renderTerrain() {
   const terrain = managed?.terrain;
   if (!terrain) return;
@@ -2501,13 +3771,14 @@ function renderTerrain() {
       return terrain.cells[row * size + col];
     });
     context.clearRect(0, 0, 260, 88);
-    context.font = "10px monospace";
-    context.fillStyle = "#d0b4a0";
+    const ui = themePalette();
+    context.font = `10px ${ui.fontData}`;
+    context.fillStyle = ui.muted;
     context.fillText("10 m", 5, 13);
     context.fillText("0 m", 12, 74);
     context.fillText("A", 31, 84);
     context.fillText("B", 240, 84);
-    context.strokeStyle = "#655e68";
+    context.strokeStyle = ui.border;
     context.lineWidth = 0.7;
     for (const y of [12, 42, 72]) {
       context.beginPath();
@@ -2529,7 +3800,7 @@ function renderTerrain() {
     };
     line(
       samples.map((c) => c.elevation),
-      "#f0c9a2",
+      ui.accentText,
     );
     const grading = el("directiveFamily").value === "grade",
       target = Number(el("directiveTarget").value);
@@ -2540,7 +3811,7 @@ function renderTerrain() {
             ? target
             : c.elevation,
         ),
-        "#65ebd6",
+        ui.selection,
       );
     }
     el("terrainProfileLegend").textContent = grading
@@ -2548,7 +3819,7 @@ function renderTerrain() {
       : "Existing terrain elevation · A–B";
   }
   el("floodEvent").disabled =
-    !managed?.founded || !area || !!terrain.water_level;
+    !managed?.founded || !area || !!terrain.water_level || activeProfile?.profile.rules?.events.disasters === false;
   el("gradeDirective").disabled = !managed?.founded || !area;
   el("recoveryDirective").disabled =
     !managed?.founded || !area || !terrain.water_level;
@@ -2573,6 +3844,7 @@ on("floodEvent", () => {
     .command<ManagedCity>({ command: "flood", area })
     .then((city) => {
       managed = city;
+      if (activeProfile?.profile.rules?.criticalPause) setSimulationRate(0, true);
       refreshManagement();
       draw();
     })
@@ -2896,7 +4168,7 @@ function closeReports() {
 function categoryForFamily(family: Family) {
   if (["residential", "employment", "industry", "logistics"].includes(family))
     return "buildToolGroup";
-  if (["transport", "transit", "corridor"].includes(family))
+  if (["transport", "transit", "corridor", "streetscape"].includes(family))
     return "networkToolGroup";
   if (["utility", "waste"].includes(family)) return "utilityToolGroup";
   if (family === "service") return "serviceToolGroup";
@@ -2951,12 +4223,132 @@ function chooseDirective(family: Family, freePlacement = false) {
   refreshManagement();
   draw();
 }
+let cityNeedsKey = "";
+function renderCityNeeds(city: ManagedCity) {
+  const needs = cityNeeds(city);
+  const key = JSON.stringify(needs);
+  if (key === cityNeedsKey) return;
+  cityNeedsKey = key;
+  el("cityNeeds").hidden = !needs.length;
+  el("cityNeedActions").replaceChildren(...needs.map((need) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "city-need-action";
+    const copy = document.createElement("span");
+    const name = document.createElement("strong");
+    const detail = document.createElement("small");
+    name.textContent = need.label;
+    detail.textContent = need.detail;
+    copy.append(name, detail);
+    button.append(makeUiIcon(need.icon), copy, document.createTextNode("›"));
+    button.onclick = () => prepareQuickPlan(need.plan);
+    return button;
+  }));
+}
+
+function prepareQuickPlan(plan: QuickPlan) {
+  if (!managed?.founded || busy || proposal) return;
+  if (plan.areaId && plan.areaId !== areaState()?.id) {
+    if (!state.planning.areas.some(a => a.id === plan.areaId)) {
+      notice("Survey the blocked district before preparing priority work.");
+      return;
+    }
+    selectArea(plan.areaId);
+  }
+  if (plan.service === "fire" || plan.service === "police") {
+    const incident = managed.services.incidents.find(i =>
+      i.status === "waiting" && i.kind === (plan.service === "fire" ? "fire" : "safety"));
+    if (incident) {
+      const [x, z] = coords(incident.site, size);
+      const district = state.planning.areas.find(a =>
+        containsArea(a.polygon, (x + 0.5) * pitch, (z + 0.5) * pitch));
+      if (district && district.id !== areaState()?.id) selectArea(district.id);
+    }
+  }
+  if (plan.family === "recovery" && !plan.areaId) {
+    const flood = managed.world_events?.events.find(event => event.kind === "flood" && (event.phase === "active" || event.phase === "recovering"));
+    if (flood) { eventCenter.hide(); focusWorldEvent(flood, false); }
+  }
+  if (plan.family === "repair") {
+    const repair = recommendedRepairDistrict(managed,
+      state.planning.areas.filter(a => !plan.areaId || a.id === plan.areaId), size);
+    if (!repair) {
+      openPlanningView("district");
+      notice("Survey a district containing the damaged buildings.");
+      return;
+    }
+    if (areaState()?.id !== repair.area.id) selectArea(repair.area.id);
+    plan = { ...plan, target: repair.target };
+  }
+  if (!areaState() && state.planning.areas.length)
+    selectArea(state.planning.areas[0].id);
+  if (!areaState()) {
+    openPlanningView("district");
+    notice("Select or capture a district first.");
+    return;
+  }
+  if (managed.treasury <= managed.committed) {
+    notice("No uncommitted funds are available.");
+    return;
+  }
+  chooseDirective(plan.family);
+  if (plan.service) setOptionValue(el("directiveService"), plan.service);
+  if (plan.utility) setOptionValue(el("directiveUtility"), plan.utility);
+  renderBuildConfiguration(true);
+  const spec = buildSpec(plan.family,
+    el("directiveService").value as ServiceKind, el("directiveUtility").value);
+  if (plan.target !== undefined)
+    setSliderValue(el("directiveTarget"), Math.min(100000, Math.ceil(plan.target)));
+  else setSliderValue(el("directiveTarget"), spec.presets[1]);
+  setSliderValue(el("directiveBudget"), managed.treasury - managed.committed);
+  const priority = el("directivePriority").value;
+  if (plan.priority) setOptionValue(el("directivePriority"), String(plan.priority));
+  el("assessDirective").click();
+  if (plan.priority) setOptionValue(el("directivePriority"), priority);
+}
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-quick-family]")) {
+  button.onclick = () => {
+    if (!managed) return;
+    const family = button.dataset.quickFamily as Family;
+    prepareQuickPlan(family === "utility" ? recommendedUtility(managed) : { family });
+  };
+}
+on("quickServices", () => {
+  if (managed) prepareQuickPlan(recommendedService(managed));
+});
+on("overviewHome", () => {
+  expansionFocused = false;
+  openPlanningView("district");
+});
+on("overviewPlans", () => openPlanningView("reports"));
+on("overviewFinance", () => el("financeTool").click());
+on("overviewLayers", () => {
+  el("planningLayers").click();
+  revealPanelElement(el("layerOptions"));
+});
+on("overviewAdvanced", () => {
+  expansionFocused = true;
+  if (!el("directiveForm").hidden) {
+    showPlanSettings("advanced");
+    refreshManagement();
+  } else if (!el("urbanExpansionPanel").hidden) {
+    revealPanelElement(el("urbanExpansionPanel"));
+    updateAdvisor(true);
+  } else openCategory("mapToolGroup");
+});
+for (const id of ["expansionMode", "expansionDirection", "expansionExtent", "showMasterPlan"])
+  el(id).addEventListener("change", () => {
+    expansionFocused = true;
+    updateAdvisor(true);
+  });
+
 const toolCategories = document.querySelectorAll<HTMLButtonElement>(
-  "#planningRail .category-toggle",
+  "#planningRail .category-toggle[data-catalog]",
 );
 const categoryNames: Record<string, string> = {
   mapToolGroup: "District & map",
   buildToolGroup: "Zoning templates",
+  architectureToolGroup: "Building catalog",
   networkToolGroup: "Transport",
   utilityToolGroup: "Utilities",
   serviceToolGroup: "Public services",
@@ -2970,7 +4362,13 @@ function renderCategoryCatalog() {
     planningMode && panelCollapsed,
   );
   el("categoryCatalog").hidden = !catalogOpen || !!proposal;
-  el("activeCategoryTitle").textContent = categoryNames[activeCategory];
+  const overview = panelView === "district" && !catalogOpen && !proposal &&
+    !portfolioOpen && !impactOpen && !logisticsOpen && !utilityOpen &&
+    !transitOpen && !servicesOpen && !financeOpen;
+  el("activeCategoryTitle").textContent = overview && managed?.founded
+    ? "City overview"
+    : categoryNames[activeCategory];
+  el("activeCategoryLabel").hidden = overview;
   el("activeCategoryLabel").textContent = catalogOpen
     ? "CHOOSE A TOOL"
     : proposal
@@ -2984,6 +4382,38 @@ function renderCategoryCatalog() {
     el(toggle.dataset.catalog!).hidden = !selected || !catalogOpen;
   }
 }
+const architectureCategory = el("architectureCategory") as unknown as HTMLSelectElement;
+const architectureStyle = el("architectureStyle") as unknown as HTMLSelectElement;
+const districtArchitectureStyle = el("districtArchitectureStyle") as unknown as HTMLSelectElement;
+for (const category of architectureCategories) architectureCategory.add(new Option(category, category));
+for (const style of architectureStyles) {
+  architectureStyle.add(new Option(style, style));
+  districtArchitectureStyle.add(new Option(style, style));
+}
+districtArchitectureStyle.addEventListener("change", () => {
+  const district = areaState();
+  if (!district) return;
+  const styles = state.planning.architectureStyles ??= {};
+  if (districtArchitectureStyle.value)
+    styles[district.id] = districtArchitectureStyle.value as ArchitectureStyle;
+  else delete styles[district.id];
+  notice("Architecture style saved for new buildings in " + district.name);
+  queueProfileSave();
+});
+function refreshArchitectureCatalog() {
+  const district = areaState();
+  el("districtArchitectureName").textContent = district ? district.name : "Select a district";
+  districtArchitectureStyle.disabled = !district;
+  districtArchitectureStyle.value = district ? state.planning.architectureStyles?.[district.id] ?? "" : "";
+  const count = renderArchitectureCatalog(el("architectureList"), architectureCategory.value,
+    el("architectureEra").value, architectureStyle.value, el("architectureSearch").value, managed, !!campaign?.colonies[managed?.id ?? ""], startArchitecturePlacement);
+  el("architectureCount").textContent = count + " designs";
+}
+architectureCategory.addEventListener("change", refreshArchitectureCatalog);
+el("architectureEra").addEventListener("change", refreshArchitectureCatalog);
+architectureStyle.addEventListener("change", refreshArchitectureCatalog);
+el("architectureSearch").addEventListener("input", refreshArchitectureCatalog);
+
 function openCategory(category: string) {
   if (busy || proposal || (!managed?.founded && category !== "mapToolGroup"))
     return;
@@ -2992,6 +4422,7 @@ function openCategory(category: string) {
   if (quickZone || directBuilding || activeDraftTool) clearProjectDraft();
   activeCategory = category;
   catalogOpen = true;
+  if (category === "architectureToolGroup") refreshArchitectureCatalog();
   panelView = category === "mapToolGroup" ? "district" : "build";
   refreshManagement();
   resetPanelPages(el("planningPanel"));
@@ -3030,6 +4461,7 @@ for (const button of document.querySelectorAll(
     renderCategoryCatalog();
   });
 on("paletteGrade", () => chooseDirective("grade"));
+on("paletteStreetscape", () => chooseDirective("streetscape"));
 on("paletteRecovery", () => chooseDirective("recovery"));
 on("paletteStreets", () => {
   if (busy) return;
@@ -3066,6 +4498,7 @@ for (const [id, service] of [
   ["paletteFire", "fire"],
   ["palettePolice", "police"],
   ["palettePark", "park"],
+  ["paletteMaintenance", "maintenance"],
 ]) {
   on(id, () => {
     startBuildingPlacement("service", service as ServiceKind);
@@ -3123,10 +4556,19 @@ on("transitTool", () => {
   draw();
 });
 function renderTransit() {
+  const specialist = managed?.specializations?.mobility?.routes ?? [];
+  showSpecialtyRoutes(specialist, transitOpen && !!managed);
   if (!transitOpen || !managed) return;
   const routes = managed.buses.routes;
+  const specialty = managed.specializations?.mobility;
+  const activeRiders = Object.values(specialty?.rides ?? {});
+  const facilityNames = managed.specializations?.facilities ?? {};
   renderMetricCards("transitSummary", [
     ["Shuttle routes", routes.length, "bus"],
+    ["Specialized routes", specialist.length, "transport"],
+    ["Specialized passengers", activeRiders.length, "staff"],
+    ["Specialized journeys", specialist.reduce((total,route)=>total+route.completed,0), "goals"],
+    ["Specialized cargo", specialist.reduce((total,route)=>total+route.cargo,0), "transport"],
     [
       "Waiting",
       routes.reduce(
@@ -3162,6 +4604,17 @@ function renderTransit() {
       row.append(title, detail, button);
       return row;
     }),
+    ...specialist.map(route=>{
+      const row=document.createElement("article"), title=document.createElement("strong"), detail=document.createElement("p"), button=document.createElement("button");
+      const origin=architectures[facilityNames[String(route.key.site)]?.design]?.name ?? "Terminal";
+      const destination=route.key.peer===null ? "Connected junction" : architectures[facilityNames[String(route.key.peer)]?.design]?.name ?? "Terminal";
+      title.textContent=route.mode.replaceAll("_"," ")+" · "+origin+" → "+destination;
+      detail.textContent=`${route.capacity} seats · ${(route.headway*.4).toFixed(0)} min interval · ${route.completed} completed · ${route.cargo} cargo units`+(route.lighthouse!==null?" · navigation beacon":"");
+      button.textContent="Focus route";
+      button.onclick=()=>{centerJunction(route.key.nodes[0]);state.zoom=3;draw();};
+      row.append(title,detail,button);
+      return row;
+    })
   );
 }
 on("servicesTool", () => {
@@ -3184,6 +4637,7 @@ function renderServices() {
     return;
   }
   const service = managed.services;
+  const maintenance = Object.values(service.facilities).filter((facility) => facility.kind === "maintenance");
   renderMetricCards("serviceSummary", [
     ["Students", observed?.students ?? service.students, "staff"],
     [
@@ -3206,6 +4660,10 @@ function renderServices() {
     ],
     ["Health", observed?.average_health ?? 0, "health"],
     ["Satisfaction", observed?.satisfaction ?? 0, "satisfaction"],
+    ...(maintenance.length ? [
+      ["Maintenance capacity", maintenance.reduce((sum, facility) => sum + facility.staffed_capacity, 0), "repair"],
+      ["Repairs completed", maintenance.reduce((sum, facility) => sum + facility.visits, 0), "repair"],
+    ] as MetricCard[] : []),
   ]);
   const facilities = Object.values(service.facilities);
   el("facilityList").replaceChildren(
@@ -3213,13 +4671,16 @@ function renderServices() {
       const article = document.createElement("article"),
         title = document.createElement("strong"),
         detail = document.createElement("span");
-      title.textContent = `${f.kind} · Plot ${f.site + 1}`;
-      detail.textContent = `${f.staff} staff · ${f.bookings}/${f.staffed_capacity} booked · ${f.visits} completed visits`;
+      title.textContent = `${f.kind === "maintenance" ? "Maintenance center" : f.kind} · Plot ${f.site + 1}`;
+      detail.textContent = f.kind === "maintenance"
+        ? `${f.staff} staff · ${f.staffed_capacity} repairs/day · ${f.visits} completed repairs`
+        : `${f.staff} staff · ${f.bookings}/${f.staffed_capacity} booked · ${f.visits} completed visits`;
       article.append(title, detail);
       article.onclick = () => {
         const [x, z] = coords(f.site, size);
         state.x = (x + 0.5) * pitch;
         state.y = (z + 0.5) * pitch;
+        selectMaintenanceRange(f.site);
         draw();
       };
       return article;
@@ -3293,7 +4754,7 @@ function renderFinance() {
       const bar = document.createElement("span");
       const net = day.income - day.expenses;
       bar.style.height = 20 + (Math.abs(net) / max) * 60 + "px";
-      bar.style.background = net >= 0 ? "#64e4bb" : "#ff825f";
+      bar.style.background = net >= 0 ? "var(--ui-success)" : "var(--ui-danger)";
       bar.title =
         "Day " + Math.floor(day.tick / 3600) + " · " + net.toLocaleString();
       return bar;
@@ -3306,18 +4767,31 @@ function renderFinance() {
         ? "Recent cashflow projects a deficit · review priorities"
         : "Cash forecast based on recent actual daily cashflow.";
   const unlocked = strategy.stage !== "settlement";
-  el("borrowLoan").disabled = !unlocked;
-  el("repayLoan").disabled = strategy.principal + strategy.interest_due === 0;
+  setSliderBounds(
+    el("loanAmount"),
+    1,
+    unlocked ? Math.min(200000, strategy.bank, 500000 - strategy.principal) : 0,
+  );
+  setSliderBounds(
+    el("repayAmount"),
+    1,
+    Math.min(
+      strategy.principal + strategy.interest_due,
+      managed.treasury - managed.committed,
+    ),
+  );
+  el("borrowLoan").disabled = el("loanAmount").disabled;
+  el("repayLoan").disabled = el("repayAmount").disabled;
   el("creditHint").textContent = unlocked
     ? "Up to 200,000 per loan · 1% monthly interest"
     : "Earn town progression to unlock municipal financing.";
   const serialized = JSON.stringify(strategy.policy);
   if (serialized !== shownPolicy) {
     const p = strategy.policy;
-    el("taxRate").value = String(p.tax_rate);
-    el("rentCap").value = String(p.rent_cap);
-    el("transitFare").value = String(p.transit_fare);
-    el("emissionLimit").value = String(p.emission_limit);
+    setSliderValue(el("taxRate"), String(p.tax_rate));
+    setSliderValue(el("rentCap"), String(p.rent_cap));
+    setSliderValue(el("transitFare"), String(p.transit_fare));
+    setSliderValue(el("emissionLimit"), String(p.emission_limit));
     el("rentCap").disabled =
       el("transitFare").disabled =
       el("emissionLimit").disabled =
@@ -3330,20 +4804,28 @@ function renderFinance() {
             name = document.createElement("span");
           name.textContent = label;
           const share = document.createElement("input");
-          share.type = "number";
+          share.type = "range";
           share.min = "0";
           share.max = "100";
           share.value = String(p.allocations[index]);
           share.id = "allocation" + index;
           share.setAttribute("aria-label", label + " budget percentage");
           const priority = document.createElement("input");
-          priority.type = "number";
+          priority.type = "range";
           priority.min = "1";
           priority.max = "5";
           priority.value = String(p.priorities[index]);
           priority.id = "priority" + index;
           priority.setAttribute("aria-label", label + " priority");
-          row.append(name, share, priority);
+          const shareLabel = document.createElement("label");
+          shareLabel.textContent = "Share (%)";
+          shareLabel.append(share);
+          const priorityLabel = document.createElement("label");
+          priorityLabel.textContent = "Priority";
+          priorityLabel.append(priority);
+          row.append(name, shareLabel, priorityLabel);
+          installSlider(share);
+          installSlider(priority);
           return row;
         },
       ),
@@ -3427,10 +4909,11 @@ on("applyPolicy", () => {
 });
 for (const command of ["borrow", "repay"] as const)
   on(command + "Loan", () => {
-    if (!managed || busy) return;
+    const amount = el(command === "borrow" ? "loanAmount" : "repayAmount");
+    if (!managed || busy || amount.disabled) return;
     busy = true;
     void population
-      .command<ManagedCity>({ command, amount: Number(el("loanAmount").value) })
+      .command<ManagedCity>({ command, amount: amount.valueAsNumber })
       .then((city) => {
         managed = city;
         refreshManagement();
@@ -3482,6 +4965,7 @@ on("investmentSettingsTab", () => showPlanSettings("advanced"));
 on("placementSettingsTab", () => showPlanSettings("placement"));
 function clearProjectDraft() {
   showPlanSettings("plan");
+  urbanAdviceFailure = undefined;
   proposal = undefined;
   layoutCandidates = [];
   selectedLayout = 0;
@@ -3493,6 +4977,7 @@ function clearProjectDraft() {
   draftZone = [];
   quickZone = false;
   directBuilding = false;
+  selectedArchitecture = undefined;
   freeRoadDraft = false;
   zoneStart = null;
   activeDraftTool = null;
@@ -3509,7 +4994,7 @@ function startZoneBrush(family: Family, density: number) {
   chooseDirective(family, true);
   setOptionValue(el("directiveDensity"), String(density));
   el("reserveService").checked = false;
-  el("starterJobs").value = "0";
+  setSliderValue(el("starterJobs"), "0");
   el("privateGrowth").checked = false;
   setDraftTool("zones");
   quickZone = true;
@@ -3537,8 +5022,8 @@ function startBuildingPlacement(family: Family, service?: ServiceKind) {
     life_support: 12,
   };
   if (singleCapacity[family])
-    el("directiveTarget").value = String(singleCapacity[family]);
-  el("starterJobs").value = "0";
+    setSliderValue(el("directiveTarget"), String(singleCapacity[family]));
+  setSliderValue(el("starterJobs"), "0");
   el("reserveService").checked = false;
   el("privateGrowth").checked = false;
   setDraftTool("zones");
@@ -3548,11 +5033,36 @@ function startBuildingPlacement(family: Family, service?: ServiceKind) {
   refreshManagement();
   draw();
 }
+function startArchitecturePlacement(design: Architecture) {
+  const role = architectureRole(design);
+  if (!role || !managed?.founded || busy) return;
+  if (!architectureAllowed(design, managed.strategy.stage)) {
+    notice("Requires " + architectureEra(design) + " progression");
+    return;
+  }
+  if (role.family === "life_support" && !campaign?.colonies[managed.id]) {
+    notice("Life-support facilities are available in colonies.");
+    return;
+  }
+  startBuildingPlacement(role.family, role.service);
+  selectedArchitecture = design;
+  if (role.utility) setOptionValue(el("directiveUtility"), role.utility);
+  setOptionValue(el("directiveDensity"), String(architectureLevels(design)));
+  setSliderValue(el("directiveTarget"), String(role.target));
+  activeCategory = "architectureToolGroup";
+  renderBuildConfiguration();
+  refreshManagement();
+  draw();
+}
 on("planDistrictInstead", () => {
   if (!busy) chooseDirective(el("directiveFamily").value as Family);
 });
 on("finishDirectPlacement", () => {
   if (!busy) {
+    if (selectedArchitecture) {
+      openCategory("architectureToolGroup");
+      return;
+    }
     clearProjectDraft();
     updateBoundary();
     draw();
@@ -3563,6 +5073,14 @@ function paintZoneRectangle(x: number, z: number) {
   const end = projectOverlay.pickLot(x, z);
   if (end < 0) {
     draftZone = [];
+    updateProjectOverlay();
+    draw();
+    return;
+  }
+  if (directBuilding && selectedArchitecture?.parcels) {
+    const campus = architectureFootprint(end, size, selectedArchitecture);
+    const rules = currentPlacement("zones");
+    draftZone = rules && campus.every((id) => !rules.plotReason(id)) ? campus : [];
     updateProjectOverlay();
     draw();
     return;
@@ -3590,17 +5108,23 @@ function paintZoneRectangle(x: number, z: number) {
   draw();
 }
 async function commitZoneBrush() {
-  const area = freePlacementArea;
+  const design = directBuilding ? selectedArchitecture : undefined;
+  const role = design ? architectureRole(design) : undefined;
+  const area = design ? { ...freePlacementArea, id: "free-placement/design/" + design.id, name: design.name } : freePlacementArea;
   if (!managed || !draftZone.length || busy) return;
+  if (el("directiveBudget").disabled) {
+    notice("No uncommitted funds are available for construction.");
+    return;
+  }
   const family = el("directiveFamily").value as Family;
   const levels = Number(el("directiveDensity").value);
-  const target = directBuilding
+  const target = role ? role.target : directBuilding
     ? Number(el("directiveTarget").value)
     : draftZone.length *
       (family === "industry"
         ? 24
         : (family === "residential" ? 6 : 8) * levels);
-  if (!directBuilding) el("directiveTarget").value = String(target);
+  if (!directBuilding) setSliderValue(el("directiveTarget"), String(target));
   if (!Number.isFinite(target) || target < 1) {
     notice("Choose a valid building capacity.");
     draftZone = [];
@@ -3615,13 +5139,14 @@ async function commitZoneBrush() {
     starter_jobs: 0,
     private_growth: false,
     levels,
-    budget: Math.min(managed.treasury, Number(el("directiveBudget").value)),
+    budget: Number(el("directiveBudget").value),
     priority: Number(el("directivePriority").value),
     reserve_service: false,
     zone: draftZone.slice(),
     roads: [],
     road_mode: 0,
     service: el("directiveService").value as ServiceKind,
+    utility: role?.utility,
   };
   busy = true;
   const wasPaused = state.paused;
@@ -3646,8 +5171,8 @@ async function commitZoneBrush() {
       proposal: result,
     });
     draftZone = [];
-    if (!state.planning.areas.some((a) => a.id === area.id)) {
-      state.planning.areas.push(area);
+    if (!state.planning.areas.some((a) => a.id === freePlacementArea.id)) {
+      state.planning.areas.push(freePlacementArea);
       updateAreas();
     }
     if (quickZone)
@@ -3696,7 +5221,7 @@ function pickProjectDraft(x: number, z: number, toggle = true, quiet = false) {
     el("directiveFamily").value === "transport" &&
     draftRoads.length
   )
-    el("directiveTarget").value = String(draftRoads.length);
+    setSliderValue(el("directiveTarget"), String(draftRoads.length));
   el("toolHint").textContent =
     `${draftRoads.length} road segments · ${draftZone.length} zoned plots`;
   updateProjectOverlay();
@@ -3729,6 +5254,7 @@ function renderProposal() {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "layout-variant";
+      button.id = `layout-variant-${index}`;
       button.setAttribute("aria-pressed", String(index === selectedLayout));
       const title = document.createElement("strong");
       title.textContent = `Variant ${index + 1}`;
@@ -3759,7 +5285,13 @@ function renderProposal() {
     proposal.directive.service ?? "school",
     proposal.directive.utility ?? "both",
   );
-  el("reviewTitle").textContent = "Review " + spec.title.toLowerCase();
+  el("reviewTitle").textContent = spec.title;
+  const reviewImage = document.querySelector<HTMLImageElement>("#reviewImage")!;
+  const image = buildImage(spec, proposal.directive.levels);
+  reviewImage.hidden = !image;
+  if (image && reviewImage.getAttribute("src") !== image) reviewImage.src = image;
+  el("reviewReady").textContent = proposal.blockers.length ? "Needs revision" : "Ready to build";
+  el("reviewReady").classList.toggle("warning-text", proposal.blockers.length > 0);
   const housing = proposal.projects
     .filter((p) => p.work === "housing")
     .reduce((sum, p) => sum + p.capacity, 0);
@@ -3790,7 +5322,9 @@ function renderProposal() {
       ],
     );
   if (proposal.directive.family === "service")
-    metrics.splice(0, 2, ["Service capacity", proposal.capacity, "services"]);
+    metrics.splice(0, 2, proposal.directive.service === "maintenance"
+      ? ["Repairs/day", proposal.capacity, "repair"]
+      : ["Service capacity", proposal.capacity, "services"]);
   if (proposal.directive.family === "waste")
     metrics.splice(0, 2, ["Waste/day", proposal.capacity, "waste"]);
   if (proposal.directive.family === "grade")
@@ -3806,10 +5340,9 @@ function renderProposal() {
       "clock",
     ]);
   renderMetricCards("proposalNumbers", metrics);
-  el("proposalBlockers").textContent = [
-    ...proposal.blockers,
-    ...proposal.notes,
-  ].join(" • ");
+  el("proposalBlockers").textContent = proposal.blockers.join(" • ");
+  el("proposalNotes").textContent = proposal.notes.join(" • ");
+  el("proposalNotes").hidden = !proposal.notes.length;
   const grouped = new Map<string, Project[]>();
   for (const project of proposal.projects) {
     if (!grouped.has(project.work)) grouped.set(project.work, []);
@@ -3831,11 +5364,13 @@ function renderProposal() {
   el("approveProposal").disabled = proposal.blockers.length > 0;
   refreshManagement();
   resetPanelPages(el("planningPanel"));
+  updateAdvisor(true);
   draw();
 }
 on("foundSettlement", () => {
   const area = areaState();
   if (!area || busy) return;
+  const autoAction = advisorAutoDispatching;
   busy = true;
   void population
     .command<ManagedCity>({
@@ -3844,14 +5379,18 @@ on("foundSettlement", () => {
       budget: Number(el("startingBudget").value),
       area,
     })
-    .then((city) => {
+    .then(async (city) => {
       managed = city;
+      if (city.terrain && activeProfile && normalizeRules(activeProfile.profile.rules).events.disasters) {
+        managed = await population.command<ManagedCity>({ command: "event_automatic_floods", enabled: true });
+      }
       panelView = "build";
       activeCategory = "buildToolGroup";
       catalogOpen = false;
       setOptionValue(el("directiveFamily"), "residential");
-      el("directiveTarget").value = "48";
-      el("starterJobs").value = "32";
+      setSliderBounds(el("directiveTarget"), 1, 100000);
+      setSliderValue(el("directiveTarget"), "48");
+      setSliderValue(el("starterJobs"), "32");
       (el("advancedPlanSettings") as unknown as HTMLDetailsElement).open =
         false;
       refreshManagement();
@@ -3860,6 +5399,7 @@ on("foundSettlement", () => {
     .catch((error) => notice(String(error)))
     .finally(() => {
       busy = false;
+      if (autoAction) finishAdvisorAutoAction();
     });
 });
 on("draftRoads", () => setDraftTool("roads"));
@@ -3874,10 +5414,12 @@ function renderBuildConfiguration(resetTarget = false) {
   const utility = el("directiveUtility").value;
   const density = Number(el("directiveDensity").value);
   const spec = buildSpec(family, service, utility);
+  setSliderBounds(el("directiveTarget"), 1,
+    family === "grade" ? 9 : family === "launch" ? 100 : 100000);
   el("buildHeader").title = spec.description;
   const fixedPlacement =
-    directBuilding &&
-    ["logistics", "research", "spaceport", "life_support"].includes(family);
+    !!selectedArchitecture || (directBuilding &&
+    ["logistics", "research", "spaceport", "life_support"].includes(family));
   const targetVisible =
     family !== "corridor" && family !== "recovery" && !fixedPlacement;
   const zoning = ["residential", "employment", "industry"].includes(family);
@@ -3933,21 +5475,21 @@ function renderBuildConfiguration(resetTarget = false) {
       "life_support",
     ].includes(family);
   const streetPlacement =
-    ["transport", "utility", "transit"].includes(family) ||
+    ["transport", "utility", "transit", "streetscape"].includes(family) ||
     (parcelPlacement && family !== "grade");
   el("projectTypePicker").hidden = directBuilding;
   el("directiveTargetField").hidden = !targetVisible || family === "transit";
   el("busIntervalField").hidden = family !== "transit";
   el("capacityTemplates").hidden = !targetVisible;
-  el("densityField").hidden = !zoning;
+  el("densityField").hidden = !zoning || !!selectedArchitecture;
   el("densityLabel").textContent =
     family === "industry" ? "Factory height" : "Building density";
   el("densityHelp").textContent =
     family === "industry"
       ? "Each factory provides 24 jobs at any height."
       : "Higher density fits more capacity on each plot.";
-  el("utilityField").hidden = family !== "utility";
-  el("serviceField").hidden = family !== "service";
+  el("utilityField").hidden = family !== "utility" || !!selectedArchitecture;
+  el("serviceField").hidden = family !== "service" || !!selectedArchitecture;
   el("busCapacityField").hidden = family !== "transit";
   el("privateGrowthField").hidden = !["residential", "employment"].includes(
     family,
@@ -3963,15 +5505,17 @@ function renderBuildConfiguration(resetTarget = false) {
   el("clearTools").hidden =
     directBuilding || (!streetPlacement && !parcelPlacement);
   el("toolHint").hidden = !streetPlacement && !parcelPlacement;
-  el("buildCategory").textContent = spec.category;
-  el("buildTitle").textContent = spec.title;
-  el("buildDescription").textContent = spec.description;
+  el("buildCategory").textContent = selectedArchitecture?.category ?? spec.category;
+  el("buildTitle").textContent = selectedArchitecture?.name ?? spec.title;
+  el("buildDescription").textContent = selectedArchitecture
+    ? (architectureRole(selectedArchitecture)?.label ?? "") + " · One surveyed parcel"
+    : spec.description;
   el("directiveTargetLabel").textContent =
     layoutContext.expansion === "demolition"
       ? "Vacant houses to clear"
       : spec.target;
   const preview = document.querySelector<HTMLImageElement>("#buildPreview")!;
-  const image = buildImage(spec, density);
+  const image = selectedArchitecture ? architectureImage(selectedArchitecture.id) : buildImage(spec, density);
   preview.hidden = !image;
   if (image && preview.getAttribute("src") !== image) {
     preview.src = image;
@@ -3994,11 +5538,9 @@ function renderBuildConfiguration(resetTarget = false) {
     transit: 120,
   };
   if (resetTarget)
-    el("directiveTarget").value = String(
-      defaultTarget[family] ?? spec.presets[1],
-    );
+    setSliderValue(el("directiveTarget"), defaultTarget[family] ?? spec.presets[1]);
   if (family === "transit" && document.activeElement !== el("busInterval"))
-    el("busInterval").value = String(Number(el("directiveTarget").value) * 0.4);
+    setSliderValue(el("busInterval"), Number(el("directiveTarget").value) * 0.4);
   const key = [family, service, utility].join("/");
   if (renderedTemplateKey !== key) {
     renderedTemplateKey = key;
@@ -4021,7 +5563,7 @@ function renderBuildConfiguration(resetTarget = false) {
             : value.toLocaleString() + " " + spec.unit;
         button.append(label, units);
         button.onclick = () => {
-          el("directiveTarget").value = String(value);
+          setSliderValue(el("directiveTarget"), String(value));
           el("directiveTarget").dispatchEvent(new Event("input"));
         };
         return button;
@@ -4068,9 +5610,7 @@ el("directiveService").onchange = () => renderBuildConfiguration(true);
 el("directiveUtility").onchange = () => renderBuildConfiguration(true);
 el("directiveDensity").onchange = () => renderBuildConfiguration();
 el("busInterval").onchange = () => {
-  el("directiveTarget").value = String(
-    Math.round(Number(el("busInterval").value) * 2.5),
-  );
+  setSliderValue(el("directiveTarget"), Math.round(Number(el("busInterval").value) * 2.5));
   renderBuildConfiguration();
 };
 el("directiveTarget").addEventListener("input", () =>
@@ -4187,12 +5727,12 @@ function openSuggestedLayout(
       suggestion.settings.expansion === "redevelopment") ||
     suggestion.settings.expansion === "demolition"
   )
-    el("directiveTarget").value = "1";
+    setSliderValue(el("directiveTarget"), "1");
   layoutContext = { ...suggestion.settings };
   setOptionValue(el("layoutStyle"), suggestion.settings.style);
   setOptionValue(el("layoutBlockSize"), String(suggestion.settings.block_size));
   setOptionValue(el("layoutRotation"), String(suggestion.settings.rotation));
-  el("layoutSeed").value = String(suggestion.settings.seed);
+  setSliderValue(el("layoutSeed"), String(suggestion.settings.seed));
   if (suggestion.settings.hybrid) {
     setOptionValue(el("hybridFirst"), suggestion.settings.hybrid[0]);
     setOptionValue(el("hybridSecond"), suggestion.settings.hybrid[1]);
@@ -4224,6 +5764,7 @@ function renderMasterPlans() {
       description.textContent = `${layoutStyles.find(([style]) => style === entry.settings.style)?.[1] ?? entry.settings.style} · ${entry.reserved.length} reserved plots`;
       const edit = document.createElement("button");
       edit.type = "button";
+      edit.id = `master-review-${entry.id}`;
       edit.textContent = "Review layout";
       edit.onclick = () => {
         if (!busy)
@@ -4265,8 +5806,10 @@ function removeMasterPlan(entry: MasterEntry) {
     });
 }
 on("surveyExpansion", () => {
+  expansionFocused = true;
   const source = areaState();
   if (!managed || !source || busy) return;
+  const reportFailure = beginUrbanAdviceRequest();
   busy = true;
   void population
     .command<ExpansionSuggestion>({
@@ -4288,7 +5831,10 @@ on("surveyExpansion", () => {
           : "residential",
       );
     })
-    .catch((error) => notice(String(error)))
+    .catch((error) => {
+      reportFailure(error);
+      notice(String(error));
+    })
     .finally(() => {
       busy = false;
     });
@@ -4300,6 +5846,7 @@ el("showMasterPlan").onchange = () => {
 on("saveMasterPlan", () => {
   const candidate = layoutCandidates[selectedLayout];
   if (!managed || !candidate || !layoutRequest || busy) return;
+  const reportFailure = beginUrbanAdviceRequest();
   busy = true;
   void population
     .command<ManagedCity>({
@@ -4312,32 +5859,35 @@ on("saveMasterPlan", () => {
       managed = city;
       clearProjectDraft();
       panelView = "district";
+      expansionFocused = true;
       refreshManagement();
       draw();
     })
-    .catch((error) => notice(String(error)))
+    .catch((error) => {
+      reportFailure(error);
+      notice(String(error));
+    })
     .finally(() => {
       busy = false;
     });
 });
 on("assessDirective", () => {
   const area = freeRoadDraft ? freePlacementArea : areaState();
-  if (!area || busy) return;
+  if (!area || busy || el("directiveBudget").disabled) return;
   if (freeRoadDraft && !draftRoads.length) {
     notice("Draw at least one street alignment on the map.");
     return;
   }
   if (el("directiveFamily").value === "transit") {
     if (!el("busInterval").reportValidity()) return;
-    el("directiveTarget").value = String(
-      Math.round(Number(el("busInterval").value) * 2.5),
-    );
+    setSliderValue(el("directiveTarget"), Math.round(Number(el("busInterval").value) * 2.5));
   }
+  const autoAssessment = advisorAutoDispatching;
   const directive: Directive = {
     area,
     family: el("directiveFamily").value as Family,
     target: Number(el("directiveTarget").value),
-    private_growth: el("privateGrowth").checked,
+    private_growth: el("directiveFamily").value === "streetscape" ? false : el("privateGrowth").checked,
     service: el("directiveService").value as ServiceKind,
     bus_capacity: Number(el("busCapacity").value),
     utility:
@@ -4347,14 +5897,15 @@ on("assessDirective", () => {
     starter_jobs: el("starterJobsField").hidden
       ? 0
       : Number(el("starterJobs").value),
-    levels: Number(el("directiveDensity").value),
+    levels: el("directiveFamily").value === "streetscape" ? finishTier(managed?.strategy.stage) + 1 : Number(el("directiveDensity").value),
     budget: Number(el("directiveBudget").value),
     priority: Number(el("directivePriority").value),
-    reserve_service: el("reserveService").checked,
+    reserve_service: el("directiveFamily").value === "streetscape" ? false : el("reserveService").checked,
     zone: draftZone,
     roads: draftRoads,
     road_mode: Number(el("directiveRoadMode").value),
   };
+  const reportFailure = beginUrbanAdviceRequest();
   busy = true;
   activeDraftTool = null;
   reviewResume = !state.paused;
@@ -4408,18 +5959,22 @@ on("assessDirective", () => {
   void assessment
     .then((value) => {
       proposal = value;
+      advisorAutoProposal = autoAssessment ? value : undefined;
       renderProposal();
     })
     .catch((error) => {
+      reportFailure(error);
       resumeReview();
       refreshManagement();
       notice(String(error));
     })
     .finally(() => {
       busy = false;
+      if (autoAssessment) finishAdvisorAutoAction();
     });
 });
 on("reviseProposal", () => {
+  urbanAdviceFailure = undefined;
   proposal = undefined;
   layoutCandidates = [];
   selectedLayout = 0;
@@ -4430,6 +5985,8 @@ on("reviseProposal", () => {
 });
 on("approveProposal", () => {
   if (!proposal || busy) return;
+  const autoAction = advisorAutoDispatching;
+  const reportFailure = beginUrbanAdviceRequest();
   busy = true;
   const candidate = layoutCandidates[selectedLayout];
   const approval =
@@ -4452,9 +6009,13 @@ on("approveProposal", () => {
       refreshManagement();
       draw();
     })
-    .catch((error) => notice(String(error)))
+    .catch((error) => {
+      reportFailure(error);
+      notice(String(error));
+    })
     .finally(() => {
       busy = false;
+      if (autoAction) finishAdvisorAutoAction();
     });
 });
 on("planPortfolio", () => {
@@ -4524,13 +6085,34 @@ async function queryArea() {
     notice(String(error));
   }
 }
+let lastVacancyDay = "";
+// A seriously deteriorated empty residential or employment parcel uses a
+// visibly dark, unlit finish. The occupancy count comes from the active worker.
+async function refreshVacancyVisuals() {
+  if (!managed?.founded || !managed.sites.some(site => [0,1,3,5].includes(site.kind) && site.condition < 40)) return;
+  const city = managed.id;
+  const day = Math.floor((population.latest?.tick ?? 0) / 3600);
+  const key = city + "/" + day;
+  if (key === lastVacancyDay) return;
+  const counts = await population.lotCounts();
+  if (managed?.id !== city || !planningMode) return;
+  lastVacancyDay = key;
+  for (const [id, site] of managed.sites.entries()) {
+    const vacancy = site.condition < 40 && [0,1,3,5].includes(site.kind) &&
+      counts[id * 2 + ([0,5].includes(site.kind) ? 0 : 1)] === 0 ? true : undefined;
+    const lot = state.lots[id];
+    if (lot.visualVacant === vacancy) continue;
+    state.lots[id] = {...lot, visualVacant: vacancy};
+    tiles.remove(id);
+  }
+}
 async function pollManagement() {
   if (
     !planningMode ||
     !managed ||
     querying ||
-    performance.now() - lastManagementPoll < 250 ||
-    (population.latest?.tick ?? 0) - lastManagementTick < 60
+    (!criticalRefresh && (performance.now() - lastManagementPoll < 250 ||
+      (population.latest?.tick ?? 0) - lastManagementTick < 60))
   )
     return;
   querying = true;
@@ -4543,12 +6125,15 @@ async function pollManagement() {
     }>({ command: "summary" });
     if (
       !managed ||
-      summary.revision !== managed.revision ||
+      criticalRefresh || summary.revision !== managed.revision ||
       summary.treasury !== managed.treasury
     ) {
       managed = await population.command<ManagedCity>({ command: "ui_state" });
+      criticalRefresh = false;
       refreshManagement();
     }
+    eventCenter.update(managed, areaState(), population.latest?.tick ?? 0, planningMode && state.mapScale === "city", activeProfile?.profile.rules?.events.disasters !== false);
+    await refreshVacancyVisuals();
     await queryArea();
     if (el("dataLayer").value !== "none") {
       selectedCounts = await population.lotCounts();
@@ -4575,18 +6160,23 @@ on("showImpact", () => {
 });
 on("backToDirective", () => openPlanningView("build"));
 on("followResident", () => el("follow").click());
-for (const multiplier of [1, 2, 4])
-  on("speed" + multiplier, () => {
-    gameSpeed = multiplier;
-    applyGameSpeed();
-    for (const value of [1, 2, 4])
-      el("speed" + value).setAttribute(
-        "aria-pressed",
-        String(value === multiplier),
-      );
-  });
+function setSimulationRate(rate: 0 | 1 | 2 | 4, automatic = false) {
+  if (proposal || (busy && reviewResume)) return;
+  emergencyPaused = false;
+  if (!automatic) advisorAutoManualSpeed = true;
+  if (rate) gameSpeed = rate;
+  state.paused = rate === 0;
+  applyGameSpeed();
+  population.pause(state.paused);
+  if (planningMode) renderFirstCityGuide();
+  draw();
+  setUiIcon("playIcon", state.paused ? "play" : "pause");
+  queueProfileSave();
+}
 el("nextDay").onclick = async () => {
   if (busy || proposal || !managed?.founded) return;
+  emergencyPaused = false;
+  advisorAutoManualSpeed = true;
   busy = true;
   el("nextDay").disabled = true;
   el("nextDayText").textContent = "Advancing…";
@@ -4672,6 +6262,9 @@ function cancelDraft() {
   }
 }
 function selectArea(id: string | null) {
+  selectedMaintenanceRange = undefined;
+  maintenanceCoverage = undefined;
+  expansionFocused = false;
   financeOpen = false;
   state.planning.selected = id;
   observed = undefined;
@@ -4967,15 +6560,17 @@ function updatePlanningView() {
   const tick = population.latest?.tick ?? 0;
   const days = Math.floor(tick / 3600);
   const minutes = Math.floor(((tick % 3600) * 1440) / 3600);
-  el("clockTime").textContent =
+  el("clockTimeValue").textContent =
     `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-  el("calendar").textContent =
-    `Year ${Math.floor(days / 365) + 1} · Day ${(days % 365) + 1}`;
-  el("cityResidents").textContent =
-    (population.latest?.count ?? population.count).toLocaleString() +
-    " residents";
+  el("calendarYear").textContent = String(Math.floor(days / 365) + 1);
+  el("calendarDay").textContent = String((days % 365) + 1);
+  el("cityResidentsValue").textContent =
+    (population.latest?.count ?? population.count).toLocaleString();
   setUiIcon("planPauseIcon", state.paused ? "play" : "pause");
-  el("planPauseText").textContent = state.paused ? "Play" : "Pause";
+  const rate = state.paused ? 0 : gameSpeed;
+  el("planPause").dataset.rate = String(rate);
+  el("planPauseText").textContent = rate ? `${rate}×` : "Pause";
+  el("planPause").setAttribute("aria-label", `Simulation ${rate ? `${rate}×` : "paused"} · Click to change speed`);
   const occupiedLabels: [number, number][] = [];
   for (const { id, element, caption, x, z } of labels
     .slice()
@@ -5030,6 +6625,9 @@ function updatePlanningView() {
 function syncPlanningMode() {
   applyGameSpeed();
   document.body.classList.toggle("planning", planningMode);
+  const autosaveStatus = el("autosaveStatus");
+  if (planningMode) el("locationMenu").after(autosaveStatus);
+  else el("sandboxTitle").append(autosaveStatus);
   for (const id of [
     "planningBar",
     "planningRail",
@@ -5043,11 +6641,7 @@ function syncPlanningMode() {
   el("showTraffic").disabled =
     state.planning.undeveloped && !managed?.serviced.length;
   el("planRoads").disabled = !managed?.founded;
-  el("cityTitle").textContent = managed?.founded
-    ? managed.name.toUpperCase()
-    : state.planning.undeveloped
-      ? "UNDEVELOPED WORLD"
-      : "NEON BAY";
+  updateLocationTitle();
 }
 el("areaPicker").onchange = () => selectArea(el("areaPicker").value || null);
 on("captureArea", () => {
@@ -5139,7 +6733,7 @@ el("dataLayer").onchange = async () => {
   updateMetricLayer();
   draw();
 };
-on("planPause", () => el("play").click());
+on("planPause", () => setSimulationRate(state.paused ? 1 : gameSpeed === 1 ? 2 : gameSpeed === 2 ? 4 : 0));
 el("planSave").onclick = saveProject;
 on("planLoad", () => el("open").click());
 on("planUndo", () => el("undo").click());
@@ -5147,6 +6741,10 @@ on("planRoads", () => {
   chooseDirective("transport");
   if (managed?.serviced.length || !managed?.greenfield) el("roads").click();
 });
+if (activeProfile) {
+  el("settlementName").value = activeProfile.profile.cityName;
+  setSliderValue(el("startingBudget"), activeProfile.profile.budget);
+}
 if (emptyStart) {
   state.lots = Array.from({ length: size * size }, () => ({
     kind: -1,
@@ -5177,23 +6775,209 @@ managedReady = initializeManagement();
 updateAreas();
 on("play", () => {
   if (proposal || (busy && reviewResume)) return;
+  emergencyPaused = false;
+  advisorAutoManualSpeed = true;
   state.paused = !state.paused;
   population.pause(state.paused);
   if (planningMode) renderFirstCityGuide();
   draw();
   setUiIcon("playIcon", state.paused ? "play" : "pause");
+  queueProfileSave();
 });
+let menuPausedSimulation = false;
+let savingProfile: Promise<boolean> | undefined;
+function updateAutosaveStatus(
+  state: "loading" | "saving" | "saved" | "error",
+  label: string,
+) {
+  if (!activeProfile) return;
+  const status = el("autosaveStatus");
+  const time = document.querySelector<HTMLTimeElement>("#autosaveTime")!;
+  status.hidden = false;
+  status.dataset.state = state;
+  el("autosaveState").textContent = label;
+  const date = new Date(activeProfile.profile.updatedAt);
+  const lastSaved = activeProfile.profile.revision > 0 && Number.isFinite(date.getTime());
+  time.hidden = !lastSaved;
+  el("autosaveNever").hidden = lastSaved;
+  if (lastSaved) {
+    time.dateTime = date.toISOString();
+    time.textContent = date.toLocaleString([], {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+  } else {
+    time.removeAttribute("datetime");
+    time.textContent = "";
+  }
+  if (status.matches(":hover, :focus-visible")) positionAutosaveTooltip();
+}
+function positionAutosaveTooltip() {
+  const status = el("autosaveStatus");
+  const tooltip = el("autosaveTooltip");
+  const left = status.getBoundingClientRect().left;
+  const fit = Math.max(8, Math.min(left, innerWidth - tooltip.offsetWidth - 8));
+  status.style.setProperty("--autosave-tooltip-offset", `${fit - left}px`);
+}
+el("autosaveStatus").addEventListener("pointerenter", positionAutosaveTooltip);
+el("autosaveStatus").addEventListener("focus", positionAutosaveTooltip);
+window.addEventListener("resize", positionAutosaveTooltip);
+function autosaveProfile(): Promise<boolean> {
+  if (!activeProfile) return Promise.resolve(true);
+  if (savingProfile) return savingProfile;
+  if (!profileReady || busy) return Promise.resolve(false);
+  clearTimeout(profileSaveTimer);
+  busy = true;
+  updateAutosaveStatus("saving", "Autosave · Saving…");
+  savingProfile = (async () => {
+    try {
+      const { project, summary, rules } = await captureProject(menuPausedSimulation ? false : state.paused);
+      let thumbnail: string | undefined;
+      if (canvas.width && canvas.height && !tiles.needsFrame) {
+        const preview = document.createElement("canvas");
+        preview.width = 320;
+        preview.height = 180;
+        preview.getContext("2d")?.drawImage(canvas, 0, 0, preview.width, preview.height);
+        try { thumbnail = preview.toDataURL("image/jpeg", 0.68); } catch { /* Preview is optional; the simulation still saves. */ }
+      }
+      await storeProfileProject(project, { ...summary, thumbnail }, rules);
+      updateAutosaveStatus("saved", "Autosave · Saved");
+      return true;
+    } catch (error) {
+      updateAutosaveStatus("error", "Autosave · Failed");
+      notice(`Autosave failed: ${String(error)}`);
+      return false;
+    } finally {
+      busy = false;
+    }
+  })().finally(() => { savingProfile = undefined; });
+  return savingProfile;
+}
+async function initializeProfileSession() {
+  if (!activeProfile) return;
+  updateAutosaveStatus("loading", "Autosave · Loading…");
+  if (activeProfile.project) busy = true;
+  try {
+    await managedReady;
+    if (activeProfile.project) await restoreProject(activeProfile.project);
+    profileReady = true;
+  } catch (error) {
+    updateAutosaveStatus("error", "Autosave · Restore failed");
+    notice(`Could not restore profile: ${String(error)}`);
+    // Do not replace the stored snapshot when restoration has failed.
+  } finally {
+    busy = false;
+  }
+  if (!profileReady) return;
+  await autosaveProfile();
+  window.setInterval(() => { void autosaveProfile(); }, 15000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) void autosaveProfile();
+  });
+}
+void initializeProfileSession();
+for (const link of document.querySelectorAll<HTMLAnchorElement>("#worldMenu a")) {
+  link.addEventListener("click", async (event) => {
+    if (!activeProfile || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (await autosaveProfile()) location.assign(link.href);
+    else notice("Please wait for your profile to save before changing worlds.");
+  });
+}
+connectGameMenu(
+  () => {
+    if (busy) {
+      notice("Please wait for the current operation to finish.");
+      return false;
+    }
+    menuPausedSimulation = !state.paused;
+    if (menuPausedSimulation) setSimulationRate(0, true);
+    return true;
+  },
+  () => {
+    if (menuPausedSimulation && state.paused) setSimulationRate(gameSpeed, true);
+    menuPausedSimulation = false;
+  },
+  async (preference, value) => {
+    if (preference === "resolution") resize();
+    else if (preference === "advisor") setAdvisorMinimized(isAdvisorMinimized());
+    else if (preference === "building-damage") {
+      if (savingProfile) await savingProfile;
+      if (busy) throw Error("Wait for the current city operation to finish.");
+      busy = true;
+      try {
+        const enabled = value ?? buildingDamageEnabled();
+        await population.setBuildingDamage(enabled);
+        setBuildingDamagePreference(enabled);
+        if (planningMode && managed) {
+          managed = await population.command<ManagedCity>({ command: "ui_state" });
+          if (!buildingDamageEnabled() &&
+              (proposal?.directive.family === "repair" ||
+                (panelView === "build" && el("directiveFamily").value === "repair"))) {
+            menuPausedSimulation ||= reviewResume;
+            reviewResume = false;
+            clearProjectDraft();
+            panelView = "district";
+            catalogOpen = false;
+          }
+          refreshManagement();
+          updateAdvisor(true);
+          draw();
+        }
+      } finally {
+        busy = false;
+        queueProfileSave();
+      }
+    }
+    else {
+      repaintThemeThumbnails();
+      if (planningMode) {
+        updateBoundary();
+        updateProjectOverlay();
+        renderTerrain();
+      } else if (sandboxPreview) {
+        urbanOverlay.set(managed, sandboxPreview.candidate, false);
+      }
+      renderRegion();
+      draw();
+    }
+  },
+  async () => {
+    if (!activeProfile) return window.confirm("Leave this session? Export a backup first to keep progress.");
+    const saved = await autosaveProfile();
+    return saved || window.confirm("The profile could not be saved. Leave without the latest progress?");
+  },
+);
 let last = performance.now();
 function frame(now: number) {
+  if (deferredExit && !busy) {
+    const resume = deferredExit === managed?.id && state.mapScale === "city" && state.zoom === 0;
+    deferredExit = undefined;
+    if (resume) void openRegion("region", false, true);
+  }
+  regionalMap.frame(now);
+  let renderMotion = !!arrival && state.mapScale === "city";
+  if (cityZoomMotion && state.mapScale === "city") {
+    const progress = Math.min(1, (now - cityZoomMotion.started) / 240);
+    cityZoomMotion.value = Math.exp(T.MathUtils.lerp(cityZoomMotion.from, cityZoomMotion.to, progress * progress * (3 - 2 * progress)));
+    if (progress === 1) cityZoomMotion = undefined;
+    renderMotion = true;
+  }
   if (now - last >= 15) {
-    if (planningMode && busy) void pollManagement();
+    if (planningMode && (busy || criticalRefresh)) void pollManagement();
     if (state.mapScale !== "city") void pollCampaign();
     if (!state.paused && !drag) {
       state.seconds += Math.min(0.2, (now - last) / 1000) * gameSpeed;
-      draw();
-    } else if (tiles.needsFrame || (planningMode && busy)) draw();
+      renderMotion = true;
+    } else if (tiles.needsFrame || (planningMode && busy)) renderMotion = true;
     last = now;
   }
+  if (renderMotion) draw();
   updateAdvisor();
   requestAnimationFrame(frame);
 }

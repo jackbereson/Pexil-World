@@ -62,6 +62,15 @@ const specs: Record<Family, BuildSpec> = {
     unit: "segments",
     icon: "road",
   },
+  streetscape: {
+    category: "Transport",
+    title: "Street and parcel finishes",
+    description: "Fund the best unlocked pavement, sidewalks and finished building surroundings in the selected district.",
+    target: "Roads and parcels to improve",
+    presets: [3, 12, 36],
+    unit: "surfaces",
+    icon: "road",
+  },
   utility: {
     category: "Utilities",
     title: "Utility connections",
@@ -220,6 +229,15 @@ const services: Record<ServiceKind, Omit<BuildSpec, "category">> = {
     presets: [40, 80, 200],
     unit: "capacity",
     image: "park",
+  },
+  maintenance: {
+    title: "Maintenance center",
+    description: "Staffed crews repair nearby buildings through connected streets every day.",
+    target: "Repair visits per day",
+    presets: [4, 12, 24],
+    unit: "repairs/day",
+    image: "warehouse",
+    icon: "repair",
   },
 };
 

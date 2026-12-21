@@ -3,6 +3,7 @@
 - Accept user input in Vietnamese or English.
 - Default to English for reasoning, progress updates, and technical explanations.
 - Translate the final user-facing response in Codex into concise, clear Vietnamese unless the user explicitly requests another language.
+- Write all project plans, implementation roadmaps, design specifications, and related planning artifacts entirely in English, including headings, tables, diagrams, examples, and acceptance criteria. Apply this rule when revising existing plans as well. Do not spend tokens drafting or duplicating plans in Vietnamese.
 - Preserve the intended language of project content, translations, and localization files.
 - Keep responses concise without sacrificing accuracy or completeness.
 
@@ -45,6 +46,7 @@
 
 ## Testing and Completion
 
+- After each test run, pass or fail, review the results and automatically delete temporary files that run created in `.scratch/`, including test scripts, screenshots, recordings, logs and build outputs. Prefer a separate directory per run and verify cleanup before finishing. Preserve user-requested artifacts, pre-existing files and other runs' outputs. Never clear the entire shared directory.
 - For behavior changes and bugs, exercise the public interface or player workflow. Reproduce a reported bug with a focused failing test or deterministic harness, then fix it and rerun the original scenario. Use small test-first vertical slices for new behavior when useful.
 - Test outcomes and invariants through the real Rust/Wasm commands and worker/UI flows. Use independent expected results, fixed seeds, legacy fixtures, and meaningful failure cases. Use native Rust tests for geometry and core algorithms, `bench/*.test.mjs` for Wasm integration, and existing Playwright scenarios for browser behavior.
 - For Rust/Wasm changes, run `cargo test`, `cargo clippy --all-targets -- -D warnings` and `npm run unit` (which builds fresh Wasm). For runtime TypeScript or Rust changes, run `npm run lint` and `npm run build`. Keep formatting scoped to touched code.

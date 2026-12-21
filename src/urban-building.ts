@@ -30,6 +30,15 @@ export function orientBuilding(
       maxZ = Math.max(maxZ, source[v + 2]);
     }
   }
+  // Include the removed extents when finding the original building's pivot so
+  // its surviving geometry does not shift when a corner collapses.
+  const fractures = data.fractures?.slice();
+  if (fractures) for (let i = 0; i < fractures.length; i += 10) {
+    minX = Math.min(minX, fractures[i] - fractures[i + 3] / 2);
+    maxX = Math.max(maxX, fractures[i] + fractures[i + 3] / 2);
+    minZ = Math.min(minZ, fractures[i + 2] - fractures[i + 5] / 2);
+    maxZ = Math.max(maxZ, fractures[i + 2] + fractures[i + 5] / 2);
+  }
   if (!elevated.length) return data;
   const cx = (minX + maxX) / 2,
     cz = (minZ + maxZ) / 2,
@@ -60,5 +69,13 @@ export function orientBuilding(
       normals[v] = nx * c - nz * s;
       normals[v + 2] = nx * s + nz * c;
     }
-  return { ...data, positions, normals };
+  if (fractures) for (let i = 0; i < fractures.length; i += 10) {
+    const x = fractures[i] - cx, z = fractures[i + 2] - cz;
+    fractures[i] = 25 + (x * c - z * s) * scale;
+    fractures[i + 2] = 25 + (x * s + z * c) * scale;
+    fractures[i + 3] *= scale;
+    fractures[i + 5] *= scale;
+    fractures[i + 9] = -angle;
+  }
+  return { ...data, positions, normals, ...(fractures ? { fractures } : {}) };
 }

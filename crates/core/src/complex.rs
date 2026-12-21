@@ -6,9 +6,31 @@ struct Block<'a> {
     grid: &'a mut Grid,
     x: usize,
     y: usize,
+    compact: Option<[usize; 2]>,
 }
 impl Block<'_> {
     fn slab(&mut self, [x, y, z]: [usize; 3], [w, d, h]: [usize; 3], c: u8) {
+        if let Some([width, depth]) = self.compact {
+            let a = 2 + x * 34 / width;
+            let b = 2 + y * 34 / depth;
+            let u = 2 + (x + w).min(width) * 34 / width;
+            let v = 2 + (y + d).min(depth) * 34 / depth;
+            if a < 36 && b < 36 {
+                let scale = width.max(depth);
+                let start = z * 34 / scale;
+                let end = (z + h) * 34 / scale;
+                self.grid.fill(
+                    a,
+                    b,
+                    start.max(1),
+                    u.saturating_sub(a).max(1),
+                    v.saturating_sub(b).max(1),
+                    end.saturating_sub(start).max(1),
+                    c,
+                );
+            }
+            return;
+        }
         let (a, b) = (x.max(self.x), y.max(self.y));
         let (u, v) = ((x + w).min(self.x + 50), (y + d).min(self.y + 50));
         if a < u && b < v {
@@ -123,8 +145,9 @@ impl Block<'_> {
     }
     fn arena(&mut self) {
         // Open bowl, luminous track, raked seating and scalloped roof.
-        for x in self.x..self.x + 50 {
-            for y in self.y..self.y + 50 {
+        let side = if self.compact.is_some() { 90 } else { 50 };
+        for x in self.x..self.x + side {
+            for y in self.y..self.y + side {
                 let dx = x.abs_diff(44);
                 let dy = y.abs_diff(44);
                 let r = (dx * dx + dy * dy * 4 / 3).isqrt();
@@ -156,6 +179,35 @@ impl Block<'_> {
     }
 }
 impl Grid {
+    pub fn compact_complex(&mut self, kind: i32) {
+        self.cells
+            .resize(self.side * self.side * (168 / self.step + 1), 0);
+        let mut b = Block {
+            grid: self,
+            x: 0,
+            y: 0,
+            compact: Some([
+                if kind == 28 { 38 } else { 90 },
+                if kind == 27 { 38 } else { 90 },
+            ]),
+        };
+        b.slab(
+            [2, 2, 1],
+            [
+                if kind == 28 { 34 } else { 84 },
+                if kind == 27 { 34 } else { 84 },
+                2,
+            ],
+            STEEL,
+        );
+        match kind {
+            26 => b.bastion(),
+            27 => b.arch(),
+            28 => b.skyport(),
+            29 => b.arena(),
+            _ => unreachable!(),
+        }
+    }
     pub fn complex(&mut self, kind: i32, sx: i32, sy: i32) {
         self.cells
             .resize(self.side * self.side * (168 / self.step + 1), 0);
@@ -163,6 +215,7 @@ impl Grid {
             grid: self,
             x: if kind != 28 && sx % 2 == 0 { 50 } else { 0 },
             y: if kind != 27 && sy % 2 == 0 { 50 } else { 0 },
+            compact: None,
         };
         let w = if kind == 28 { 34 } else { 84 };
         let d = if kind == 27 { 34 } else { 84 };

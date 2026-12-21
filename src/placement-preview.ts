@@ -1,4 +1,5 @@
 import * as T from "three";
+import { themePalette } from "./theme.ts";
 import { contains, type Area } from "./planning.ts";
 import { coords, pitch } from "./world.ts";
 import type { Family, ManagedCity } from "./management";
@@ -135,8 +136,6 @@ export function placementRules(
   return { plotInside, roadInside, plotReason, roadReason };
 }
 
-const valid = 0x65e89b;
-const invalid = 0xff685d;
 
 // A separate lightweight layer keeps eligibility and the mouse footprint
 // independent of committed projects and their construction animations.
@@ -184,7 +183,7 @@ export class PlacementOverlay {
     this.blocked = new T.LineSegments(
       new T.BufferGeometry(),
       new T.LineBasicMaterial({
-        color: invalid,
+        color: themePalette().danger,
         depthTest: false,
         transparent: true,
         opacity: 0.85,
@@ -219,6 +218,7 @@ export class PlacementOverlay {
   }
 
   set(mode: PlacementMode, tiles: PlacementTile[], terrain?: Terrain | null) {
+    const ui = themePalette();
     this.terrain = terrain;
     this.cells.count = 0;
     this.hideHover();
@@ -261,7 +261,7 @@ export class PlacementOverlay {
       this.cells.setMatrixAt(this.cells.count, this.matrix);
       this.cells.setColorAt(
         this.cells.count++,
-        this.color.set(tile.reason ? invalid : valid),
+        this.color.set(tile.reason ? ui.danger : ui.success),
       );
     }
     this.blocked.geometry.dispose();
@@ -275,12 +275,12 @@ export class PlacementOverlay {
     if (this.cells.instanceColor) this.cells.instanceColor.needsUpdate = true;
   }
 
-  show(mode: PlacementMode, id: number, reason: string | null) {
+  show(mode: PlacementMode, id: number, reason: string | null, plotIds?: number[]) {
     if (id < 0) {
       this.hideHover();
       return;
     }
-    const key = `${mode}/${id}/${reason ?? ""}`;
+    const key = `${mode}/${id}/${reason ?? ""}/${plotIds?.join(",") ?? ""}`;
     if (this.hoverKey === key) return;
     this.hoverKey = key;
     const vertices: number[] = [],
@@ -306,15 +306,17 @@ export class PlacementOverlay {
       );
     };
     if (mode === "zones") {
-      const [x, z] = center(id, this.size),
-        y = this.height(id) + 0.3,
-        r = 21.3;
-      quad(
-        new T.Vector3(x - r, y, z - r),
-        new T.Vector3(x + r, y, z - r),
-        new T.Vector3(x + r, y, z + r),
-        new T.Vector3(x - r, y, z + r),
-      );
+      for (const plot of plotIds?.length ? plotIds : [id]) {
+        const [x, z] = center(plot, this.size),
+          y = this.height(plot) + 0.3,
+          r = 21.3;
+        quad(
+          new T.Vector3(x - r, y, z - r),
+          new T.Vector3(x + r, y, z - r),
+          new T.Vector3(x + r, y, z + r),
+          new T.Vector3(x - r, y, z + r),
+        );
+      }
     } else {
       const steps = this.terrain?.roads[id]?.allowed ? 10 : 1;
       for (let i = 0; i < steps; i++) {
@@ -343,12 +345,10 @@ export class PlacementOverlay {
       "position",
       new T.Float32BufferAttribute(lines, 3),
     );
-    (this.hover.material as T.MeshBasicMaterial).color.set(
-      reason ? invalid : valid,
-    );
-    (this.outline.material as T.LineBasicMaterial).color.set(
-      reason ? invalid : valid,
-    );
+    const ui = themePalette();
+    const color = reason ? ui.danger : ui.success;
+    (this.hover.material as T.MeshBasicMaterial).color.set(color);
+    (this.outline.material as T.LineBasicMaterial).color.set(color);
     this.hover.visible = this.outline.visible = true;
   }
 
@@ -361,5 +361,83 @@ export class PlacementOverlay {
     this.cells.count = 0;
     this.blocked.visible = false;
     this.hideHover();
+  }
+}
+
+export function maintenanceRangePlots(site: number, size: number, radius: number) {
+  if (site < 0 || site >= size * size || radius < 0) return [];
+  const plots: number[] = [];
+  const x = site % size, z = Math.floor(site / size);
+  for (let row = Math.max(0, z - radius); row <= Math.min(size - 1, z + radius); row++)
+    for (let col = Math.max(0, x - radius); col <= Math.min(size - 1, x + radius); col++)
+      if (Math.abs(x - col) + Math.abs(z - row) <= radius) plots.push(row * size + col);
+  return plots;
+}
+
+// A local service area is independent of the buildability preview. The outline
+// stays at the maximum radius while the inner cells identify connected plots.
+export class MaintenanceRangeOverlay {
+  private tiles: T.InstancedMesh;
+  private boundary: T.LineSegments;
+  private key = "";
+  private terrain?: Terrain | null;
+  private readonly size: number;
+
+  constructor(scene: T.Scene, size: number) {
+    this.size = size;
+    this.tiles = new T.InstancedMesh(
+      new T.PlaneGeometry(pitch - 2, pitch - 2).rotateX(-Math.PI / 2),
+      new T.MeshBasicMaterial({ transparent: true, opacity: 0.31, depthWrite: false, side: T.DoubleSide }),
+      size * size,
+    );
+    this.tiles.count = 0;
+    this.tiles.frustumCulled = false;
+    this.tiles.renderOrder = 8;
+    this.boundary = new T.LineSegments(new T.BufferGeometry(),
+      new T.LineBasicMaterial({ depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 }));
+    this.boundary.visible = false;
+    this.boundary.renderOrder = 99;
+    scene.add(this.tiles, this.boundary);
+  }
+
+  show(site: number, radius: number, terrain?: Terrain | null, connected?: readonly number[]) {
+    const ui = themePalette();
+    const key = [site, radius, connected?.join(",") ?? "preview", ui.service.maintenance, ui.selection].join("/");
+    if (key === this.key && terrain === this.terrain) return this.tiles.count;
+    this.key = key;
+    this.terrain = terrain;
+    const plots = maintenanceRangePlots(site, this.size, radius);
+    const included = new Set(plots);
+    const connectedPlots = connected && new Set(connected);
+    const matrix = new T.Matrix4(), color = new T.Color();
+    const outline: number[] = [];
+    this.tiles.count = 0;
+    for (const plot of plots) {
+      const col = plot % this.size, row = Math.floor(plot / this.size);
+      const [x, z] = center(plot, this.size);
+      const y = Math.max(3.5, (terrain?.cells[plot]?.elevation ?? 0) * 0.8 + 2);
+      const r = pitch / 2;
+      matrix.makeTranslation(x, y, z);
+      this.tiles.setMatrixAt(this.tiles.count, matrix);
+      this.tiles.setColorAt(this.tiles.count++, color.set(connectedPlots?.has(plot) ? ui.selection : ui.service.maintenance));
+      if (col === 0 || !included.has(plot - 1)) outline.push(x-r, y+0.2, z-r, x-r, y+0.2, z+r);
+      if (col === this.size-1 || !included.has(plot + 1)) outline.push(x+r, y+0.2, z-r, x+r, y+0.2, z+r);
+      if (row === 0 || !included.has(plot - this.size)) outline.push(x-r, y+0.2, z-r, x+r, y+0.2, z-r);
+      if (row === this.size-1 || !included.has(plot + this.size)) outline.push(x-r, y+0.2, z+r, x+r, y+0.2, z+r);
+    }
+    this.tiles.instanceMatrix.needsUpdate = true;
+    if (this.tiles.instanceColor) this.tiles.instanceColor.needsUpdate = true;
+    this.boundary.geometry.dispose();
+    this.boundary.geometry = new T.BufferGeometry();
+    this.boundary.geometry.setAttribute("position", new T.Float32BufferAttribute(outline, 3));
+    (this.boundary.material as T.LineBasicMaterial).color.set(ui.service.maintenance);
+    this.boundary.visible = plots.length > 0;
+    return plots.length;
+  }
+
+  clear() {
+    this.key = "";
+    this.tiles.count = 0;
+    this.boundary.visible = false;
   }
 }

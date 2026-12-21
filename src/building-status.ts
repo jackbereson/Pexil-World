@@ -48,7 +48,7 @@ function constructionRemedy(reason: string) {
   return remedies.construction;
 }
 
-const staffRatio = { school: 8, clinic: 4, fire: 2, police: 2 };
+const staffRatio = { school: 8, clinic: 4, fire: 2, police: 2, maintenance: 2 };
 
 export function buildingIssues(city: ManagedCity, size: number) {
   const issues = new Map<number, BuildingIssue[]>();

@@ -17,6 +17,8 @@ Bạn xây một khu phố bên sông. Nhiều năm sau, chính những người
 
 Nhấp đúp vào điểm đến để đi sâu. Khi quay ra, giữ camera, lớp dữ liệu và vị trí chọn tại từng cấp. Một thanh điều khiển thời gian chung có tạm dừng, tốc độ thường và tua nhanh tới sự kiện. Khi có nguy cơ hết khí trước chuyến cứu hộ, game dừng tại thời điểm còn kịp can thiệp.
 
+The map roadmap is detailed in the English [Universal Map Implementation Plan](UNIVERSAL_MAP_IMPLEMENTATION_PLAN.md), covering seven map levels, seamless zoom, spatial data and replacement of the old regional, Terra and planetary survey screens. P0–P6 below remain the 4X gameplay milestones.
+
 **Hai cách chơi.** Sandbox giữ khả năng tạo thành phố, xem cảnh và chỉnh sửa tự do hiện có. Chiến dịch có ngân sách, tiến độ xây, chi phí bảo trì, nghiên cứu và đối thủ. Bắt đầu bằng kịch bản hướng dẫn của loài Người ở Neon Bay. Sau khi có đủ nội dung, cho chọn một trong ba loài với quê nhà và cách mở màn riêng.
 
 ## 02 · Sáu giai đoạn phát triển

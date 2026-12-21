@@ -1,0 +1,511 @@
+import {
+  layout,
+  deckRenderer,
+  project,
+  type Bay,
+  type Deck,
+  type Layout,
+  type Point,
+} from "./deck-art";
+import "./station-deck.css";
+
+export function stationDeck(
+  command: <R>(message: object) => Promise<R>,
+  paused: () => boolean,
+  changed: () => void,
+  locationChanged: () => void,
+) {
+  const panel = document.createElement("dialog");
+  panel.id = "stationDeck";
+  panel.innerHTML = `<canvas aria-label="Orbital construction deck"></canvas>
+ <div class="deckHeader"><button id="leaveDeck">‹ Orbit</button><strong>DECK 01</strong><span id="deckStats"></span>
+ <button id="watchCrew" hidden>Shift</button><select id="deckArea" aria-label="Focus station area"><option>All modules</option><option>Command core</option><option>Habitat ring</option><option>Cargo terminal</option></select><button id="centerDeck">Fit</button><button id="deckOverview" aria-expanded="false">Overview</button></div>
+ <aside id="deckOverviewPanel" class="panel" hidden><h2>Station overview</h2><div id="deckOverviewMetrics"></div><h3>Assembly queue</h3><div id="deckQueue"></div></aside>
+ <footer><div id="deckHint" role="status"></div><div id="deckTools">
+ <button id="deckLaunch" class="primary"></button>
+ <label>Facility <select id="deckRooms"></select></label>
+ <button id="deckConnect" hidden>Connect 30 sectors · $18,000 · 90 mat</button><button id="deckRemove">Remove</button>
+ <label>Extend <select id="deckHulls"></select></label></div>
+ <section id="deckReview" hidden aria-label="Station construction review"><h3>Review construction</h3><p id="deckQuote"></p><div class="deckReviewActions"><button id="deckCancel">Cancel</button><button id="deckApprove" class="primary">Approve</button></div></section></footer>`;
+  document.body.append(panel);
+  const bar = document.getElementById("planningBar")!;
+  const barHome = document.createComment("Planning HUD");
+  bar.before(barHome);
+  const region = document.getElementById("regionTool")!;
+  region.addEventListener(
+    "click",
+    (event) => {
+      if (!panel.open) return;
+      event.stopImmediatePropagation();
+      panel.close();
+    },
+    true,
+  );
+
+  const get = (id: string) => panel.querySelector<HTMLElement>("#" + id)!;
+  const canvas = panel.querySelector("canvas")!;
+  let display: ReturnType<typeof deckRenderer> | undefined;
+  const rooms = get("deckRooms") as HTMLSelectElement,
+    hulls = get("deckHulls") as HTMLSelectElement;
+  let d: Deck | undefined,
+    plan: Layout,
+    zoom = 1,
+    x = 0,
+    y = 0,
+    hover: Bay | undefined,
+    remove = false,
+    waiting = false,
+    epoch = 0;
+  let drag: Point | undefined,
+    moved = false,
+    notice = "",
+    expires = 0;
+  let focus = -1;
+  type Assessment = {
+    revision: number;
+    payer: string;
+    payerName: string;
+    cost: number;
+    materials: number;
+    duration: number;
+    affordable: boolean;
+    availableCash: number;
+    availableMaterials: number;
+    forecast: Pick<
+      Deck,
+      "beds" | "air" | "water" | "power" | "free" | "capacity" | "limiting"
+    >;
+  };
+  let review: { action: object; quote: Assessment } | undefined;
+  function cancelReview() {
+    review = undefined;
+    get("deckReview").hidden = true;
+    get("deckTools").hidden = false;
+  }
+  get("deckCancel").onclick = cancelReview;
+  get("deckApprove").onclick = async () => {
+    const proposal = review;
+    if (!proposal) return;
+    while (waiting && review === proposal && panel.open)
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    if (review === proposal && panel.open)
+      void request(proposal.action, proposal.quote);
+  };
+
+  get("deckOverview").onclick = () => {
+    const overview = get("deckOverviewPanel");
+    overview.hidden = !overview.hidden;
+    get("deckOverview").setAttribute("aria-expanded", String(!overview.hidden));
+    lastHud = "";
+  };
+  const watch = get("watchCrew");
+  watch.onclick = () => {
+    if (!d) return;
+    focus = focus + 1 >= d.crew.length ? -1 : focus + 1;
+    hover = undefined;
+  };
+  let received = 0;
+  let last = 0,
+    timer = 0,
+    frame = 0;
+  const ports = ["A", "B", "C", "D"].map((name, arm) => {
+    const button = document.createElement("button");
+    button.className = "deckPort";
+    button.textContent = "+ " + name;
+    button.onclick = () => {
+      void request({ type: "extend", arm, kind: hulls.selectedIndex });
+    };
+    panel.append(button);
+    return button;
+  });
+  const area = get("deckArea") as HTMLSelectElement;
+  area.onchange = () => fit();
+  get("deckConnect").onclick = () => void request({ type: "connect" });
+  function fit() {
+    if (!d) return;
+    const points = plan.ports.map((p) => project(...p));
+    for (const {
+      area: [a, b, w, h],
+    } of plan.hulls) {
+      for (const u of [a, a + w])
+        for (const v of [b, b + h]) points.push(project(u, v));
+    }
+    const xs = points.map((p) => p[0]),
+      ys = points.map((p) => p[1]);
+    zoom = Math.min(
+      (innerWidth - 100) / (Math.max(...xs) - Math.min(...xs) + 180),
+      (innerHeight - 200) / (Math.max(...ys) - Math.min(...ys) + 100),
+    );
+    zoom = Math.max(0.045, zoom);
+    x = innerWidth / 2 - ((Math.min(...xs) + Math.max(...xs)) * zoom) / 2;
+    y = innerHeight / 2 - 18 - ((Math.min(...ys) + Math.max(...ys)) * zoom) / 2;
+    if (area.selectedIndex > 0 && d.expanded) {
+      const zone = area.selectedIndex;
+      const center = project(0, [0, 0, -140, 40][zone]);
+      const width = [0, 1400, 5400, 2200][zone];
+      zoom = Math.max(
+        0.09,
+        Math.min(
+          (innerWidth - 50) / width,
+          (innerHeight - 205) / (width * 0.5),
+        ),
+      );
+      x = innerWidth / 2 - center[0] * zoom;
+      y = innerHeight / 2 - 23 - center[1] * zoom;
+    }
+    hover = undefined;
+  }
+  function status(message: string) {
+    notice = message;
+    expires = performance.now() + 2700;
+  }
+  let lastHud = "";
+  function render(now: number) {
+    if (!panel.open) return;
+    frame = requestAnimationFrame(render);
+    if (!d || now - last < 15) return;
+    last = now;
+    const elapsed = paused() ? 0 : Math.min(350, now - received);
+    display!.draw(
+      d,
+      plan,
+      hover,
+      rooms.selectedIndex,
+      remove,
+      d.tick * 100 + elapsed,
+      focus,
+      x,
+      y,
+      zoom,
+    );
+    // Camera and crew animation run independently of the text and controls.
+    const hud = [
+      d.revision,
+      d.tick,
+      d.cash,
+      d.materials,
+      focus,
+      x,
+      y,
+      zoom,
+      paused(),
+      rooms.selectedIndex,
+      remove,
+      hover?.room,
+      now < expires ? notice : "",
+    ].join("/");
+    if (hud === lastHud) return;
+    lastHud = hud;
+    watch.hidden = !d.crew.length;
+    const member = d.crew[focus];
+    watch.textContent = member
+      ? "Crew " + (focus + 1) + " / " + d.crew.length
+      : "Shift";
+    const pending = Math.max(
+      0,
+      ...d.hulls.map((h) => h.ready - d!.tick),
+      ...d.rooms.map((r) => r.ready - d!.tick),
+    );
+    ports.forEach((button, arm) => {
+      const [u, v] = project(...plan.ports[arm]);
+      button.style.left = x + u * zoom + "px";
+      button.style.top = y + v * zoom + "px";
+      button.hidden =
+        !d!.revision || d!.hulls.length >= (d!.expanded ? 62 : 32);
+      button.disabled = d!.hulls.some(
+        (h) => h.arm === arm && h.ready > d!.tick,
+      );
+    });
+    get("deckStats").textContent =
+      (d.revision ? "" : "Preview / ") +
+      `${d.hulls.length} modules | ${d.crew.length} crew | ${d.free} open tiles`;
+    if (!get("deckOverviewPanel").hidden) {
+      const metrics = [
+        ["Modeled occupancy capacity", `${d.capacity} (${d.limiting})`],
+        ["Crew on duty", d.crew.length],
+        ["Beds", d.beds],
+        ["Oxygen capacity", d.air],
+        ["Water capacity", d.water],
+        ["Power balance", d.power],
+        ["Paying settlement", d.payerName],
+        ["Available funding", "$" + d.cash.toLocaleString()],
+        ["Materials on hand", d.materials],
+      ];
+      get("deckOverviewMetrics").replaceChildren(
+        ...metrics.map(([name, value]) => {
+          const row = document.createElement("div");
+          row.textContent = `${name} | ${value}`;
+          return row;
+        }),
+      );
+      const jobs = d.revision
+        ? [
+            ...d.hulls.map((h, i) => ({
+              name: `Module ${i + 1}`,
+              ready: h.ready,
+            })),
+            ...d.rooms.map((r) => ({
+              name: d!.catalog[r.kind][0],
+              ready: r.ready,
+            })),
+          ].filter((j) => j.ready > d!.tick)
+        : [];
+      get("deckQueue").textContent = jobs.length
+        ? `${jobs.length} pending installations. Last completion in ${Math.ceil(pending / 10)}s.`
+        : "No pending installations";
+    }
+    const [, w1, l, , beds, p, a, v] = d.catalog[rooms.selectedIndex];
+    const details = [
+      beds ? beds + " beds" : "",
+      p ? "Power " + p : "",
+      a ? "Air +" + a : "",
+      v ? "Water +" + v : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const roomName = (index: number) => d!.catalog[d!.rooms[index].kind][0];
+    get("deckHint").textContent =
+      member && now >= expires
+        ? "Crew " +
+          (focus + 1) +
+          "   /   Home " +
+          roomName(member.home) +
+          "   /   Work " +
+          roomName(member.work) +
+          "   /   " +
+          (member.from.every((n, i) => member.to[i] === n)
+            ? "At "
+            : "Heading to ") +
+          roomName(member.target) +
+          "   /   Esc to exit shift view"
+        : now < expires
+          ? notice
+          : !d.revision
+            ? "Preview · 20 habitat sectors · 14 core, research and cargo modules · " +
+              d.rooms.length +
+              " facilities"
+            : pending
+              ? "Assembly · " +
+                Math.ceil(pending / 10) +
+                "s remaining" +
+                (paused() ? " · Resume to build" : "")
+              : remove
+                ? "Select a facility to dismantle · No refund"
+                : hover?.room !== undefined
+                  ? d.catalog[d.rooms[hover.room].kind][0] + " · Occupied"
+                  : w1 +
+                    "×" +
+                    l +
+                    "   " +
+                    details +
+                    "   ·   Place beside an aisle or use + to extend a wing";
+  }
+  async function request(action?: object, approval?: Assessment) {
+    if (!panel.open) return;
+    if (review && action && !approval)
+      return status("Approve or cancel the current proposal");
+    if (waiting) {
+      if (action) status("Updating station. Please retry.");
+      return;
+    }
+    waiting = true;
+    const session = epoch;
+    try {
+      if (action && !approval) {
+        const quote = await command<Assessment>({
+          command: "station_deck",
+          request: {
+            revision: d!.revision,
+            payer: d!.payer,
+            action,
+            assess: true,
+          },
+        });
+        if (session !== epoch) return;
+        review = { action, quote };
+        get("deckQuote").textContent =
+          `${quote.payerName} · $${quote.cost.toLocaleString()} · ${quote.materials} materials · ${quote.duration / 10}s assembly. ${quote.affordable ? "" : "Insufficient available cash or materials."} Projected capacity ${quote.forecast.capacity} (limited by ${quote.forecast.limiting}), ${quote.forecast.free} open tiles.`;
+        (get("deckApprove") as HTMLButtonElement).disabled = !quote.affordable;
+        get("deckTools").hidden = true;
+        get("deckReview").hidden = false;
+        return;
+      }
+      const next = await command<Deck>({
+        command: "station_deck",
+        request: action
+          ? { revision: approval!.revision, payer: approval!.payer, action }
+          : null,
+      });
+      if (action) {
+        cancelReview();
+        changed();
+      }
+      if (session !== epoch) return;
+      const first = !d,
+        expanded = d && next.hulls.length !== d.hulls.length;
+      if (first || next.revision !== d?.revision) {
+        plan = layout(next);
+        hover = undefined;
+      }
+      if (next.tick !== d?.tick) received = performance.now();
+      if (focus >= next.crew.length) focus = -1;
+      d = next;
+      area.hidden = !d.expanded;
+      get("deckConnect").hidden = d.expanded || !d.revision;
+      if (first || expanded) area.selectedIndex = 0;
+      panel.dataset.modules = String(d.hulls.length);
+      panel.dataset.ready = String(
+        next.hulls.every((h) => h.ready <= next.tick) &&
+          next.rooms.every((r) => r.ready <= next.tick),
+      );
+      if (first) {
+        const price = ([cash, mat]: number[]) =>
+          "$" + cash.toLocaleString() + " · " + mat + " mat";
+        rooms.replaceChildren(
+          ...d.catalog.map(
+            ([name, , , cost]) => new Option(name + " · " + price(cost)),
+          ),
+        );
+        hulls.replaceChildren(
+          ...d.shells.map(
+            ([name, len, cost]) =>
+              new Option(name + " +" + len * 4 + " tiles · " + price(cost)),
+          ),
+        );
+        get("deckLaunch").textContent = "Launch outpost · " + price(d.launch);
+      }
+      panel.dataset.phase = d.revision ? "active" : "preview";
+      panel.dataset.revision = String(d.revision);
+      if (first || expanded) fit();
+      if (action) expires = 0;
+    } catch (error) {
+      if (approval) cancelReview();
+      status(String(error));
+      get("deckHint").textContent = notice;
+    } finally {
+      if (session === epoch) waiting = false;
+    }
+  }
+  function bay(e: PointerEvent) {
+    const u = (e.clientX - x) / zoom / 32,
+      v = (e.clientY - y) / zoom / 16;
+    return plan?.bays.find(
+      ({ area: [a, b, w, l] }) =>
+        v + u >= a && v + u < a + w && v - u >= b && v - u < b + l,
+    );
+  }
+  canvas.onpointerdown = (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    drag = [e.clientX, e.clientY];
+    moved = false;
+  };
+  canvas.onpointermove = (e) => {
+    if (drag) {
+      const dx = e.clientX - drag[0],
+        dy = e.clientY - drag[1];
+      if (moved || Math.hypot(dx, dy) > 4) {
+        moved = true;
+        x += dx;
+        y += dy;
+        drag = [e.clientX, e.clientY];
+        hover = undefined;
+      }
+    } else hover = focus >= 0 ? undefined : bay(e);
+  };
+  canvas.onpointercancel = () => {
+    drag = undefined;
+  };
+  canvas.onpointerup = (e) => {
+    if (!drag) return;
+    drag = undefined;
+    if (moved || !d?.revision || e.button !== 0) return;
+    if (focus >= 0) {
+      focus = -1;
+      return;
+    }
+    const target = bay(e);
+    if (!target) return status("The aisle must stay clear · Use a side bay");
+    const { hull, side, row, room } = target;
+    if (remove) {
+      if (room !== undefined) void request({ type: "remove", index: room });
+    } else
+      void request({
+        type: "install",
+        hull,
+        side,
+        row,
+        kind: rooms.selectedIndex,
+      });
+  };
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    if (!d) return;
+    if (e.deltaY > 0 && zoom <= 0.051) {
+      panel.close();
+      return;
+    }
+    const next = Math.min(
+      5,
+      Math.max(0.05, zoom * Math.exp(-e.deltaY * 0.0015)),
+    );
+    x = e.clientX + ((x - e.clientX) * next) / zoom;
+    y = e.clientY + ((y - e.clientY) * next) / zoom;
+    zoom = next;
+    hover = undefined;
+  };
+  get("deckRemove").onclick = () => {
+    remove = !remove;
+    get("deckRemove").setAttribute("aria-pressed", String(remove));
+  };
+  rooms.onchange = () => {
+    remove = false;
+    get("deckRemove").setAttribute("aria-pressed", "false");
+  };
+  get("centerDeck").onclick = () => {
+    area.selectedIndex = 0;
+    fit();
+  };
+  get("deckLaunch").onclick = () => void request({ type: "launch" });
+  get("leaveDeck").onclick = () => panel.close();
+  panel.onkeydown = (e) => {
+    if (review && e.key === "Escape") {
+      e.preventDefault();
+      cancelReview();
+    } else if (focus >= 0 && e.key === "Escape") {
+      e.preventDefault();
+      focus = -1;
+    }
+    e.stopPropagation();
+  };
+  panel.onclose = () => {
+    cancelReview();
+    get("deckOverviewPanel").hidden = true;
+    get("deckOverview").setAttribute("aria-expanded", "false");
+    barHome.after(bar);
+    locationChanged();
+    epoch++;
+    waiting = false;
+    cancelAnimationFrame(frame);
+    clearInterval(timer);
+    drag = undefined;
+    lastHud = "";
+    display?.close();
+    d = undefined;
+    window.removeEventListener("resize", fit);
+  };
+  return () => {
+    if (panel.open) return;
+    focus = -1;
+    display ??= deckRenderer(canvas);
+    panel.prepend(bar);
+    panel.showModal();
+    locationChanged();
+    panel.dataset.phase = "loading";
+    get("deckHint").textContent = "Opening deck…";
+    rooms.onchange?.(new Event("change"));
+    window.addEventListener("resize", fit);
+    void request();
+    timer = window.setInterval(() => void request(), 350);
+    render(performance.now());
+  };
+}

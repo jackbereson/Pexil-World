@@ -2,6 +2,8 @@ import * as T from "three";
 import { coords, pitch } from "./world";
 import type { Project, Site } from "./management";
 import type { UrbanState } from "./urban-layout";
+import { createEngine } from "./engine.ts";
+import { climateZone, nativeGround, pavingColor, roadFinishColor, type SurfaceScene } from "./surface-materials.ts";
 
 export type Cell = {
   elevation: number;
@@ -35,6 +37,7 @@ export type Terrain = {
 
 /** Shared survey data drives the river, relief, protected plots and real road profiles. */
 export class TerrainOverlay {
+  private readonly core = createEngine();
   private mesh = new T.Mesh(
     new T.BufferGeometry(),
     new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide }),
@@ -48,6 +51,7 @@ export class TerrainOverlay {
     }),
   );
   private previous = "";
+  heights?: number[][];
   constructor(
     scene: T.Scene,
     private size: number,
@@ -61,6 +65,9 @@ export class TerrainOverlay {
     projects: Project[] = [],
     modes: number[] = [],
     urban?: UrbanState,
+    surface: SurfaceScene = { body: "terra", site: "neon-bay", seed: terrain?.seed ?? 0 },
+    finishes: Record<number, number> = {},
+    corridorFinishes: number[] = [],
   ) {
     this.mesh.visible = this.contours.visible = !!terrain;
     if (!terrain) return;
@@ -69,6 +76,9 @@ export class TerrainOverlay {
     );
     const key = JSON.stringify([
       terrain.seed,
+      surface,
+      finishes,
+      corridorFinishes,
       terrain.cells.map((c) => c.elevation),
       terrain.flooded,
       terrain.closed,
@@ -237,6 +247,7 @@ export class TerrainOverlay {
         heightAt(low + c * step, low + r * step),
       ),
     );
+    this.heights = heights;
     const contourPositions: number[] = [];
     for (let r = 0; r < grid; r++)
       for (let c = 0; c < grid; c++) {
@@ -251,16 +262,13 @@ export class TerrainOverlay {
         const average = vertices.reduce((sum, p) => sum + p[1], 0) / 4;
         const cell = at(x + step / 2, z + step / 2),
           d = Math.abs(x + step / 2 - riverAt(z + step / 2));
+        const sample = this.core.natural_sample(surface.seed, Math.floor((x - 50) / 12.5), Math.floor((z - 50) / 12.5), climateZone(surface.site, cell.elevation | (+cell.water << 8) | (+cell.floodplain << 9), true));
         const color = new T.Color(
           !terrain.waterway.length && cell.water
             ? 0x235d75
             : d < 32
               ? 0x7b8c6f
-              : cell.protected && !cell.water
-                ? 0x786d50
-                : cell.floodplain
-                  ? 0x93856d
-                  : 0xc07e59,
+              : nativeGround(surface.body, (sample >>> 3) & 255),
         );
         color.multiplyScalar(0.83 + average * 0.026);
         quad(vertices[0], vertices[1], vertices[2], vertices[3], color);
@@ -324,7 +332,7 @@ export class TerrainOverlay {
     const gridCount = terrain.roads.length;
     const routes = terrain.roads.concat(
       terrain.corridors.map((c) => c.profile),
-      pending.flatMap((p) => (p.corridor ? [p.corridor.profile] : [])),
+      pending.flatMap((p) => (p.corridor && p.work !== "streetscape" ? [p.corridor.profile] : [])),
     );
     for (let id = 0; id < routes.length; id++) {
       const profile = routes[id];
@@ -334,13 +342,14 @@ export class TerrainOverlay {
           (id >= gridCount && id < gridCount + terrain.corridors.length),
         isDraft =
           draftRoads.has(id) || id >= gridCount + terrain.corridors.length;
+      const finish = id < gridCount ? finishes[id] ?? 0 : corridorFinishes[id - gridCount] ?? 0;
       // Surveyed bridges stay recognizable at city zoom before authorization.
       if (!profile.bridge && !isBuilt && !isDraft) continue;
       const color = new T.Color(
         closed.has(id) || modes[id] === 3
           ? 0xa44135
           : isBuilt
-            ? 0x343540
+            ? roadFinishColor(finish)
             : isDraft
               ? 0x61dfd0
               : 0xc4a066,
@@ -393,6 +402,18 @@ export class TerrainOverlay {
           sample(u, width),
           color,
         );
+        if (isBuilt && finish && (profile.bridge || i > 0 && i < 15)) {
+          const walk = finish >= 2 ? 3 : 2;
+          const sidewalk = new T.Color(pavingColor(surface.body, finish));
+          for (const side of [-1, 1]) {
+            const at = (t: number, offset: number): Vertex => {
+              const point = sample(t, side * offset);
+              point[1] += 0.24;
+              return point;
+            };
+            quad(at(u, width - walk), at(v, width - walk), at(v, width - 0.3), at(u, width - 0.3), sidewalk);
+          }
+        }
         if (isBuilt && profile.bridge && u >= 0.125 && v <= 0.875) {
           for (const side of [-7.85, 7.85]) {
             const a = sample(u, side),

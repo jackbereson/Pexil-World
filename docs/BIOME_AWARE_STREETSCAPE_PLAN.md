@@ -1,0 +1,131 @@
+# Biome-aware parcels and progressive streetscapes
+
+Status: the core implementation of S1–S4 is present in the `codex/planet-spacing` working tree. Actual verification and remaining acceptance items are recorded at the end. The original design and phase definitions are retained for reference.
+
+## Objective
+
+Every developed parcel should belong visually to its actual planetary environment. A small settlement starts with native ground, graded access and modest building surroundings. Growth brings paved access, connected sidewalks, landscaped courtyards and modern public spaces. Mature developed areas should have finished surfaces wherever people walk, drive, work or gather. Native open land, parks, agricultural soil and other intentional ecological areas remain visible.
+
+The changes extend the [natural terrain plan](NATURAL_TERRAIN_AND_BIOME_IMPLEMENTATION_PLAN.md), [map and terrain delivery](MAP_AND_TERRAIN_DELIVERY.md), [city simulation progression](CITY_SIMULATION_PROGRESS.md), [urban layout progress](URBAN_LAYOUT_PROGRESS.md) and [building catalog](KIENTRUC_100.md).
+
+## Current implementation and gaps
+
+| System | Observed implementation | Required change |
+| --- | --- | --- |
+| Voxel parcel base | [`Grid::terrain`](../crates/core/src/voxel.rs) fills every 50×50 plot with `SAND`, adds `CLAY`, `DUST` and decorative rocks. [`plot`](../crates/core/src/lib.rs) calls it before constructing the building. Even `omit_streets` retains this base. [`city.ts`](../city.ts) loads one reddish palette. | Assign native substrate independently from architectural materials. Remove exposed generic ground where finished parcel surfaces are required. |
+| Local terrain | [`nature.rs`](../crates/core/src/nature.rs) samples a Terra-oriented moisture and relief field. [`nature.worker.ts`](../src/nature.worker.ts) uses a fixed cleared-soil tint and blends the outer edge into red soil. [`TerrainOverlay`](../src/terrain.ts) uses fixed survey land colors. [`lighting.ts`](../src/lighting.ts) supplies a red desert ground plane. [`main.ts`](../main.ts) enables the current natural-land worker only for greenfield Terra. | Obtain substrate and cover from the resolved body and geographic sample, including existing colony and Sandbox workflows. |
+| Planet and region | [`universe.rs`](../crates/core/src/universe.rs) already returns body-specific packed biome and relief IDs. [`terrain.worker.ts`](../src/universal-map/terrain.worker.ts) uses these but has a separate local settlement color fallback. [`settlements.ts`](../src/universal-map/settlements.ts) reuses building mesh workers and a fixed asphalt road finish. | Share the selected ground and developed-surface materials across L3, L2 and L1. Use actual commissioned parcel and street state at each scale. |
+| Building usage and eras | The catalog already has 187 architecture designs, role, style, era and footprint metadata in [`architectures.ts`](../src/architectures.ts). The four stages in [`strategy.rs`](../crates/core/src/strategy.rs) are Settlement, Town, City and Metropolis. Existing building designs include their own slabs, planted gardens and furnishings. | Keep individual architectural identity. Add surrounding landscape recipes by role, era, available land and compatible environment. |
+| Streets | Voxel Classic Grid roads, managed access in [`management.ts`](../src/management.ts), organic roads in [`terrain.ts`](../src/terrain.ts) and freeform streets in [`urban-layout.ts`](../src/urban-layout.ts) already use dark road colors. Separately, [`construction.ts`](../src/construction.ts) displays physical earthwork, aggregate and asphalt during construction. `UrbanUpgrade` currently changes street class to Arterial, which changes capacity. | Introduce durable commissioned surface quality and continuous sidewalks independently of traffic class or lanes. Reuse the actual road geometry and construction sequence. |
+| Parcels and construction | [`urban_geometry.rs`](../crates/core/src/urban_geometry.rs) owns parcel polygons, entrances, frontage, street widths and commissioned geometry. Rust's [`natural_clearance`](../crates/core/src/nature.rs) derives affected plots and road paths from the work ledger. [`management.rs`](../crates/core/src/management.rs) owns assessed projects, procurement, crews and commissioning. | Apply changes only within authorized parcel and street footprints and keep reservations, construction and complete states consistent. |
+
+## Visual progression
+
+The existing earned city stage defines which finish levels become available. In managed play, a finish belongs to the commissioned parcel or street and records the quality actually built. Advancing a city stage unlocks the next quality and offers upgrade proposals. Existing completed infrastructure keeps its finish until funded resurfacing or redevelopment commissions. New developments use the best approved quality for their project. Sandbox chooses a finish level directly with normal live undo.
+
+| City stage | Roads and public access | Building surrounds | Street furniture and planting |
+| --- | --- | --- | --- |
+| Settlement | Compacted native aggregate or stabilized access where appropriate, simple marked asphalt on busier roads, modest pedestrian paths | Building foundation, entry path, native ground on unused areas, fenced garden or functional work yard | Sparse native vegetation, simple posts, essential lighting |
+| Town | Sealed asphalt, edge markings, curb and continuous basic sidewalk where development fronts the road | Concrete or stone entrance, organized garden, surfaced commercial and freight yards | Regular lighting, benches, street trees or habitat-compatible planters |
+| City | Asphalt, continuous modern sidewalks, curb ramps, crossings, marked parking/loading and paved intersections | Paved setback, paved courtyard/plaza, planted strips, accessible entrances and managed service yards | Streetlights, drainage, planters, route furniture and coherent block edges |
+| Metropolis | High-quality asphalt or suitable engineered surface, premium modular pavement and coordinated intersections | Finished continuous pedestrian and operational surfaces, integrated campus plazas, landscape islands and roof gardens where supported | Coordinated lighting, protected planting, transit amenities and low-detail representation at distance |
+
+At City and Metropolis finish levels, bare generic dirt must be absent from completed urban walking, loading and frontage surfaces. Parks, planted beds, orchards, farms, water, retained protected land, undeveloped plots, construction and functional extractive sites have explicit surface masks and retain the appropriate natural material. An upgrade never paves an entire region or fills water.
+
+### Landscape by building role
+
+| Role | Surrounding surfaces and details |
+| --- | --- |
+| Residential | Native or managed lawn where viable, narrow paved approach, garden beds, hedges, small courtyard, parking where space permits. Higher-density housing shares a paved lobby frontage and planted courtyard. |
+| Commercial and mixed use | Continuous pedestrian frontage, paved forecourt, entry and loading path, small planters and outdoor seating when the footprint permits. |
+| Industrial, warehouse and logistics | Reinforced concrete or asphalt service yard, loading lanes, safety markings, fenced utilities, truck turning space, peripheral compatible vegetation. Keep operational circulation clear. |
+| Civic, school, clinic and emergency | Accessible entry, plaza or safe drop-off, service and emergency access, appropriate courtyard or playground, discreet planting. |
+| Park, sports and leisure | Deliberate habitat-specific green space or protected enclosed garden, paths, sports surface, benches, trees and usable entrances. |
+| Agriculture, environmental and life support | Productive soil or engineered beds only where supported, controlled greenhouse or biosphere planting, surfaced servicing areas. |
+| Utilities, research and spaceport | Concrete/engineered pads, secured service access, clearance around equipment, controlled habitat landscaping and durable launch surfaces. |
+| Multi-parcel campus | Continuous perimeter, shared paths and plazas across components, planned access and preserved road corridors. Avoid a visible repeated 50×50 tile pattern. |
+
+Classify the existing catalog by role and explicitly override exceptional designs based on their real function. Start with representative standard and specialized facilities, then validate all 187 catalog entries, including the two Sandbox terrain designs. Existing sculpted gardens, foundations and architectural assets must remain intact. Where a recipe has an intentional planted bed, its material uses habitat rules as applicable.
+
+### Planetary landscape rules
+
+Resolve the actual local biome within a body. The proposed palette below defines families of materials, with exact colors calibrated in comparable rendered frames against the existing surface palette.
+
+| Body and environment | Native substrate | Compatible planting | Engineered finishes |
+| --- | --- | --- | --- |
+| Terra, temperate or humid | Local green ground cover, earth, stone, shoreline | Native grass, shrub, tree and wetland families appropriate to moisture and slope | Neutral asphalt, concrete, stone and permeable paving |
+| Terra, arid or alpine | Local ochre sand, pale rocky soil, mountain rock or snow | Drought-resistant or alpine native planting; irrigated or controlled beds where supported | Neutral asphalt, locally compatible stone or concrete |
+| Moon | Gray regolith, basalt and pale rock | Enclosed gardens and habitat infrastructure | Engineered landing pads, sintered/regolith paving, sealed walkways |
+| Mars | Rust-brown regolith, basalt and local dust | Controlled greenhouse or sealed habitat planting | Dust-tolerant roads, reinforced slabs, protected paths |
+| Tide Garden | Local humid/island ground, wet banks, sand and exposed stone | Compatible native flora and shoreline planting, respecting water boundaries | Moisture-resistant pavement, surfaced paths and bridges |
+| Stone Ring | Local mineral soil and rock, arid or other resolved ground families | Compatible native or controlled planting where the environment supports it | Durable stone, engineered slabs and roads |
+| Other surveyed solid bodies | Select ground by authoritative body and local biome IDs, including ice, volcanic, desert and mineral terrain | Restrict each plant family by confirmed environmental compatibility | Compatible engineered finish for the site environment |
+| Orbital or unsupported atmosphere | Existing platform or inspection surface | Controlled habitat only | Engineered platform panels and sealed access within supported workflows |
+
+Moon and Mars never receive exposed Terra lawns or trees. A red arid Terra region and a Mars settlement may both contain warm native soil, while their finished sidewalks, building pads and streets have their own engineered materials. Existing settlement geography determines the native color; the selected interface theme does not influence terrain.
+
+## Technical design
+
+### Shared material and geographic contract
+
+- Extend the existing Rust surface and nature queries with a compact, stable description of body, biome, natural ground material, environmental compatibility and deterministic variation at local sample coordinates. Reuse the world seed, site address, geographic transform and authoritative terrain edits. Terra legacy sites retain their recorded warm substrate when that is their actual local environment.
+- Define semantic material IDs for native soil/rock/cover, managed garden, aggregate, asphalt, concrete, stone paving, specialty engineered surfaces and road markings. Resolve native material through the geographic sample. Resolve an engineered finish independently of the substrate. Preserve the existing architectural palette and emissive marker encoding.
+- Share one presentation lookup for material IDs across body/region/city rendering and thumbnail previews. Use existing terrain queries and compact worker payloads where practical. Avoid a global palette mutation between mesh jobs, which would cause cross-city color leakage in the worker pool.
+- Derive persistent terrain and developed finishes from authoritative state. Seeded details can be generated by workers. In the local terrain renderer, expose native material under cleared ground, unless a completed finish or active construction occupies that mask. Reconcile overlapping terrain, parcel and road geometry at their physical boundaries.
+
+### Parcel mesh and landscape
+
+- Replace the unconditional Mars terrain under managed voxel buildings with parcel-aware surface masks. Use the authoritative parcel polygon, frontage, entrance, yaw and building/campus footprint. Preserve Classic Grid lot coordinates and handle `omit_streets` in the same contract.
+- Separate native ground materials from structural color IDs. Retain existing voxel building geometry and specific foundations. Use occupied ground and explicit paths to reserve landscape placement. Clip paved surfaces and decoration to eligible terrain and parcel boundaries. Never place landscaping in a doorway, on rails, within travel lanes or in protected/wet land.
+- Generate ground finish and bounded instanced landscape details through existing mesh workers/terrain streaming. Include body/biome/material, design, finish tier and affected geographic revision in cache identities. Share the geometry job contract across `city.ts`, `src/geometry.ts`, `src/pool.ts`, `src/tiles.ts` and regional settlement models.
+- Generate preview geometry from the candidate data without introducing city mutations. Construction uses local native excavation, aggregate and the approved finished surface. On commissioning, the complete parcel appearance replaces the temporary worksite in the same acknowledged update.
+
+### Street surface and sidewalk continuity
+
+- Extend Rust's commissioned street data with finish quality independently from `RoadClass`, lane direction, width and road capacity. Resolve legacy grid, surveyed corridor, bridge and freeform street IDs through the existing topology. Derive frontage and sidewalk runs from authoritative right-of-way, joins and parcel entrances.
+- Add a focused assessed resurfacing/street improvement operation to existing Transport planning. Quote segment length, finish, materials, work crew, duration and budget; reuse reservations, project dependencies and commissioning. An upgrade can retain the same road class. Existing `UrbanUpgrade` retains its capacity-upgrade behavior.
+- Reuse the construction overlay's already implemented excavation → aggregate → paving animation. Apply asphalt, curb, continuous sidewalk, intersection and marking geometry using the existing polylines and widths. Reuse bridge clearance, road closures and accessibility constraints. Validate connected sidewalks and crossings inside the commissioned corridor without changing routing or parcel topology just for appearance.
+- Keep visual dust, normal condition and weather effects connected to actual state. If an upgrade requires temporary traffic restrictions, route through supported closures and lane draining; otherwise keep routes open. Never make render progress alter road graph authority.
+
+### Progression, UI and persistence
+
+- Expose the current/available finish tier and estimated cost in a district or selected-street improvement action. Use the existing City Overview/PEXI proposal workflow to suggest eligible connected improvements after stage milestones. The player approves funds and real projects. No automatic instant material conversion on a stage change.
+- New buildings select an eligible surrounding finish from their funded project and building role. Existing buildings can receive a parcel finish through an approved landscape/frontage improvement or redevelopment. Reuse existing repair and construction settlement semantics where applicable. Maintenance restores damaged finish without silently raising its tier.
+- Persist only meaningful finish choices and commissioned quality, with stable street/site IDs and bounded defaults for old data. Use `snapshot_load` and legacy schemas to test migration. Existing asphalt streets migrate to asphalt at minimum; established mature parcels receive a compatible visual baseline without back-charging the player. Preserve save v1 import and v2 full-state compatibility with an explicit migration when required.
+- Include finished-surface summaries in the existing background-city footprint query. Preserve city-specific revisions, stage and body when switching settlements, and render the same improvements at regional and city zoom. Sidebar indicators, previews and selected outlines remain aligned with real parcel and road IDs.
+
+## Delivery phases
+
+| Phase | Implementation | Exit criteria |
+| --- | --- | --- |
+| S0 — Reference fixtures | Capture the reported starter district plus matched Terra green/arid, Moon, Mars, Tide Garden and Stone Ring fixtures. Inventory the actual material IDs and compare region/local views. Establish a release baseline. | Repeatable seed, camera, map state and rendered references; source links and starting metrics recorded. |
+| S1 — Biome-aware ground | Connect body and local sample to plot, cleared ground, terrain overlay, apron and regional settlement path. Remove unconditional Mars soil from developed plots; preserve deliberate structural and vegetation colors. | Reported red-base case resolved on compatible biomes; matching native-ground identity at parcel boundaries and L2/L1. All current founded bodies maintain their own substrate. |
+| S2 — Role-aware parcels | Surface masks and landscape recipes across residential, commercial, industrial, civic and specialized roles, including campuses and controlled habitats. Support preview and commission. | Representative role captures meet entrance/access and biome constraints; catalog sweep verifies 187 valid render/placement identities. |
+| S3 — Progressive roads and frontage | Persistent finish quality, assessed and funded street/parcel upgrades, staged construction, asphalt, curb, continuous sidewalks and accessible junctions using real road geometry. | One settlement progresses through all four stages. Approved upgrades finish independently by district; mature completed public and operational surfaces contain no unintended exposed dirt. Existing traffic, road plans and funds remain consistent. |
+| S4 — Regional continuity and scale | Synchronize background-city footprint rendering, worker invalidation, LOD, city switching, old-save migration and performance. | Matched regional/local frames, saved mid-upgrade and mature settlements, valid undo in Sandbox and comparable performance at all specified map sizes. |
+
+S1 is the first player-visible correction and can be released independently after its verification. S2 completes surrounding parcel art. S3 introduces paid progression. S4 verifies their combined behavior, including existing colonies. Expand unsupported planetary environments alongside the NAT 4 roadmap as actual founding/inspection workflows become available.
+
+## Verification and acceptance
+
+- Use deterministic captures of the same district and camera at Settlement, Town, City and Metropolis. Verify all current founded body environments, multiple Terra biomes, both Classic and Organic maps, freeform and diagonal corridors, bridges, housing, commerce, industry, utilities, parks, specialized facilities and multi-parcel campuses. Capture daylight and nighttime, close-up and regional LOD. The visible native ground, pavement and environmental details should be identifiable and coherent along parcel boundaries at every zoom.
+- Verify exact material IDs for matched geographic samples and finish masks. A completed mature frontage, sidewalk, intersection or working yard has no generic exposed dirt. Verify the same case with an intentionally planted garden and neighboring undeveloped land still intact. Check water/protection, entrance reachability, no lane encroachment, pavement joins, curb continuity, clearance, terrain seams and absent unsupported exterior planting.
+- Test queued, rejected, blocked, active, cancelled and completed construction. Re-evaluate stale plans, concurrent proposals and affordable upgrades. Stage unlock alone does not spend funds or change existing commissioned finishes. Materials, cash, project commitments, resident and trip counts remain consistent on approval, completion, cancellation and retry.
+- Verify old save import, full-state restoration during construction and after commissioning, live city switching, background city rendering, Sandbox editing/undo, worker results after switching/revision changes and two cities with overlapping plot IDs but different biomes. No palette leakage between workers or previews.
+- Use native Rust tests for masks, topology and finish state; Wasm unit tests for real planning commands, commission and snapshot replay; browser scenarios for actual placement, progress and local/regional visual continuity. Extend `bench/natural-terrain-browser.mjs`, `bench/architecture-era-browser.mjs`, `bench/construction-visual-browser.mjs`, `bench/urban-layouts-browser.mjs`, `bench/planetary-browser.mjs` and the regional zoom scenario with targeted fixtures. Run relevant browser checks on port 5194, inspect captures and browser errors.
+- Run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `npm run unit`, `npm run lint` and `npm run build` for implementation changes. Compare 12×12 and 32×32 normal play and 64×64/128×128 scale with fresh release Wasm. If road/simulation changes affect performance, run the 100,000-resident, 3,600-tick workload, target approximately 60 FPS, p95 tick below 10 ms and the existing comparable 15% regression budget. Record p50/p95, FPS, memory, draw calls, visible instances, graph and snapshot size with matched seeds, browser/GPU and build.
+
+Implementation begins from S0 and S1. Each later phase depends on working source and measured acceptance from the preceding phase.
+
+## Implementation record
+
+- Local voxel meshes now distinguish native terrain IDs from structural materials. The mesh worker receives the body, local site, geographic seed, survey cell and finish quality. The local and regional terrain render paths use the same native material resolver. Dedicated terrain colors prevent one colony's palette from leaking into another job.
+- The current five founded body environments support distinct local ground and compatible outdoor planting. The role-based ground finish preserves existing slabs and authored entrances, adds paved frontage, operational yards, planted details and mature paving, and suppresses ordinary exterior trees inside unsupported habitat environments. Existing specialized architecture continues to use its established mesh recipes and roles.
+- Commissioned streetscape quality is derived from the existing project ledger. The Streetscape transport directive supports funded road, building frontage and surveyed corridor improvements, including resource delivery and the normal crew schedule. Its quality is independent of lane directions and road class. Existing binary fields support the new appended work and family identifiers. UI and regional footprint reports expose the actual finish maps.
+- The Transport palette and the City Overview/PEXI guidance expose eligible improvements. Classic grid, surveyed and urban road rendering uses commissioned quality for the pavement and sidewalk finish. The regional renderer receives the same report and building mesh jobs.
+- The visual review harness covers two Terra biomes and four colony environments across Settlement, Town, City and Metropolis (24 browser-rendered fixtures). The actual Town workflow and native commissioning fixtures exercise progression gates, resources, road-plan preservation and snapshot restoration. The architecture Wasm sweep exercises all 187 designs at both mesh LODs. The separate orbital campaign fixture creates genuine commissioned settlements for the five founded body environments.
+- The fixed-seed 24-frame review passed using the production mesh workers. Actual browser play earned Town, approved and commissioned 25 road/parcel improvements, and restored the resulting save. Actual campaign city views loaded with 19 Terra, seven Moon, and five each Mars, Tide Garden and Stone Ring commissioned buildings. The two orbital fixture branches respected the regional founding reserve. Stone Ring uses sparse mineral ground and engineered landscaping, Moon and Mars suppress ordinary exterior vegetation, and Tide Garden uses native wet/coastal cover.
+- A release-Wasm 128×128, 100,000-resident, 3,600-tick run measured 3.96 ms p50 and 6.65 ms p95, with 4,375 nodes, 17,228 lanes, an 11,597,327-byte snapshot and 181,267 completed trips while retaining all residents. The machine was shared with other checks, so these are current measurements rather than a controlled baseline comparison. The first large-browser run failed the paused-frame equality assertion during concurrent work. A subsequent 128×128 run passed that assertion, edit, undo and persistence checks at 60 FPS, 10 Hz initial simulation scheduling and 5.90 ms initial tick p95.
+- Verification passed for all 159 Wasm and frontend unit tests (`npm run unit`), production build, lint, native streetscape commissioning tests and Clippy. The normal browser editor, live road editor and large-map browser regression also passed. The dedicated diagonal corridor test commissions a finish without appending a duplicate corridor. The review PNG files and test logs are local evidence under `.scratch/streetscape/`.
+
+Remaining full-plan acceptance requires matched before/after performance baselines on an idle machine, an earned City-to-Metropolis progression playthrough in each colony, exact polygon-level landscape masking across irregular campus boundaries, detailed ramp and crossing geometry, and the broader natural-terrain catalog beyond currently founded worlds. The review scenes use seeded stage/architecture fixtures for visual tier comparisons, while the paid Town test earns its stage through the running simulation.

@@ -116,6 +116,31 @@ impl Logistics {
     }
 }
 impl City {
+    // Reservations have already left supplier inventory. Count all cargo,
+    // including blocked trucks, before recommending another workshop.
+    pub(crate) fn construction_shortfall(&self) -> u64 {
+        let needed = self
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.projects)
+            .filter(|p| matches!(p.status, Status::Queued | Status::Blocked))
+            .map(|p| p.material_needed())
+            .sum::<u64>();
+        if needed <= self.economy.materials {
+            return 0;
+        }
+        let stored = self.logistics.businesses.values().map(|b| b.material).sum::<u64>();
+        let reserved = self
+            .logistics
+            .active_shipments
+            .iter()
+            .map(|&id| &self.logistics.shipments[id])
+            .filter(|s| s.commodity == Commodity::Material)
+            .map(|s| s.quantity)
+            .sum::<u64>();
+        needed.saturating_sub(self.economy.materials + stored + reserved)
+    }
+
     pub fn open_businesses(&mut self, tick: u32) {
         for (site, lot) in self.sites.iter().enumerate() {
             if self.logistics.businesses.contains_key(&site)
@@ -125,6 +150,7 @@ impl City {
                 continue;
             }
             let kind = match lot.kind {
+                0 if self.specializations.facilities.get(&site).is_some_and(|f| matches!(f.operation.as_str(),"mixed_use"|"inn")) => BusinessKind::Market,
                 1 => BusinessKind::Market,
                 3 => BusinessKind::Workshop,
                 10 => BusinessKind::Warehouse,
@@ -141,7 +167,7 @@ impl City {
             } else {
                 0
             };
-            let goods = if kind == BusinessKind::Market {
+            let goods = if kind == BusinessKind::Market && self.specializations.facilities.get(&site).is_none_or(|f|crate::specialized::consumer_market(&f.operation)) {
                 let quantity = self.logistics.external_goods.min(80);
                 self.logistics.external_goods -= quantity;
                 quantity
@@ -178,10 +204,12 @@ impl City {
             })
             .count();
         let mut local_crews = 0;
+        let connected:BTreeSet<usize>=self.specializations.facilities.values().filter(|f|f.active&&f.operation=="telecom_relay").flat_map(|f|f.covered.iter().copied()).collect();
         for business in self.logistics.businesses.values_mut() {
             let worked = attendance.get(&business.site).copied().unwrap_or(0);
             business.workers = (worked / 1800) as u32;
             if business.kind != BusinessKind::Workshop
+                || self.specializations.facilities.get(&business.site).is_some_and(|f| crate::specialized::production_spec(&f.operation).is_some())
                 || !self.utilities.coverage[business.site].supplied()
             {
                 continue;
@@ -195,6 +223,7 @@ impl City {
             };
             local_crews += crews;
             let factory_attendance = worked.saturating_sub(crews as u64 * 8 * 1800);
+            let factory_attendance=if connected.contains(&business.site){factory_attendance+factory_attendance/10}else{factory_attendance};
             let limit = self.strategy.policy.emission_limit;
             let exposure = self.services.fields[business.site].pollution;
             let factory_attendance = if limit > 0 && exposure > limit {
@@ -322,7 +351,7 @@ impl City {
                 (
                     std::cmp::Reverse(priority),
                     p.id,
-                    p.cost.div_ceil(100).saturating_sub(p.material_delivered),
+                    p.material_needed(),
                     p.site,
                     p.roads.clone(),
                     p.work,
@@ -435,10 +464,11 @@ impl City {
 
         // Markets purchase consumer goods, warehouses buy material, and
         // workshops order raw input from a finite external stock.
-        let customers: Vec<_> = self
+        let mut customers: Vec<_> = self
             .logistics
             .businesses
             .values()
+            .filter(|b|b.kind!=BusinessKind::Market||self.specializations.facilities.get(&b.site).is_none_or(|f|crate::specialized::consumer_market(&f.operation)))
             .map(|b| {
                 let (commodity, stock, target, price) = match b.kind {
                     BusinessKind::Market => (Commodity::Goods, b.goods, 80, GOODS_PRICE),
@@ -450,6 +480,13 @@ impl City {
                 (b.site, commodity, b.balance, stock, target, price)
             })
             .collect();
+        for (&site,facility) in &self.specializations.facilities {
+            if facility.active&&matches!(facility.operation.as_str(),"trading_warehouse"|"distribution_warehouse"){
+                if let Some(b)=self.logistics.businesses.get(&site){
+                    customers.push((site,Commodity::Goods,b.balance,b.goods,120,GOODS_PRICE));
+                }
+            }
+        }
         for (buyer, commodity, balance, stock, target, price) in customers {
             let incoming: u64 = self
                 .logistics
@@ -464,6 +501,7 @@ impl City {
             if stock + incoming >= target {
                 continue;
             }
+            let balance=balance.min(self.logistics.businesses.get(&buyer).map_or(0,|b|b.balance));
             let quantity = (target - stock - incoming).min(balance / price).min(128);
             if quantity == 0 {
                 continue;
@@ -474,22 +512,21 @@ impl City {
                 .businesses
                 .values()
                 .filter(|b| {
-                    b.site != buyer
-                        && b.kind == BusinessKind::Workshop
-                        && match commodity {
-                            Commodity::Goods => b.goods > 0,
-                            Commodity::Material => b.material > 0,
-                            Commodity::Raw | Commodity::Waste => false,
-                        }
+                    b.site != buyer && (
+                        (b.kind==BusinessKind::Workshop && match commodity {Commodity::Goods=>b.goods>0,Commodity::Material=>b.material>0,_=>false})
+                        || (self.specializations.facilities.get(&b.site).is_some_and(|f|f.active&&matches!(f.operation.as_str(),"trading_warehouse"|"distribution_warehouse"))
+                            && self.logistics.businesses.get(&buyer).is_some_and(|buyer|buyer.kind!=BusinessKind::Warehouse)
+                            && match commodity {Commodity::Goods=>b.goods>0,Commodity::Material=>b.material>0,Commodity::Raw=>b.raw>0,Commodity::Waste=>false})
+                    )
                 })
                 .min_by_key(|b| self.urban.site_node(b.site, size).abs_diff(destination))
                 .map(|b| b.site);
             let (seller, origin, quantity) = if let Some(supplier) = supplier {
                 let business = self.logistics.businesses.get_mut(&supplier).unwrap();
-                let stock = if commodity == Commodity::Goods {
-                    &mut business.goods
-                } else {
-                    &mut business.material
+                let stock = match commodity {
+                    Commodity::Goods=>&mut business.goods,
+                    Commodity::Raw=>&mut business.raw,
+                    _=>&mut business.material,
                 };
                 let quantity = quantity.min(*stock);
                 *stock -= quantity;

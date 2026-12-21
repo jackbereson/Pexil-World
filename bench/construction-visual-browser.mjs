@@ -1,3 +1,4 @@
+import { toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 
@@ -13,7 +14,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://localhost:5194/?mode=planning&size=12");
   await page.waitForSelector("#foundSettlement");
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.click("#foundSettlement");
   await page.waitForSelector("#directiveForm");
   await page.click("#guideStarter");
@@ -65,14 +66,14 @@ try {
     paused,
     "paused equipment freezes",
   );
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.waitForTimeout(1800);
   assert.notDeepEqual(
     await page.screenshot({ clip: region }),
     paused,
     "working equipment animates",
   );
-  await page.click("#planPause");
+  await toggleSimulation(page);
   for (
     let day = 0;
     day < 12 && Number(await canvas.getAttribute("data-construction-crews"));

@@ -1,0 +1,551 @@
+body.menu-front > :not(#gameMenu) {
+  display: none !important;
+}
+body.menu-front {
+  background: var(--ui-panel);
+}
+.game-menu-trigger,
+#planningBar .game-menu-trigger {
+  height: auto;
+  min-width: 0;
+  padding: 3px 0;
+  background: transparent;
+  text-align: left;
+}
+.game-menu-trigger:hover strong,
+.game-menu-trigger:hover b {
+  color: var(--accent);
+}
+
+#gameMenu {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: clamp(22px, 5vw, 76px);
+  border: 0;
+  color: var(--ui-text);
+  background:
+    linear-gradient(
+      90deg,
+      var(--ui-panel) 0%,
+      var(--ui-panel) 26%,
+      var(--ui-menu-shade) 59%,
+      var(--ui-menu-light-shade) 100%
+    ),
+    url("/menu-city.webp") center / cover no-repeat;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#gameMenu.menu-session {
+  background: linear-gradient(
+    90deg,
+    var(--ui-panel) 0%,
+    var(--ui-panel) 26%,
+    var(--ui-menu-shade) 70%,
+    var(--ui-menu-light-shade) 100%
+  );
+}
+#gameMenu::backdrop {
+  background: var(--ui-shadow-strong);
+}
+.menu-layout {
+  width: min(100%, 700px);
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(24px, 4vh, 48px);
+}
+.menu-brand {
+  font-size: clamp(36px, 5.2vw, 68px);
+  font-weight: 700;
+  line-height: 0.95;
+  letter-spacing: -0.06em;
+  text-shadow: 0 4px 0 var(--ui-shadow);
+}
+.menu-brand > span {
+  color: var(--accent);
+}
+.menu-brand > div {
+  margin-top: 13px;
+  font: 600 11px var(--font-data);
+  letter-spacing: 0.19em;
+  color: var(--ui-muted);
+}
+.menu-content {
+  width: 100%;
+}
+.menu-content [data-menu-screen] {
+  width: min(380px, 100%);
+}
+.menu-content [data-menu-screen="new"],
+.menu-content [data-menu-screen="profiles"],
+.menu-content [data-menu-screen="settings"] {
+  width: 100%;
+}
+.profile-heading {
+  margin-top: 24px !important;
+}
+.profile-form {
+  display: grid;
+  gap: 12px;
+}
+.profile-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.profile-fields label {
+  display: grid;
+  gap: 6px;
+  color: var(--ui-muted);
+}
+.profile-fields input,
+.profile-fields select,
+.profile-speed select {
+  min-width: 0;
+  width: 100%;
+  padding: 12px;
+  background: var(--ui-control);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-control);
+  margin: 0;
+}
+.profile-seed {
+  display: flex;
+  gap: 5px;
+  align-items: stretch;
+}
+.profile-seed input { flex: 1; }
+.profile-seed button {
+  height: auto;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-control);
+}
+.profile-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.profile-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 10px;
+  background: var(--ui-control);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+  cursor: pointer;
+}
+.profile-toggle:has(input:checked) { border-color: var(--ui-selection); }
+.profile-toggle input { flex: 0 0 auto; width: 18px; height: 18px; }
+.profile-toggle strong { font-size: 13px; }
+.profile-toggle small { font: 600 11px var(--font-ui); color: var(--ui-muted); letter-spacing: normal; }
+.profile-speed { display: grid; gap: 5px; padding: 5px; }
+.profile-world {
+  grid-template-columns: auto 58px minmax(0, 1fr) !important;
+  cursor: pointer;
+}
+.profile-world input {
+  accent-color: var(--ui-selection);
+}
+.profile-world:has(input:checked) {
+  border-color: var(--ui-selection);
+  background: var(--ui-selection-surface);
+}
+.profile-world img {
+  width: 58px;
+}
+.profile-card {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  text-align: left;
+  justify-items: start;
+  gap: 4px;
+  padding: 14px;
+  min-height: 75px;
+  height: auto;
+  background: var(--ui-control);
+  border: 1px solid var(--ui-border);
+  color: var(--ui-text);
+  border-radius: var(--radius-card);
+  width: 100%;
+}
+.profile-entry {
+  padding: 6px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-panel);
+  background: var(--ui-panel);
+}
+.profile-card img {
+  width: 124px;
+  height: 100px;
+  object-fit: cover;
+  align-self: start;
+  border-radius: var(--radius-card);
+  background: var(--ui-raised);
+}
+.profile-card-copy { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.profile-card-copy strong { font-size: 17px; }
+.profile-card-copy small { font: 600 12px/1.35 var(--font-ui); }
+.profile-continue { color: var(--ui-selection); font-weight: 700; padding-top: 6px; }
+.profile-actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 2px 0; }
+.profile-actions button { height: 32px; min-width: 0; padding: 0 9px; font-size: 12px; background: var(--ui-control); border: 1px solid var(--ui-border); }
+.profile-actions button[data-profile-action="delete"] { color: var(--ui-danger-text); }
+.profile-details { color: var(--ui-muted); padding: 6px 8px; font-size: 12px; }
+.profile-details summary { cursor: pointer; color: var(--ui-selection); }
+#gameMenu .profile-details p { font-size: 12px; margin: 6px 0 0; }
+#profileList { grid-template-columns: 1fr; }
+.profile-card:hover {
+  border-color: var(--ui-selection);
+  background: var(--ui-selection-surface);
+  color: var(--ui-text);
+}
+.profile-card small {
+  color: var(--ui-muted);
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+.profile-error {
+  color: var(--ui-warning-text) !important;
+  margin-top: 10px !important;
+}
+.profile-error:empty {
+  display: none;
+}
+.menu-backups {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+.menu-backups button {
+  border: 1px solid var(--ui-border);
+  background: var(--ui-control);
+  padding: 0 12px;
+}
+.profile-card {
+  justify-content: stretch;
+  align-content: center;
+}
+.profile-form .menu-world-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.profile-form .profile-world {
+  grid-template-columns: auto 42px minmax(0, 1fr) !important;
+  gap: 6px;
+}
+.profile-form .profile-world img {
+  width: 42px;
+  height: 38px;
+}
+.profile-form .profile-world strong {
+  font-size: 13px;
+}
+.profile-form .profile-world small {
+  font-size: 10px;
+}
+body.planning #gameMenu .menu-backups :is(#save, #saveSimulation, #open),
+body:not(.planning) #gameMenu .menu-backups :is(#planSave, #planLoad) {
+  display: none;
+}
+body:not(.planning) #gameMenu .menu-backups #saveSimulation {
+  display: flex;
+}
+.menu-settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding: 5px;
+  margin: 0 0 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+  background: var(--ui-panel);
+}
+.menu-settings-tabs button {
+  min-width: 0;
+  height: 42px;
+  padding: 5px;
+  border: 1px solid transparent;
+  color: var(--ui-muted);
+  font-size: clamp(12px, 2vw, 15px);
+}
+.menu-settings-tabs button:hover,
+.menu-settings-tabs button[aria-selected="true"] {
+  background: var(--ui-selection-surface);
+  border-color: var(--ui-selection);
+  color: var(--ui-selection);
+}
+.menu-settings-panel {
+  min-height: 386px;
+  padding: 18px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+  background: var(--ui-panel);
+}
+.menu-setting-options {
+  display: grid;
+  gap: 8px;
+}
+.menu-setting-options label,
+.menu-setting-toggle {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 66px;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+  background: var(--ui-control);
+  cursor: pointer;
+}
+.menu-setting-options label:has(input:checked) {
+  border-color: var(--ui-selection);
+}
+.menu-setting-options input,
+.menu-setting-toggle input {
+  flex: 0 0 auto;
+  width: 19px;
+  height: 19px;
+  accent-color: var(--ui-selection);
+  cursor: pointer;
+}
+.menu-setting-options label strong,
+.menu-setting-toggle strong {
+  display: block;
+  font-size: 15px;
+}
+.menu-setting-options label small,
+.menu-setting-toggle small {
+  display: block;
+  margin-top: 4px;
+  font: 600 12px var(--font-ui);
+  letter-spacing: normal;
+  color: var(--ui-muted);
+  line-height: 1.4;
+}
+.menu-setting-toggle span {
+  flex: 1;
+}
+.menu-content h1 {
+  font-size: clamp(25px, 3vw, 34px);
+  letter-spacing: -0.03em;
+  margin: 0 0 18px;
+}
+.menu-content h2 {
+  font-size: 17px;
+  margin: 0 0 6px;
+}
+.menu-content p {
+  color: var(--ui-muted);
+  margin: 0 0 21px;
+  line-height: 1.5;
+  font-size: 15px;
+}
+.menu-actions {
+  display: grid;
+  gap: 10px;
+}
+.menu-actions button,
+.menu-actions a,
+.menu-world,
+.menu-theme {
+  color: var(--ui-text);
+  background: var(--ui-control);
+  border: 1px solid var(--ui-border);
+  box-shadow: 0 3px 0 var(--ui-shadow);
+  border-radius: var(--radius-card);
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.menu-actions button,
+.menu-actions a {
+  height: 57px;
+  padding: 0 17px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 13px;
+  font-size: 17px;
+  text-decoration: none;
+}
+.menu-actions button img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+.menu-actions span {
+  margin-left: auto;
+  opacity: 0.8;
+}
+.menu-actions .menu-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ui-on-accent);
+}
+.menu-actions .menu-primary:hover {
+  color: var(--ui-on-accent);
+  background: var(--ui-accent-hover);
+}
+.menu-actions button:not(.menu-primary):hover,
+.menu-world:hover,
+.menu-theme:hover {
+  color: var(--ui-text);
+  background: var(--ui-selection-surface);
+  border-color: var(--ui-selection);
+}
+.menu-back {
+  color: var(--ui-selection);
+  height: 32px;
+  margin-bottom: 12px;
+  padding: 0 0 0 2px;
+}
+.menu-world-grid,
+.menu-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.menu-world {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 71px;
+  padding: 9px;
+  text-decoration: none;
+}
+.menu-world img {
+  width: 70px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: var(--radius-xs);
+  background: var(--ui-raised);
+}
+.menu-world strong {
+  font-size: 15px;
+}
+.menu-world small {
+  color: var(--ui-muted);
+  font: 600 11px var(--font-ui);
+  letter-spacing: normal;
+  line-height: 1.25;
+}
+.menu-world b {
+  opacity: 0.8;
+  font-size: 19px;
+}
+.menu-theme {
+  height: 85px;
+  padding: 10px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  text-align: left;
+}
+.menu-theme-preview {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: 1fr 1fr;
+  width: 69px;
+  flex: 0 0 69px;
+  height: 56px;
+  padding: 7px;
+  background: var(--ui-panel);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ui-divider);
+}
+.menu-theme-preview i {
+  display: block;
+  border-radius: var(--radius-xs);
+  background: var(--accent);
+}
+.menu-theme-preview i:nth-child(2) {
+  background: var(--ui-selection);
+}
+.menu-theme-preview i:last-child {
+  grid-column: 1 / -1;
+  opacity: 0.45;
+}
+.menu-theme strong {
+  flex: 1;
+  font-size: 14px;
+}
+.menu-theme b {
+  visibility: hidden;
+  color: var(--ui-selection);
+}
+.menu-theme[aria-pressed="true"] {
+  border-color: var(--ui-selection);
+  background: var(--ui-selection-surface);
+}
+.menu-theme[aria-pressed="true"] b {
+  visibility: visible;
+}
+.menu-credits {
+  padding: 23px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+  background: var(--ui-panel);
+}
+.menu-credits dl {
+  margin: 18px 0 22px;
+}
+.menu-credits dt {
+  color: var(--ui-muted);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.menu-credits dd {
+  margin: 0 0 14px;
+}
+.menu-credits a {
+  color: var(--ui-selection);
+}
+#gameMenu :focus-visible {
+  outline: 2px solid var(--ui-selection);
+  outline-offset: 3px;
+}
+@media (max-width: 650px) {
+  .profile-fields {
+    grid-template-columns: 1fr;
+  }
+  .profile-form .menu-world-grid {
+    grid-template-columns: 1fr;
+  }
+  .profile-option-grid { grid-template-columns: 1fr; }
+  .profile-card { grid-template-columns: 84px minmax(0, 1fr); padding: 9px; }
+  .profile-card img { width: 84px; height: 76px; }
+  .menu-settings-panel {
+    min-height: 0;
+  }
+  #gameMenu {
+    background-position: 65% center;
+  }
+  #gameMenu:not(.menu-session) {
+    background-image:
+      linear-gradient(
+        90deg,
+        var(--ui-panel),
+        var(--ui-menu-strong-shade) 70%,
+        var(--ui-menu-shade)
+      ),
+      url("/menu-city.webp");
+  }
+  .menu-layout {
+    justify-content: flex-start;
+    gap: 30px;
+  }
+  .menu-world-grid,
+  .menu-theme-grid {
+    grid-template-columns: 1fr;
+  }
+}

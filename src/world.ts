@@ -1,4 +1,6 @@
 import { createEngine } from "./engine.ts";
+export { mapSizes as sizes } from "./map-sizes.ts";
+import { architectures, eras, architectureLevels, architectureFootprint, type Era } from "./architectures.ts";
 export const types = [
   "Habitat",
   "Market",
@@ -30,18 +32,28 @@ export const types = [
   "Arc Bridge  •  2×1",
   "Skyport  •  1×2",
   "Pulse Arena  •  2×2",
+  ...architectures.slice(30).map((design) => design.name),
 ];
+export type DeckPiece = [kind: number, x: number, y: number, span: number, transpose: boolean];
 export type Lot = {
+  deck?: DeckPiece[];
   kind: number;
   levels: number;
   variant: number;
   locked: boolean;
   originalSeed?: number;
   urbanYaw?: number;
+  design?: number;
+  visualBuilding?: string;
+  campusPart?: number;
+  campusAnchor?: number;
+  visualCondition?: number;
+  visualDestruction?: number;
+  visualVacant?: boolean;
+  finish?: number;
 };
 export const pitch = 50;
 
-export const sizes = [12, 24, 32, 64, 128] as const;
 export type Settings = { seed: number; density: number; limit: number };
 export const cameraBounds = (size: number) => ({
   min: 100 - (size * pitch) / 2,
@@ -97,7 +109,7 @@ function outerTower(x: number, z: number, settings: Settings) {
 // Odd-to-even pairs share a block interior. Its outer streets stay intact.
 export const firstComplex = 26;
 export function footprint(id: number, size: number, kind: number) {
-  if (kind < firstComplex) return [id];
+  if (kind < firstComplex || kind >= 30) return [id];
   const [x, z] = coords(id, size);
   const wide = kind !== 28,
     deep = kind !== 27;
@@ -105,6 +117,17 @@ export function footprint(id: number, size: number, kind: number) {
     id - (wide && x % 2 === 0 ? 1 : 0) - (deep && z % 2 === 0 ? size : 0);
   const row = wide ? [start, start + 1] : [start];
   return deep ? [...row, ...row.map((i) => i + size)] : row;
+}
+export function intactCampusGroups(lots: Lot[], size: number) {
+  return lots.every((lot) => {
+    if (lot.campusAnchor === undefined || lot.design === undefined) return true;
+    const group = architectureFootprint(lot.campusAnchor,size,architectures[lot.design]);
+    return group.every((id, part) => {
+      const other = lots[id];
+      return other?.design === lot.design && other.campusAnchor === lot.campusAnchor &&
+        other.campusPart === part && other.locked === lot.locked;
+    });
+  });
 }
 export function intact(lots: Lot[], size: number) {
   return lots.every(
@@ -194,4 +217,34 @@ export function make(id: number, size: number, state: Settings): Lot {
     variant: 0,
     locked: false,
   };
+}
+
+
+// Generate neighborhoods with a visible age and density gradient. The older
+// blocks survive beside new construction in the later preset views.
+export function eraLot(id: number, size: number, settings: Settings, era: Era): Lot {
+  const lot = make(id,size,{ ...settings,limit:1 });
+  const hash = seedFor(id, settings.seed);
+  const row = Math.floor(id/size), col=id%size;
+  const tier = eras.indexOf(era);
+  const distance = Math.abs(col-size/2)+Math.abs(row-size/2);
+  if (hash%100 >= settings.density || (col < 1 && row < 1)) return {...lot,kind:-1,levels:1};
+  if (tier===3 && distance<size*0.24 && hash%37===0) {
+    const design=architectures[[30,14,19,20][(hash>>>8)%4]];
+    return {...lot,kind:design.base,design:design.id,levels:7};
+  }
+  if (hash%19===0) return {...lot,kind:9,design:134,levels:1};
+  if (hash%23===0) {
+    const choices = architectures.filter(a=>a.era===era&&["school","clinic","fire","police"].includes(a.role)&&!a.parcels);
+    const design=choices[(hash>>>8)%choices.length] ?? architectures[147];
+    return {...lot,kind:design.base,design:design.id,levels:1};
+  }
+  const role = row < size/4 ? "industry" : (col > size*0.55 && row < size*0.65 ? "employment" : "residential");
+  const older = tier>0 && (distance>size*0.47 || (hash>>>12)%100 < 23);
+  const effective = Math.min(older?tier-1:tier, settings.limit <= 2 ? 0 : settings.limit <= 4 ? 1 : settings.limit <= 6 ? 2 : 3);
+  const choices = architectures.filter(a=>a.era===eras[effective]&&a.role===role&&!a.parcels);
+  const fallback = architectures.filter(a=>a.era===eras[effective]&&a.role===role);
+  const candidates = choices.length ? choices : fallback;
+  const design = candidates[(hash>>>8)%candidates.length];
+  return design ? {...lot,kind:design.base,design:design.id,levels:architectureLevels(design)} : {...lot,kind:-1,levels:1};
 }

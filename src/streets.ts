@@ -370,5 +370,18 @@ export function streets(scene: T.Scene | T.Group, size: number) {
     }
     if (bulbs.instanceColor) bulbs.instanceColor.needsUpdate = true;
   }
-  return { rebuild, update };
+  function preview() {
+    const group = new T.Group();
+    for (const source of [hardware, bulbs, ...ads, hub]) {
+      const snapshot = source.clone();
+      snapshot.traverse((object) => {
+        if (!(object instanceof T.Mesh)) return;
+        object.userData.sharedGeometry = true;
+        object.userData.sharedMaterial = true;
+      });
+      group.add(snapshot);
+    }
+    return group;
+  }
+  return { rebuild, update, preview };
 }

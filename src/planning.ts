@@ -1,5 +1,7 @@
 import * as T from "three";
+import { themePalette } from "./theme.ts";
 import { coords, pitch, type Lot } from "./world.ts";
+import { architectureStyles, type ArchitectureStyle } from "./architectures.ts";
 
 export type Point = [number, number];
 export type Area = { id: string; name: string; polygon: Point[] };
@@ -8,6 +10,7 @@ export type PlanningState = {
   areas: Area[];
   selected: string | null;
   undeveloped: boolean;
+  architectureStyles?: Record<string, ArchitectureStyle>;
 };
 
 export function rectangle(
@@ -155,6 +158,13 @@ export function validPlanning(value: PlanningState, size: number) {
         ) &&
         validPolygon(a.polygon),
     ) &&
+    (value.architectureStyles === undefined ||
+      (typeof value.architectureStyles === "object" &&
+       value.architectureStyles !== null &&
+       !Array.isArray(value.architectureStyles) &&
+       Object.entries(value.architectureStyles).length <= 1000 &&
+       Object.entries(value.architectureStyles).every(([id, style]) =>
+         id.length <= 256 && architectureStyles.includes(style)))) &&
     (value.selected === null ||
       value.areas.some((a) => a.id === value.selected)),
   );
@@ -189,14 +199,16 @@ export class AreaOverlay {
       this.group.remove(object);
     }
     if (!polygon || polygon.length === 0) return;
-    const color = draft ? 0xffba72 : 0x51e7d3;
+    const ui = themePalette();
+    const color = draft ? ui.accent : ui.selection;
     const vertices = polygon.map(([x, z]) => new T.Vector2(x, -z));
     if (polygon.length >= 3 && validPolygon(polygon)) {
       const fill = new T.Mesh(
         new T.ShapeGeometry(new T.Shape(vertices)),
         new T.MeshBasicMaterial({
           color,
-          opacity: 0.19,
+          opacity: 0.13,
+          depthTest: false,
           transparent: true,
           depthWrite: false,
           side: T.DoubleSide,

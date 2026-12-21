@@ -239,13 +239,28 @@ pub struct Campaign {
     pub colonies: BTreeMap<String, Colony>,
     pub licenses: BTreeSet<World>,
     pub diplomatic_funds: u64,
+    #[serde(skip)]
+    pub station: crate::station::Station,
+    #[serde(skip)]
+    pub frontier: crate::frontier::Frontier,
     next: u64,
 }
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum RegionalCommand {
+    StationDeck { request: Option<crate::station::Request> },
     #[serde(rename = "campaign_state")]
     State,
+    #[serde(rename = "campaign_dispatch")]
+    Dispatch { fleet: usize, sector: u16, orders: u32 },
+    #[serde(rename = "campaign_atlas")]
+    Atlas { sector: u16 },
+    #[serde(rename = "campaign_surface")]
+    Surface { body: String, resolution: u16 },
+    #[serde(rename = "campaign_footprints")]
+    Footprints { #[serde(default)] detail: Option<String> },
+    #[serde(rename = "campaign_surface_tile")]
+    SurfaceTile {body:String, face:u8, depth:u8, x:u16, y:u16},
     #[serde(rename = "campaign_found")]
     Found {
         location: String,
@@ -276,6 +291,16 @@ pub enum RegionalCommand {
     },
 }
 impl Campaign {
+    fn atlas_home<'a>(&'a self, active: &'a Population) -> &'a Population {
+        self.locations
+            .first()
+            .and_then(|location| location.city.as_deref())
+            .and_then(|id| self.population(active, id).ok())
+            .unwrap_or(active)
+    }
+    fn atlas_seed(&self, active: &Population) -> u32 {
+        self.atlas_home(active).world_seed()
+    }
     pub fn from_legacy(old: LegacyCampaign) -> Self {
         Self {
             locations: old.locations,
@@ -299,6 +324,8 @@ impl Campaign {
             colonies: BTreeMap::new(),
             licenses: BTreeSet::new(),
             diplomatic_funds: 0,
+            frontier: Default::default(),
+            station: Default::default(),
         }
     }
     pub fn from_space_legacy(old: LegacySpaceCampaign) -> Self {
@@ -324,6 +351,8 @@ impl Campaign {
             colonies: BTreeMap::new(),
             licenses: BTreeSet::new(),
             diplomatic_funds: 0,
+            frontier: Default::default(),
+            station: Default::default(),
         };
         for world in campaign.surveyed.clone() {
             campaign.discover(world);
@@ -432,6 +461,8 @@ impl Campaign {
             colonies: BTreeMap::new(),
             licenses: BTreeSet::new(),
             diplomatic_funds: 0,
+            frontier: Default::default(),
+            station: Default::default(),
         })
     }
     fn population<'a>(
@@ -466,7 +497,11 @@ impl Campaign {
             json!({"id":c.id,"name":c.name,"tick":pop.clock(),"seed":pop.world_seed(),"size":pop.world_size(),"residents":pop.resident_count(),"treasury":c.treasury,"committed":c.committed,
                 "housing":c.sites.iter().map(|s|s.housing()).sum::<u32>(),"jobs":c.sites.iter().enumerate().map(|(id,_)|c.job_capacity(id)).sum::<u32>(),
                 "materials":c.economy.materials,"goods":c.logistics.external_goods,"raw":c.logistics.raw,"production":c.logistics.material_produced,
-                "projects":projects.clone().count(),"complete":projects.filter(|p|p.status==crate::management::Status::Complete).count(),"funds":pop.total_funds()})
+                "revision":c.revision,"built":c.sites.iter().filter(|s|s.building.is_some() && s.levels>0).count(),
+                "queued":projects.clone().filter(|p|p.status==crate::management::Status::Queued).count(),
+                "building":projects.clone().filter(|p|p.status==crate::management::Status::Building).count(),
+                "blocked":projects.clone().filter(|p|p.status==crate::management::Status::Blocked).count(),
+                "projects":projects.clone().filter(|p|p.status!=crate::management::Status::Cancelled).count(),"complete":projects.filter(|p|p.status==crate::management::Status::Complete).count(),"funds":pop.total_funds()})
         }).collect();
         let escrow = self
             .deliveries
@@ -483,7 +518,17 @@ impl Campaign {
             + self.capital as i64
             + escrow as i64
             + self.diplomatic_funds as i64;
-        json!({"active":active_city.id,"tick":active.clock(),"locations":self.locations,"cities":cities,"routes":self.routes,"deliveries":self.deliveries,"capital":self.capital,"material":self.material,"raw":self.raw,"goods":self.goods,"escrow":escrow,"funds":funds,"initial_funds":self.initial_funds,"programs":self.programs,"missions":self.missions,"surveyed":self.surveyed,"orbital_stock":self.orbital_stock,"orbital_support":self.orbital_support,"orbital_raw":self.orbital_raw,"payloads":self.payloads,"world_locations":self.world_locations,"colonies":self.colonies,"licenses":self.licenses,"diplomatic_funds":self.diplomatic_funds})
+        let unlocked_worlds: Vec<_> = [
+            World::EarthOrbit,
+            World::Moon,
+            World::Mars,
+            World::TideGarden,
+            World::StoneRing,
+        ]
+        .into_iter()
+        .filter(|&world| self.check_destination(&active_city.id, world).is_ok())
+        .collect();
+        json!({"frontier":self.frontier.view(self.atlas_seed(active)),"unlocked_worlds":unlocked_worlds,"active":active_city.id,"tick":active.clock(),"locations":self.locations,"cities":cities,"routes":self.routes,"deliveries":self.deliveries,"capital":self.capital,"material":self.material,"raw":self.raw,"goods":self.goods,"escrow":escrow,"funds":funds,"initial_funds":self.initial_funds,"programs":self.programs,"missions":self.missions,"surveyed":self.surveyed,"orbital_stock":self.orbital_stock,"orbital_support":self.orbital_support,"orbital_raw":self.orbital_raw,"payloads":self.payloads,"world_locations":self.world_locations,"colonies":self.colonies,"licenses":self.licenses,"diplomatic_funds":self.diplomatic_funds})
     }
     fn found(
         &mut self,
@@ -529,7 +574,8 @@ impl Campaign {
         }
         let id = format!("{}/{}", self.locations[0].city.as_ref().unwrap(), location);
         let size = active.world_size();
-        let seed = active.world_seed().wrapping_add(index as u32 * 104729);
+        let base_seed = if world.is_none() { self.atlas_seed(active) } else { active.world_seed() };
+        let seed = base_seed.wrapping_add(index as u32 * 104729);
         let tick = active.clock();
         let mut pop = Population::new(0, seed, size, &vec![-1; size * size]);
         pop.align_clock(tick);
@@ -540,7 +586,8 @@ impl Campaign {
             locks: vec![false; size * size],
             view_only: true,
         })?;
-        let organic = origin.terrain.is_some() && world.is_none();
+        pop.management.as_mut().unwrap().event_world = world;
+        let organic = world.is_none() && self.atlas_home(active).management.as_ref().unwrap().terrain.is_some();
         if organic || matches!(world,Some(World::Moon|World::Mars)) {
             let kind=if matches!(world,Some(World::Moon|World::Mars)){crate::terrain::SurveyKind::Crater}else{crate::terrain::SurveyKind::River};
             pop.management_command(Command::SurveyTerrain { seed, kind })?;
@@ -671,17 +718,9 @@ impl Campaign {
         let cost = 12_000;
         let material = 80;
         let city = active.management.as_mut().unwrap();
-        if city.treasury.saturating_sub(city.committed) < cost || city.economy.materials < material
-        {
+        if !city.fund_infrastructure(tick, cost, material, "regional corridor contractors") {
             return Err("Regional route requires 12,000 cash and 80 material units".into());
         }
-        city.treasury -= cost;
-        city.economy.contractors += cost;
-        city.economy.materials -= material;
-        city.logistics.material_consumed += material;
-        city.economy
-            .post(tick, "treasury", "regional corridor contractors", cost);
-        city.revision += 1;
         self.routes.push(Connection {
             id: self.next,
             from: origin,
@@ -729,7 +768,8 @@ impl Campaign {
             .logistics
             .businesses
             .iter()
-            .find(|(_, firm)| cargo.product(firm) >= quantity)
+            .filter(|(_,firm)|cargo.product(firm)>=quantity)
+            .min_by_key(|(&id,_)|(!source.specializations.facilities.get(&id).is_some_and(|f|f.active&&f.operation=="distribution_warehouse"),id))
             .map(|(&id, _)| id);
         if seller.is_none() && cargo.stock(source) < quantity {
             return Err("Supplier inventory is insufficient".into());
@@ -737,6 +777,8 @@ impl Campaign {
         if destination.treasury.saturating_sub(destination.committed) < payment {
             return Err("Buyer has insufficient uncommitted cash".into());
         }
+        let expedited=seller.is_some_and(|site|source.specializations.facilities.get(&site).is_some_and(|f|f.active&&f.operation=="distribution_warehouse"))
+            || destination.specializations.facilities.values().any(|f|f.active&&f.operation=="distribution_warehouse");
         let source = self.city_mut(active, from);
         if let Some(site) = seller {
             *cargo.product_mut(source.logistics.businesses.get_mut(&site).unwrap()) -= quantity;
@@ -761,12 +803,46 @@ impl Campaign {
             payment,
             seller,
             departure: tick,
-            arrival: tick + 1800,
+            arrival: tick + if expedited{1500}else{1800},
             delivered: false,
         });
         self.next += 1;
         Ok(())
     }
+    // Travel unlocks persist independently of pad staffing and cargo availability.
+    fn check_destination(&self, city_id: &str, target: World) -> Result<(), &'static str> {
+        if self.colonies.get(city_id).is_some_and(|c| !c.operating) {
+            return Err("Restore the colony life-support system before launch");
+        }
+        if self
+            .programs
+            .get(city_id)
+            .is_none_or(|p| p.research_ticks < 8 * 1800)
+        {
+            return Err("Earn 8 research points through staffed laboratories before launch");
+        }
+        if target != World::EarthOrbit && !self.surveyed.contains(&World::EarthOrbit) {
+            return Err(
+                "Complete the first Earth orbital survey before selecting another world",
+            );
+        }
+        if target == World::Mars && !self.surveyed.contains(&World::Moon) {
+            return Err("Complete the Moon survey before a Mars expedition");
+        }
+        if matches!(target, World::TideGarden | World::StoneRing)
+            && (!self.surveyed.contains(&World::Mars)
+                || self
+                    .programs
+                    .get(city_id)
+                    .is_none_or(|p| p.research_ticks < 24 * 1800))
+        {
+            return Err(
+                "Interstellar survey requires Mars survey data and 24 research points",
+            );
+        }
+        Ok(())
+    }
+
     fn launch(
         &mut self,
         active: &mut Population,
@@ -775,35 +851,7 @@ impl Campaign {
         cargo: Payload,
     ) -> Result<(), String> {
         let city = active.management.as_ref().unwrap();
-        if self.colonies.get(&city.id).is_some_and(|c| !c.operating) {
-            return Err("Restore the colony life-support system before launch".into());
-        }
-        if self
-            .programs
-            .get(&city.id)
-            .is_none_or(|p| p.research_ticks < 8 * 1800)
-        {
-            return Err("Earn 8 research points through staffed laboratories before launch".into());
-        }
-        if target != World::EarthOrbit && !self.surveyed.contains(&World::EarthOrbit) {
-            return Err(
-                "Complete the first Earth orbital survey before selecting another world".into(),
-            );
-        }
-        if target == World::Mars && !self.surveyed.contains(&World::Moon) {
-            return Err("Complete the Moon survey before a Mars expedition".into());
-        }
-        if matches!(target, World::TideGarden | World::StoneRing)
-            && (!self.surveyed.contains(&World::Mars)
-                || self
-                    .programs
-                    .get(&city.id)
-                    .is_none_or(|p| p.research_ticks < 24 * 1800))
-        {
-            return Err(
-                "Interstellar survey requires Mars survey data and 24 research points".into(),
-            );
-        }
+        self.check_destination(&city.id, target)?;
         if cargo == Payload::LifeSupport && city.logistics.external_goods < payload {
             return Err("Insufficient consumer goods for life-support payload".into());
         }
@@ -896,7 +944,14 @@ impl Campaign {
                 .filter(|(site, _)| city.sites[**site].kind == 8)
                 .map(|(_, n)| n)
                 .sum::<u32>();
-            if lab == 0 && pad == 0 && !self.programs.contains_key(&id) {
+            let research_stock = if self.colonies.get(&id).is_some_and(|c| !c.operating) {
+                0
+            } else {
+                city.specializations.facilities.values().filter(|f| f.active && matches!(f.operation.as_str(),"industrial_research"|"data_center"))
+                    .map(|f| f.stock.get(&crate::specialized::Resource::Research).copied().unwrap_or(0))
+                    .sum::<u64>()
+            };
+            if lab == 0 && pad == 0 && research_stock == 0 && !self.programs.contains_key(&id) {
                 continue;
             }
             let program = self.programs.entry(id).or_default();
@@ -906,7 +961,16 @@ impl Campaign {
             // The current technology catalogue ends at interstellar survey.
             // Stop paying for completed research until more technologies exist.
             let remaining = (24_u64 * 1800).saturating_sub(program.research_ticks) / 60;
-            let funded = u64::from(lab).min(available / 5).min(remaining);
+            let funded = (u64::from(lab) + research_stock.min(8)).min(available / 5).min(remaining);
+            let mut applied = funded.saturating_sub(u64::from(lab));
+            for facility in city.specializations.facilities.values_mut().filter(|f| f.active && matches!(f.operation.as_str(),"industrial_research"|"data_center")) {
+                if applied == 0 { break; }
+                let stock = facility.stock.entry(crate::specialized::Resource::Research).or_default();
+                let used = applied.min(*stock);
+                *stock -= used;
+                facility.consumed += used;
+                applied -= used;
+            }
             let cost = funded * 5;
             if funded > 0 {
                 program.research_ticks += funded * 60;
@@ -1073,6 +1137,11 @@ impl Campaign {
                             90
                         };
             colony.operating = served == demand && colony.supply >= demand && power && water;
+            let deficit = demand.saturating_sub(served) + demand.saturating_sub(colony.supply);
+            let city = pop.management.as_mut().unwrap();
+            if city.events.life_support(tick, deficit) {
+                city.revision += 1;
+            }
         }
     }
     pub fn command(
@@ -1082,6 +1151,110 @@ impl Campaign {
     ) -> Result<Value, String> {
         match command {
             RegionalCommand::State => (),
+            RegionalCommand::StationDeck { request } => {
+                return self.station.command(slot.as_mut().unwrap(),request);
+            }
+            RegionalCommand::SurfaceTile {body,face,depth,x,y} => {
+                return crate::universe::tile(self.atlas_seed(slot.as_ref().unwrap()), &body, face, depth,x,y);
+            }
+            RegionalCommand::Footprints {detail} => {
+                let active = slot.as_ref().unwrap();
+                let mut reports = Vec::new();
+                let mut previews = BTreeMap::new();
+                for (index, location) in self.locations.iter().enumerate() {
+                    if location.city.is_some() || self.world_locations.contains_key(&location.id) { continue; }
+                    let seed = self.atlas_seed(active).wrapping_add(index as u32 * 104729);
+                    let terrain = self.atlas_home(active).management.as_ref().unwrap().terrain.as_ref()
+                        .map(|_| crate::terrain::Terrain::generate(active.world_size(), seed));
+                    previews.insert(&location.id, json!({"seed":seed,"survey":crate::nature::survey(terrain.as_ref())}));
+                }
+                for pop in std::iter::once(active).chain(self.offscreen.values()) {
+                    let city = pop.management.as_ref().ok_or("Missing city")?;
+                    let size = pop.world_size();
+                    let side = if detail.as_ref() == Some(&city.id) { size } else { size.min(32) };
+                    let mut cells = vec![0u32; side * side];
+                    let bin = |i: usize| (i / size * side / size) * side + i % size * side / size;
+                    // Bits 0..9 encode terrain, 10..17 building kind, 18..25 levels,
+                    // 26..27 pending work. Keep the tallest parcel in each bin.
+                    for (i, site) in city.sites.iter().enumerate() {
+                        let cell = &mut cells[bin(i)];
+                        let levels = if site.building.is_some() && site.kind >= 0 {
+                            u32::from(site.levels)
+                        } else {
+                            0
+                        };
+                        if levels < (*cell >> 18) & 255 {
+                            continue;
+                        }
+                        let ground = city.terrain.as_ref().and_then(|t| t.cells.get(i))
+                            .map_or(2, |c| u32::from(c.elevation) | (u32::from(c.water) << 8)
+                                | (u32::from(c.protected) << 9) | (u32::from(c.floodplain) << 28));
+                        *cell = ground | ((site.kind.max(0) as u32) << 10) | (levels << 18);
+                    }
+                    for project in city.plans.iter().flat_map(|plan| &plan.projects) {
+                        use crate::management::Status;
+                        let status = match project.status {
+                            Status::Queued => 1,
+                            Status::Building => 2,
+                            Status::Blocked => 3,
+                            _ => continue,
+                        };
+                        if let Some(i) = project.site.filter(|&i| i < city.sites.len()) {
+                            let cell = &mut cells[bin(i)];
+                            *cell = (*cell).max((*cell & !(3 << 26)) | (status << 26));
+                        }
+                    }
+                    let mut roads = Vec::new();
+                    let mut clearances = Vec::new();
+                    let mut grid = Vec::new();
+                    let streetscape = city.streetscape_report();
+                    let mut road_finishes = Vec::new();
+                    for &id in &city.serviced {
+                        if let Some(profile) = city.terrain.as_ref().and_then(|t| t.roads.get(id)) {
+                            roads.push(profile.points);
+                            clearances.push(profile.clearance);
+                            road_finishes.push(streetscape.roads.get(&id).copied().unwrap_or(0));
+                        } else if id < crate::plan::segments(size) {
+                            grid.push(id);
+                        }
+                    }
+                    if let Some(terrain) = &city.terrain {
+                        for (index, corridor) in terrain.corridors.iter().enumerate() {
+                            roads.push(corridor.profile.points);
+                            clearances.push(corridor.profile.clearance);
+                            road_finishes.push(streetscape.corridors.get(index).copied().unwrap_or(0));
+                        }
+                    }
+                    for street in city.urban.streets.iter().filter(|s| s.commissioned) {
+                        clearances.push(f32::from(street.clearance));
+                        roads.push(street.points.map(|p| p.map(|n| n as f32)));
+                        road_finishes.push(streetscape.roads.get(&street.id).copied().unwrap_or(0));
+                    }
+                    let yaw: BTreeMap<_, _> = city.urban.parcels.iter()
+                        .filter(|(id, _)| city.sites.get(**id).is_some_and(|s| s.building.is_some()))
+                        .map(|(id, p)| (*id, p.yaw)).collect();
+                    reports.push(json!({
+                        "id":city.id, "side":side, "cells":cells, "grid":grid, "roads":roads,
+                        "waterway":city.terrain.as_ref().map(|t| &t.waterway),
+                        "flooded":city.terrain.as_ref().map(|t| &t.flooded),
+                        "clearances":clearances, "clearance":city.natural_clearance(), "survey":crate::nature::survey(city.terrain.as_ref()),
+                        "previews":if city.id == active.management.as_ref().unwrap().id {Some(&previews)} else {None},
+                        "yaw":yaw, "surveyed":city.terrain.is_some(), "greenfield":city.greenfield,
+                        "streetscape":streetscape, "road_finishes":road_finishes
+                    }));
+                }
+                return Ok(Value::Array(reports));
+            }
+            RegionalCommand::Dispatch { fleet, sector, orders } => {
+                let active = slot.as_ref().unwrap();
+                self.frontier.dispatch(self.atlas_seed(active), active.clock(), fleet, sector, orders)?;
+            }
+            RegionalCommand::Atlas { sector } => {
+                return crate::universe::atlas(self.atlas_seed(slot.as_ref().unwrap()), sector);
+            }
+            RegionalCommand::Surface { body, resolution } => {
+                return crate::universe::surface(self.atlas_seed(slot.as_ref().unwrap()), &body, resolution);
+            }
             RegionalCommand::Launch {
                 target,
                 payload,
@@ -1119,6 +1292,9 @@ impl Campaign {
     }
     pub fn advance(&mut self, active: &mut Population) {
         let tick = active.clock();
+        if self.frontier.due(tick) {
+            self.frontier.advance(self.atlas_seed(active), tick);
+        }
         for (id, population) in &mut self.offscreen {
             let (cap, operational) = self
                 .colonies
@@ -1175,14 +1351,26 @@ impl Campaign {
                 "regional exporter",
                 delivery.payment,
             );
+            if let Some(site)=delivery.seller {
+                if let Some(f)=source.specializations.facilities.get_mut(&site).filter(|f|matches!(f.operation.as_str(),"trading_warehouse"|"distribution_warehouse")){f.delivered+=delivery.quantity;}
+            }
             source.revision += 1;
             let target = self.city_mut(active, &delivery.to);
-            *delivery.cargo.stock_mut(target) += delivery.quantity;
+            let warehouse=target.specializations.facilities.iter().find_map(|(&site,f)|(f.active&&f.operation=="distribution_warehouse"&&target.logistics.businesses.contains_key(&site)).then_some(site));
+            if let Some(site)=warehouse{
+                *delivery.cargo.product_mut(target.logistics.businesses.get_mut(&site).unwrap())+=delivery.quantity;
+                target.specializations.facilities.get_mut(&site).unwrap().received+=delivery.quantity;
+            }else{
+                *delivery.cargo.stock_mut(target) += delivery.quantity;
+            }
             target.revision += 1;
             self.deliveries[index].delivered = true;
         }
     }
     pub fn validate(&self, active: &Population) -> bool {
+        if self.frontier.started() && !self.frontier.valid(self.atlas_seed(active), active.clock()) {
+            return false;
+        }
         let Some(city) = active.management.as_ref() else {
             return false;
         };
@@ -1233,5 +1421,50 @@ impl Campaign {
                         .find(|l| l.city.as_ref() == Some(id))
                         .is_some_and(|l| self.world_locations.get(&l.id) == Some(&colony.world))
             })
+    }
+}
+
+
+#[cfg(test)]
+mod distribution_tests {
+    use super::*;
+    use crate::specialized::tests::city_with_designs;
+
+    #[test]
+    fn distribution_warehouses_export_and_receive_actual_regional_stock() {
+        let size=12;
+        let build=|id:&str| {
+            let mut city=city_with_designs(&[(30,157,10)]);
+            city.id=id.into();
+            city.sites[28].kind=0;city.sites[28].levels=2;city.sites[28].building=Some(format!("{id}/home"));
+            city.solve_utilities(size,false);
+            let net=city.surface_network(size);
+            city.update_specialty_availability(size,&net,&vec![4;size*size],0);
+            assert!(city.specializations.facilities[&30].active);
+            let kinds:Vec<_>=city.sites.iter().map(|site|site.kind).collect();
+            let mut pop=Population::new(8,1842,size,&kinds);
+            pop.management=Some(city);
+            pop
+        };
+        let mut source=build("warehouse-origin");
+        let target=build("warehouse-destination");
+        let before_source=source.management.as_ref().unwrap().logistics.businesses[&30].material;
+        let before_target=target.management.as_ref().unwrap().logistics.businesses[&30].material;
+        let mut campaign=Campaign::new(&source).unwrap();
+        campaign.locations[1].city=Some("warehouse-destination".into());
+        campaign.offscreen.insert("warehouse-destination".into(),target);
+        campaign.routes.push(Connection{id:1,from:"warehouse-origin".into(),to:"warehouse-destination".into(),capacity:160,cost:12000,finish:0,complete:true});
+        campaign.trade(&mut source,"warehouse-origin","warehouse-destination",Cargo::Material,10).unwrap();
+        assert_eq!(campaign.deliveries[0].arrival,1500);
+        assert_eq!(source.management.as_ref().unwrap().logistics.businesses[&30].material,before_source-10);
+        for _ in 0..1500{
+            source.step_motion([44.,44.,700.,700.]);
+            campaign.advance(&mut source);
+        }
+        assert!(campaign.deliveries[0].delivered);
+        let target=campaign.offscreen["warehouse-destination"].management.as_ref().unwrap();
+        assert!(target.logistics.businesses[&30].material>=before_target+10);
+        assert_eq!(target.specializations.facilities[&30].received,10);
+        assert_eq!(source.management.as_ref().unwrap().specializations.facilities[&30].delivered,10);
     }
 }

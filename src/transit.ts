@@ -1,6 +1,7 @@
 import type { Population } from "./population";
 import * as T from "three";
 import type { Lot } from "./world";
+import type { SpecialtyRoute } from "./management";
 
 export function transit(scene: T.Scene | T.Group, size: number) {
   const cube = new T.BoxGeometry(),
@@ -448,11 +449,92 @@ export function transit(scene: T.Scene | T.Group, size: number) {
       const x = coord(1),
         z = coord(2),
         base = coord(3) - 2.25;
+      // Snapshots contain current positions only. Keep the paused stance
+      // independent of whether an earlier motion sample survived a restore.
       const vertical =
-        old && idx !== undefined
+        !paused && old && idx !== undefined
           ? Math.abs(people[j + 2] - old[idx + 2]) >
             Math.abs(people[j + 1] - old[idx + 1])
           : false;
+      const vehicle = people[j + 4];
+      if (vehicle >= 10) {
+        const y = coord(3);
+        if (vehicle === 17 && y < 0) continue;
+        const bearing =
+          old && idx !== undefined
+            ? Math.atan2(
+                -(people[j + 2] - old[idx + 2]),
+                people[j + 1] - old[idx + 1],
+              )
+            : 0;
+        const length =
+          vehicle === 10
+            ? 19
+            : vehicle === 11
+              ? 12
+              : vehicle === 13
+                ? 18
+                : vehicle === 14
+                  ? 12
+                  : vehicle === 15
+                    ? 24
+                    : vehicle === 16
+                      ? 5
+                      : 8;
+        const width =
+          vehicle === 13 || vehicle === 15 ? 11 : vehicle === 11 ? 6 : 5;
+        const paint =
+          vehicle === 11
+            ? 0x2f83c2
+            : vehicle === 12
+              ? 0xe2b349
+              : vehicle === 15
+                ? 0xe0a957
+                : 0x65bcd8;
+        box(moving, x, y + 2, z, length, 3.6, width, paint, bearing);
+        box(moving, x, y + 4, z, length * 0.74, 2, width * 0.8, ink, bearing);
+        box(
+          lights,
+          x,
+          y + 5.05,
+          z,
+          length * 0.58,
+          0.65,
+          width * 0.48,
+          white,
+          bearing,
+        );
+        if (vehicle === 13 || vehicle === 14) {
+          box(
+            moving,
+            x,
+            y + 1.8,
+            z,
+            length * 0.46,
+            1,
+            width * 1.6,
+            white,
+            bearing,
+          );
+        } else if (vehicle === 15) {
+          box(moving, x, y + 7, z, length, 6, width * 0.85, 0xe7daca, bearing);
+        } else if (vehicle === 12) {
+          box(moving, x, y + 6, z, 1, 5, 1, steel, bearing);
+        } else if (vehicle === 11) {
+          box(
+            moving,
+            x,
+            y + 0.2,
+            z,
+            length * 1.1,
+            1,
+            width * 0.92,
+            steel,
+            bearing,
+          );
+        }
+        continue;
+      }
       const step =
         people[j + 4] === 1 || people[j + 4] === 5
           ? 0
@@ -586,5 +668,141 @@ export function transit(scene: T.Scene | T.Group, size: number) {
     }
     for (const m of [moving, lights, walkers]) upload(m);
   }
-  return { rebuild, update };
+  function preview() {
+    const group = new T.Group();
+    for (const source of [structures, strips, paths]) {
+      const mesh = source.clone();
+      mesh.userData.sharedGeometry = true;
+      mesh.userData.sharedMaterial = true;
+      group.add(mesh);
+    }
+    return group;
+  }
+  return { rebuild, update, preview };
+}
+
+// Route geometry comes from the worker's authoritative route report. Display
+// it on demand when the transportation report is open.
+export function specialtyRouteOverlay(scene: T.Group) {
+  const line = new T.LineSegments(
+    new T.BufferGeometry(),
+    new T.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.8,
+      depthTest: false,
+    }),
+  );
+  line.renderOrder = 12;
+  line.visible = false;
+  scene.add(line);
+  const physical = new T.InstancedMesh(
+    new T.BoxGeometry(),
+    new T.MeshLambertMaterial(),
+    8192,
+  );
+  physical.count = 0;
+  physical.frustumCulled = false;
+  physical.castShadow = true;
+  physical.receiveShadow = true;
+  scene.add(physical);
+  const matrix = new T.Matrix4(),
+    rotation = new T.Quaternion();
+  const a = new T.Vector3(),
+    b = new T.Vector3(),
+    direction = new T.Vector3(),
+    midpoint = new T.Vector3(),
+    scale = new T.Vector3();
+  const xAxis = new T.Vector3(1, 0, 0),
+    color = new T.Color();
+  const palette: Record<SpecialtyRoute["mode"], number> = {
+    rail: 0x79e4ee,
+    ferry: 0x43b2fc,
+    cable: 0xf5c563,
+    skyport: 0x9ce0ff,
+    shuttle: 0xd28aff,
+    airship: 0xfecf80,
+    bridge: 0x5ce29f,
+    walkway: 0xa7ef8d,
+    lift: 0xfdd682,
+    tunnel: 0xe2b4ff,
+  };
+  const beam = (width: number, height: number, paint: number) => {
+    const length = direction.length();
+    if (length < 1 || physical.count >= physical.instanceMatrix.count) return;
+    rotation.setFromUnitVectors(xAxis, direction.clone().normalize());
+    midpoint.copy(a).add(b).multiplyScalar(0.5);
+    scale.set(length, height, width);
+    matrix.compose(midpoint, rotation, scale);
+    physical.setMatrixAt(physical.count, matrix);
+    physical.setColorAt(physical.count++, color.setHex(paint));
+  };
+  let key = "";
+  return (routes: SpecialtyRoute[], visible: boolean) => {
+    line.visible = visible && routes.length > 0;
+    physical.visible = routes.length > 0;
+    const next = JSON.stringify(routes.map((r) => [r.mode, r.path]));
+    if (next === key) return;
+    key = next;
+    const positions: number[] = [],
+      colors: number[] = [];
+    physical.count = 0;
+    for (const route of routes) {
+      for (let i = 1; i < route.path.length; i++) {
+        color.setHex(palette[route.mode]);
+        for (const [x, z, y] of [route.path[i - 1], route.path[i]]) {
+          positions.push(x, Math.max(2, y) + 0.8, z);
+          colors.push(color.r, color.g, color.b);
+        }
+        const [x1, z1, y1] = route.path[i - 1],
+          [x2, z2, y2] = route.path[i];
+        a.set(x1, y1 - 0.6, z1);
+        b.set(x2, y2 - 0.6, z2);
+        direction.subVectors(b, a);
+        if (route.mode === "rail") {
+          if (Math.abs(y2 - y1) > 4 && Math.hypot(x2 - x1, z2 - z1) < 1)
+            continue;
+          beam(4, 0.65, 0x384b5a);
+          const horizontal = Math.hypot(direction.x, direction.z);
+          if (horizontal > 1) {
+            const ox = (-direction.z / horizontal) * 1.25,
+              oz = (direction.x / horizontal) * 1.25;
+            a.x += ox;
+            a.z += oz;
+            b.x += ox;
+            b.z += oz;
+            a.y += 0.6;
+            b.y += 0.6;
+            beam(0.28, 0.25, 0xd6e4ed);
+            a.x -= 2 * ox;
+            a.z -= 2 * oz;
+            b.x -= 2 * ox;
+            b.z -= 2 * oz;
+            beam(0.28, 0.25, 0xd6e4ed);
+          }
+        } else if (
+          route.mode === "bridge" ||
+          route.mode === "walkway" ||
+          route.mode === "lift"
+        ) {
+          beam(3.6, 0.7, 0x8496a6);
+        } else if (route.mode === "cable") {
+          beam(0.32, 0.32, 0x49515d);
+        }
+      }
+    }
+    physical.instanceMatrix.needsUpdate = true;
+    if (physical.instanceColor) physical.instanceColor.needsUpdate = true;
+    line.geometry.dispose();
+    line.geometry = new T.BufferGeometry();
+    line.geometry.setAttribute(
+      "position",
+      new T.Float32BufferAttribute(positions, 3),
+    );
+    line.geometry.setAttribute(
+      "color",
+      new T.Float32BufferAttribute(colors, 3),
+    );
+    line.geometry.computeBoundingSphere();
+  };
 }

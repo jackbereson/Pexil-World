@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { residents } from "../src/residents.ts";
 import { rectangle } from "../src/planning.ts";
@@ -50,6 +51,8 @@ function setup() {
 test("M8: independent city plans on a single clock, timed regional trade, conserved funds and exact replay", () => {
   const run = setup();
   let campaign = run.command({ command: "campaign_state" });
+  const [empty] = run.command({ command: "campaign_footprints" });
+  assert.deepEqual(empty.clearance, { plots: [], paths: [], grid: [] });
   const initial = campaign.initial_funds;
   const before = campaign.cities[0].treasury;
   campaign = run.command({
@@ -60,6 +63,15 @@ test("M8: independent city plans on a single clock, timed regional trade, conser
   });
   assert.equal(campaign.cities.length, 2);
   const other = campaign.cities.find((c) => c.id !== "neon").id;
+  assert.equal(campaign.cities.find(c => c.id === other).seed, empty.previews["prism-coast"].seed);
+  const footprints = run.command({ command: "campaign_footprints" });
+  assert.deepEqual(footprints.map(f => f.id).sort(), ["neon", other].sort());
+  for (const preview of footprints) {
+    assert.equal(preview.side, size);
+    assert.equal(preview.cells.length, size ** 2);
+    assert(preview.cells.some(cell => cell >>> 26 === 1));
+  }
+  assert.deepEqual(run.command({ command: "campaign_state" }), campaign);
   assert.equal(
     campaign.cities.find((c) => c.id === "neon").treasury,
     before - 250000,
@@ -93,6 +105,9 @@ test("M8: independent city plans on a single clock, timed regional trade, conser
   assert.equal(campaign.routes[0].complete, true);
   const switched = run.command({ command: "campaign_switch", city: other });
   assert.equal(switched.city.id, other);
+  const developed = run.command({command: "campaign_footprints"}).find(c => c.id === other);
+  assert(developed.clearance.plots.length && developed.clearance.grid.length);
+  assert.deepEqual(developed.clearance, switched.city.clearance);
   assert.equal(switched.campaign.tick, campaign.tick);
   assert.equal(
     run.inspect(view, false).count,
@@ -133,6 +148,7 @@ test("M8: independent city plans on a single clock, timed regional trade, conser
     { ...census, count: run.inspect(view, false).count },
     run.snapshot(),
   );
+  assert.deepEqual(restored.command({command: "campaign_footprints"}), run.command({command: "campaign_footprints"}));
   for (let d = 0; d < 4; d++) {
     assert.deepEqual(
       run.advance(view, false, 1200),
@@ -243,6 +259,7 @@ test("M8 orbital program: staffed labs, industrial cargo, launch conditions and 
     campaign = run.command({ command: "campaign_state" });
   }
   assert(campaign.programs["orbital-city"].pad_staff >= 2);
+  assert(!campaign.unlocked_worlds.includes("stone_ring"));
   assert.throws(
     () =>
       run.command({ command: "campaign_launch", target: "mars", payload: 20 }),
@@ -338,6 +355,7 @@ test("M8 orbital program: staffed labs, industrial cargo, launch conditions and 
       current.programs["orbital-city"].pad_staff >= 2,
       `staffed launch pad for ${target}`,
     );
+    assert(current.unlocked_worlds.includes(target), target);
     const dispatched = run.command({
       command: "campaign_launch",
       target,
@@ -448,6 +466,39 @@ test("M8 orbital program: staffed labs, industrial cargo, launch conditions and 
   const tide = campaign.locations.find((l) => l.id === "tide-garden").city;
   assert.equal(campaign.colonies[tide].species, "nymari");
   assert.equal(campaign.funds, campaign.initial_funds);
+  function writeStreetscapeFixture(location) {
+    const body=campaign.world_locations[location.id]??"terra";
+    const result=run.command({command:"campaign_switch",city:location.city});
+    const city=result.city;
+    const bytes=run.snapshot();
+    const report=run.inspect(view,false);
+    const built=city.sites.filter(s=>s.kind>=0).length;
+    assert(built>0,`${body} must have commissioned buildings: ${JSON.stringify(city.plans.flatMap(p=>p.projects).map(p=>[p.work,p.status,p.reason,p.material_delivered]))}`);
+    const lots=city.sites.map((s,i)=>({kind:s.kind,levels:s.levels,locked:s.locked,variant:0,finish:city.streetscape?.parcels[i]}));
+    const planning={cityId:city.id,areas:city.areas,selected:city.areas[0]?.id??null,undeveloped:true};
+    const seed=result.seed??bin.seed;
+    writeFileSync(join(process.env.PEXIL_STREETSCAPE_WORLD_FIXTURES,`${body}.json`),JSON.stringify({
+      version:2,mode:"planning",seed,density:86,limit:5,
+      zoom:2,x:50,y:50,time:0,seconds:0,paused:true,
+      lots,roads:city.road_modes,planning,
+      campaignViews:{[city.id]:{planning,lots,seed,x:50,y:50,zoom:2,time:0}},mapScale:"city",regionSite:location.id,
+      simulation:{count:report.count,data:Buffer.from(bytes).toString("base64"),hash:createHash("sha256").update(bytes).digest("hex")}
+    }));
+    console.log(`Streetscape fixture: ${body} ${city.strategy.stage}, ${built} commissioned parcels`);
+  }
+  if (process.env.PEXIL_STREETSCAPE_MARS_FIXTURE && process.env.PEXIL_STREETSCAPE_WORLD_FIXTURES) {
+    // Separate real campaign branch: the regional reserve cannot found both
+    // Mars and Stone Ring after the existing Moon and Tide Garden settlements.
+    ship("mars", 100);
+    ship("mars", 100, "life_support");
+    campaign=run.command({command:"campaign_found",location:"mars-base",name:"Mars",budget:150000});
+    for(let n=0;n<7;n++) ship("mars",100);
+    ship("mars",100,"life_support");
+    for(let day=0;day<12;day++) run.advance(view,false,3600);
+    campaign=run.command({command:"campaign_state"});
+    writeStreetscapeFixture(campaign.locations.find(l=>l.id==="mars-base"));
+    return;
+  }
   campaign = ship("stone_ring", 100);
   assert(campaign.surveyed.includes("stone_ring"));
   campaign = ship("stone_ring", 40, "life_support");
@@ -513,4 +564,181 @@ test("M8 orbital program: staffed labs, industrial cargo, launch conditions and 
     finalSnapshot.command({ command: "campaign_state" }),
     campaign,
   );
+  if (process.env.PEXIL_STREETSCAPE_WORLD_FIXTURES) {
+    // Supply the actual surveyed and founded settlements before capturing them.
+    for (const target of ["tide_garden", "stone_ring"]) {
+      for (let n=0;n<7;n++) ship(target, 100);
+      ship(target,100,"life_support");
+    }
+    for(let day=0;day<12;day++) run.advance(view,false,3600);
+    campaign=run.command({command:"campaign_state"});
+    for(const location of campaign.locations.filter(l=>l.city)) writeStreetscapeFixture(location);
+  }
+});
+
+test("UMAP 2 terrain queries preserve the campaign and share borders across cube faces", () => {
+  const run = setup();
+  const state = () => run.command({ command: "campaign_state" });
+  const before = state();
+  const tile = (face, x) => run.command({
+    command: "campaign_surface_tile", body: "terra", face, depth: 2, x, y: 1,
+  }).cells;
+  const a = tile(4, 3), b = tile(0, 0);
+  assert.equal(a.length, 27 * 27);
+  for (let y = 1; y <= 25; y++)
+    assert.equal(a[y * 27 + 25], b[y * 27 + 1]);
+  assert.throws(() => tile(4, 4), /Invalid surface address/);
+  assert.deepEqual(state(), before);
+});
+
+test("v23 cities receive one trillion each once, including offscreen settlements", () => {
+  const run = setup();
+  const before = run.command({
+    command: "campaign_found", location: "prism-coast", name: "Prism Coast", budget: 250000,
+  });
+  const legacy = run.snapshot();
+  // v23 and v24 share the same fixed-width bincode layout.
+  new DataView(legacy.buffer, legacy.byteOffset).setUint32(0, 23, true);
+  const migrated = residents(census, legacy);
+  const after = migrated.command({ command: "campaign_state" });
+  const grant = 1_000_000_000_000;
+  assert.equal(after.cities.length, 2);
+  for (const city of before.cities)
+    assert.equal(after.cities.find(c => c.id === city.id).treasury, city.treasury + grant);
+  assert.equal(after.initial_funds, before.initial_funds + 2 * grant);
+  assert.equal(after.funds, after.initial_funds);
+  const saved = migrated.snapshot();
+  assert.deepEqual(residents(census, saved).snapshot(), saved);
+});
+test("Frontier scouting, racing for claims and replay across city switches", () => {
+  const run = setup();
+  const state = () => run.command({ command: "campaign_state" });
+  const send = (fleet, sector, orders = 0) =>
+    run.command({ command: "campaign_dispatch", fleet, sector, orders });
+  const step = (n) => {
+    for (let i = 0; i < n; i++) run(view);
+  };
+  const start = state();
+  assert.equal(start.frontier.sectors[0].owner, "human");
+  assert.equal(start.frontier.sectors[1].owner, "kharuun");
+  assert.equal(start.frontier.sectors[8].state, "unknown");
+  assert.equal(start.frontier.sectors[8].owner, null);
+  const old = run.snapshot();
+  assert.equal(old[0], 24);
+  assert.throws(() => send(1, 8));
+  assert.throws(() => send(1, 1));
+  assert.throws(() => send(0, 64));
+  assert.throws(() => send(2, 4));
+  assert.deepEqual(run.snapshot(), old);
+  const launch = send(0, 8);
+  const duration = launch.frontier.fleets[0].arrival - start.tick;
+  assert.equal(duration, start.frontier.sectors[8].eta[0]);
+  assert.throws(() => send(0, 6, 1));
+  step(duration - 1);
+  assert.equal(state().frontier.sectors[8].state, "unknown");
+  const saved = run.snapshot();
+  assert.equal(saved[0], 25);
+  const replay = residents(census, saved);
+  replay(view);
+  const expected = replay.command({ command: "campaign_state" });
+  const restored = residents(census, saved);
+  assert.deepEqual(restored.snapshot(), saved);
+  const bad = saved.slice();
+  bad.fill(0, bad.length - 4);
+  assert.throws(() => residents(census, bad), /Invalid snapshot/);
+  step(1);
+  assert.deepEqual(state(), expected);
+  assert.equal(expected.frontier.sectors[8].owner, "nymari");
+  assert.equal(expected.frontier.sectors[8].state, "live");
+  assert.throws(() => send(0, 63, 0));
+  assert.throws(() => send(1, 8));
+  const flight = send(0, 63, 1);
+  assert.equal(flight.frontier.sectors[8].state, "memory");
+  step(flight.frontier.fleets[0].arrival - flight.tick);
+  assert.equal(state().frontier.sectors[63].state, "live");
+  const claim = send(1, 63);
+  const founded = run.command({
+    command: "campaign_found",
+    location: "prism-coast",
+    name: "Prism Coast",
+    budget: 150000,
+  });
+  run.command({
+    command: "campaign_switch",
+    city: founded.cities.find((c) => c.id !== start.active).id,
+  });
+  const mid = run.snapshot();
+  const remaining = claim.frontier.fleets[1].arrival - claim.tick;
+  step(remaining);
+  const final = state();
+  assert.equal(final.frontier.sectors[63].owner, "human");
+  assert.equal(final.frontier.held, 2);
+  assert.equal(final.funds, start.initial_funds);
+  const resume = residents(census, mid);
+  for (let i = 0; i < remaining; i++) resume(view);
+  assert.deepEqual(resume.command({ command: "campaign_state" }), final);
+});
+test("Station construction reserves funds, validates bays and restores pending work", () => {
+  const run = setup();
+  const send = (revision, action) => run.command({command:"station_deck", request:action ? {revision,action}:null});
+  const preview = send();
+  assert.equal(preview.revision, 0);
+  assert.equal(preview.hulls.length,34);
+  assert.equal(preview.hulls.filter(h=>h.arm>=4&&h.arm<24).length,20);
+  assert.equal(preview.positions.length,34);
+  assert.equal(preview.aisleWidth,10);
+  assert.equal(preview.free,2250);
+  assert.equal(preview.rooms.length,109);
+  const assess = run.command({command:"station_deck", request:{revision:0,action:{type:"launch"},assess:true,payer:preview.payer}});
+  assert.equal(assess.cost,24000);
+  assert.equal(assess.materials,120);
+  assert.equal(assess.affordable,true);
+  assert.equal(assess.forecast.capacity, 16);
+  assert.equal(assess.forecast.limiting,"Water");
+  assert.deepEqual(preview,send());
+  assert.throws(()=>run.command({command:"station_deck",request:{revision:0,action:{type:"launch"},payer:"other-city"}}));
+  const start = send(0,{type:"launch"});
+  assert.equal(start.cash,preview.cash-24000);
+  assert.equal(start.materials,preview.materials-120);
+  const room={type:"install",hull:0,row:7,side:0,kind:0};
+  assert.throws(()=>send(1,room));
+  const saved=run.snapshot();
+  const loaded=residents(census,saved);
+  assert.deepEqual(loaded.snapshot(),saved);
+  assert.deepEqual(loaded.command({command:"station_deck"}),start);
+  run.advance(view,false,40);
+  const open=send();
+  assert.equal(open.beds,92);
+  assert.equal(start.crew.length,0);
+  assert.equal(open.crew.length,12);
+  assert.equal(new Set(open.crew.map(c=>c.id)).size,12);
+  for (const member of open.crew) {
+    assert.equal(open.rooms[member.home].kind,1);
+    assert.ok(open.rooms[member.target].ready<=open.tick);
+    assert.ok(member.progress<member.duration);
+  }
+  const midShift = residents(census,run.snapshot());
+  assert.deepEqual(midShift.command({command:"station_deck"}).crew,open.crew);
+  const built=send(1,room);
+  assert.equal(built.free,open.free-4);
+  assert.throws(()=>send(1,room));
+  assert.throws(()=>send(2,room));
+  assert.throws(()=>send(2,{...room,hull:34}));
+  assert.deepEqual(send(),built);
+  const expanding=send(2,{type:"extend",arm:0,kind:0});
+  assert.equal(expanding.free,built.free);
+  assert.throws(()=>send(3,{...room,hull:34}));
+  run.advance(view,false,30);
+  assert.equal(send().free,built.free+48);
+  assert.equal(send().beds,94);
+  assert.notDeepEqual(send().crew,open.crew);
+  midShift.advance(view,false,30);
+  assert.deepEqual(midShift.command({command:"station_deck"}).crew,send().crew);
+  assert.equal(send(3,{...room,hull:34}).revision,4);
+  assert.throws(()=>send(4,{...room,hull:4,row:20}));
+  assert.equal(send(4,{...room,hull:4,row:19}).revision,5);
+  assert.equal(send(5,{...room,hull:33,row:20,kind:2}).revision,6);
+  assert.throws(()=>send(6,{type:"extend",arm:4,kind:0}));
+  const restored=residents(census,run.snapshot());
+  assert.deepEqual(restored.command({command:"station_deck"}),send());
 });

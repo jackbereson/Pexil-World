@@ -1,4 +1,6 @@
 import * as T from "three";
+import { themePalette } from "./theme.ts";
+import { pavingColor, roadFinishColor } from "./surface-materials.ts";
 import type { Area } from "./planning";
 import type { Family, ManagedCity, Proposal } from "./management";
 
@@ -132,6 +134,13 @@ export type LayoutCandidate = {
   geometry?: UrbanBlueprint;
 };
 
+const thumbnailPainters = new WeakMap<HTMLCanvasElement, () => void>();
+
+export function repaintThemeThumbnails() {
+  for (const canvas of document.querySelectorAll<HTMLCanvasElement>(".layout-variant canvas"))
+    thumbnailPainters.get(canvas)?.();
+}
+
 /** Draw the actual assessed alignments at a shared extents and scale. */
 export function layoutThumbnail(
   candidate: LayoutCandidate,
@@ -157,8 +166,6 @@ export function layoutThumbnail(
       64 + (x - (maxX + minX) / 2) * scale,
       40 + (z - (maxZ + minZ) / 2) * scale,
     ] as const;
-  context.fillStyle = "#1b2733";
-  context.fillRect(0, 0, canvas.width, canvas.height);
   const draw = (id: number, color: string) => {
     const [a, b, c, d] = streets.subarray(id * 5, id * 5 + 4);
     if (a === undefined || c === undefined) return;
@@ -168,24 +175,31 @@ export function layoutThumbnail(
     context.lineTo(...project(c, d));
     context.stroke();
   };
-  context.lineWidth = 2;
-  for (const road of existing) draw(road, "#5c7389");
   const proposed = new Set(candidate.roads);
   for (const work of candidate.proposal.projects) {
     if (work.work === "access" || work.work === "transport") {
       for (const road of work.roads) proposed.add(road);
     }
   }
-  for (const road of proposed)
-    draw(road, existing.has(road) ? "#829eac" : "#51e7d3");
-  for (const road of candidate.geometry?.streets ?? []) {
-    context.strokeStyle = "#51e7d3";
-    context.lineWidth = road.class === "arterial" ? 3 : 1.5;
-    context.beginPath();
-    context.moveTo(...project(...road.points[0]));
-    context.lineTo(...project(...road.points[2]));
-    context.stroke();
-  }
+  const paint = () => {
+    const ui = themePalette();
+    context.fillStyle = ui.panel;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.lineWidth = 2;
+    for (const road of existing) draw(road, ui.border);
+    for (const road of proposed)
+      draw(road, existing.has(road) ? ui.muted : ui.selection);
+    for (const road of candidate.geometry?.streets ?? []) {
+      context.strokeStyle = ui.selection;
+      context.lineWidth = road.class === "arterial" ? 3 : 1.5;
+      context.beginPath();
+      context.moveTo(...project(...road.points[0]));
+      context.lineTo(...project(...road.points[2]));
+      context.stroke();
+    }
+  };
+  thumbnailPainters.set(canvas, paint);
+  paint();
   return canvas;
 }
 
@@ -201,15 +215,20 @@ export class UrbanOverlay {
     candidate?: LayoutCandidate,
     showMaster = true,
     grid?: Int32Array,
+    body = "terra",
   ) {
+    const ui = themePalette();
     const statuses = new Map(
       city?.plans.flatMap((plan) =>
         plan.projects.map((p) => [p.id, p.status] as const),
       ) ?? [],
     );
     const key = JSON.stringify([
+      ui.id,
       city?.id,
       city?.urban?.revision,
+      city?.streetscape?.roads,
+      body,
       city?.urban?.districts.map((d) => [
         d.style,
         d.seed,
@@ -229,7 +248,7 @@ export class UrbanOverlay {
       this.group.remove(mesh);
     }
     const buckets = new Map<
-      number,
+      T.ColorRepresentation,
       { a: Point; b: Point; width: number; height: number; endHeight: number }[]
     >();
     const add = (
@@ -237,14 +256,14 @@ export class UrbanOverlay {
       b: Point,
       width: number,
       height: number,
-      color: number,
+      color: T.ColorRepresentation,
       endHeight = height,
     ) => {
       const list = buckets.get(color) ?? [];
       list.push({ a, b, width, height, endHeight });
       buckets.set(color, list);
     };
-    const draw = (street: UrbanStreet, color: number, built: boolean) => {
+    const draw = (street: UrbanStreet, color: T.ColorRepresentation, built: boolean) => {
       const a = street.points[0],
         b = street.points[2];
       const width =
@@ -274,6 +293,22 @@ export class UrbanOverlay {
         );
       }
       if (built) {
+        const finish = city?.streetscape?.roads[street.id] ?? 0;
+        if (finish && length > 16) {
+          const walk = finish >= 2 ? 3 : 2;
+          const shift = width / 2 - walk / 2;
+          for (const side of [-1, 1]) {
+            const offset = (t: number): Point => {
+              const [x,z] = point(t);
+              return [x - side*(b[1]-a[1])/length*shift,z + side*(b[0]-a[0])/length*shift];
+            };
+            for (let i = 1; i < sections.length; i++) {
+              const from = Math.max(6 / length, sections[i-1]);
+              const to = Math.min(1 - 6 / length, sections[i]);
+              if (from < to) add(offset(from), offset(to), walk, elevation(from)+0.45, pavingColor(body, finish), elevation(to)+0.45);
+            }
+          }
+        }
         for (let t = 8; t + 5 < length; t += 16) {
           const from = t / length,
             to = (t + 5) / length;
@@ -296,17 +331,17 @@ export class UrbanOverlay {
         street.commissioned
           ? city?.urban?.closed?.includes(street.id)
             ? 0x783d46
-            : 0x3b3845
+            : roadFinishColor(city?.streetscape?.roads[street.id] ?? 0)
           : status === "building"
-            ? 0xffa05c
+            ? ui.construction
             : status === "blocked"
-              ? 0xff5959
-              : 0x51e7d3,
+              ? ui.danger
+              : ui.selection,
         street.commissioned,
       );
     }
     for (const road of candidate?.geometry?.streets ?? [])
-      draw(road, 0x51e7d3, false);
+      draw(road, ui.selection, false);
     if (showMaster) {
       const dashed = (a: Point, b: Point) => {
         const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -315,7 +350,7 @@ export class UrbanOverlay {
           a[1] + ((b[1] - a[1]) * t) / length,
         ];
         for (let t = 0; t < length; t += 22)
-          add(point(t), point(Math.min(length, t + 12)), 3, 4, 0x748696);
+          add(point(t), point(Math.min(length, t + 12)), 3, 4, ui.masterPlan);
       };
       for (const future of city?.urban?.future ?? []) {
         for (const street of future.streets)
@@ -361,7 +396,7 @@ export class UrbanOverlay {
       const mesh = new T.Mesh(
         new T.ShapeGeometry(shape),
         new T.MeshBasicMaterial({
-          color: 0x78cf71,
+          color: ui.zone.residential,
           transparent: true,
           opacity: 0.2,
           depthWrite: false,

@@ -1,5 +1,6 @@
 import type { Lot } from "./world";
 import type { MotionReport, Report, View } from "./residents";
+import { presetRules, simulationRules, type SimulationRules } from "./profile-rules";
 
 type Response = {
   revision?: number;
@@ -8,9 +9,11 @@ type Response = {
   value?: unknown;
   count?: number;
   management?: unknown;
+  tick?: number;
 };
 
 export class Population {
+  onCriticalEvent?: () => void;
   latest?: Report;
   priorReport?: Report;
   private ambient?: MotionReport;
@@ -47,6 +50,8 @@ export class Population {
   constructor(
     public count: number,
     private size: number,
+    private buildingDamage = true,
+    private rules: SimulationRules = simulationRules(presetRules()),
   ) {}
   private heat = false;
   setHeat(enabled: boolean) {
@@ -60,6 +65,7 @@ export class Population {
     roads: number[] = [],
     snapshot?: Uint8Array,
     count = this.count,
+    profile?: { buildingDamage: boolean; rules: SimulationRules },
   ) {
     if (!this.worker) {
       const worker = new Worker(
@@ -85,6 +91,7 @@ export class Population {
         this.latest = data;
         this.count = data.count;
         this.times[this.cursor++ % 600] = data.ms;
+        if (data.criticalEvent) this.onCriticalEvent?.();
       };
       worker.onerror = (event) => {
         for (const request of this.requests.values())
@@ -102,11 +109,17 @@ export class Population {
           reset: { roads, kinds, seed, count, size: this.size },
           paused,
           snapshot,
+          buildingDamage: profile?.buildingDamage ?? this.buildingDamage,
+          rules: profile?.rules ?? this.rules,
         }),
       )
       .then(({ revision }) => {
         this.revision = revision!;
         this.count = count;
+        if (profile) {
+          this.buildingDamage = profile.buildingDamage;
+          this.rules = profile.rules;
+        }
         this.times = [];
         this.cursor = 0;
       });
@@ -131,9 +144,15 @@ export class Population {
     await this.ready;
     return (await this.send({ management })).value as T;
   }
+  async setBuildingDamage(enabled: boolean) {
+    await this.ready;
+    await this.send({ buildingDamage: enabled });
+    this.buildingDamage = enabled;
+  }
   async snapshot(): Promise<{
     bytes: Uint8Array;
     count: number;
+    tick: number;
     management?: unknown;
   }> {
     await this.ready;
@@ -141,6 +160,7 @@ export class Population {
     return {
       bytes: result.snapshot!,
       count: result.count!,
+      tick: result.tick!,
       management: result.management,
     };
   }

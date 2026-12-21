@@ -3,7 +3,17 @@ import assert from "node:assert/strict";
 import { residents } from "../src/residents.ts";
 import { createEngine } from "../src/engine.ts";
 import { areaLots, rectangle } from "../src/planning.ts";
-import { placementRules } from "../src/placement-preview.ts";
+import { maintenanceRangePlots, placementRules } from "../src/placement-preview.ts";
+
+test("maintenance preview radius is bounded and clipped at the map edge", () => {
+  const size = 32, radius = 6, center = 16 * size + 16;
+  const influence = maintenanceRangePlots(center, size, radius);
+  assert.equal(influence.length, 85);
+  assert(influence.includes(center + 6));
+  assert(!influence.includes(center + 7));
+  assert(!influence.includes(center + 4 * size + 3));
+  assert.equal(maintenanceRangePlots(0, size, radius).length, 28);
+});
 
 function cityFixture(size, organic = false) {
   const run = residents({

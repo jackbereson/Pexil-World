@@ -132,6 +132,7 @@ try {
   await page.waitForFunction(
     () => !document.querySelector("#launchMission").disabled,
   );
+  await page.click("#spaceProgram summary");
   await page.click("#launchMission");
   await page.waitForFunction(() =>
     document.querySelector("#missionList").textContent.includes("assembly"),
@@ -146,7 +147,7 @@ try {
     await page.waitForFunction(
       () =>
         !document.querySelector("#nextDay").disabled &&
-        document.querySelector("#nextDay").textContent === "Skip day",
+        document.querySelector("#nextDayText").textContent.trim() === "Skip day",
     );
   };
   for (let i = 0; i < 10; i++) {

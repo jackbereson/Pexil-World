@@ -1,0 +1,61 @@
+import { chromium } from "playwright-core";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { clickControl, clickTool, toggleSimulation, exportBackup } from "./planning-tools.mjs";
+
+const output = process.argv[2] ?? ".scratch/streetscape";
+await fs.mkdir(output,{recursive:true});
+const browser = await chromium.launch({channel:"chrome",args:["--enable-unsafe-swiftshader"]});
+try {
+  const page = await browser.newPage({viewport:{width:1440,height:960}});
+  page.setDefaultTimeout(30000);
+  const errors=[];
+  page.on("pageerror",error=>errors.push(error.message));
+  await page.goto("http://localhost:5194/?mode=planning&size=12");
+  await page.waitForSelector("#foundSettlement");
+  await toggleSimulation(page);
+  await page.click("#foundSettlement");
+  await page.waitForSelector("#directiveForm");
+  await page.fill("#directiveTarget","48");
+  await page.fill("#starterJobs","32");
+  await page.click("#assessDirective");
+  await page.waitForSelector("#proposalReview");
+  await page.click("#approveProposal");
+  await page.waitForSelector("#portfolio");
+  async function day() {
+    const before=await page.locator("#calendar").textContent();
+    await page.click("#nextDay");
+    await page.waitForFunction(previous=>document.querySelector("#calendar").textContent!==previous,before);
+    await page.waitForFunction(()=>!document.querySelector("#nextDay").disabled && document.querySelector("#nextDayText").textContent.trim()==="Skip day");
+  }
+  for(let i=0;i<12;i++) await day();
+  await clickTool(page,"financeTool");
+  await page.click("#goalTab");
+  assert.match(await page.locator("#cityStage").textContent(),/town/);
+  await page.screenshot({path:`${output}/game-town-before.png`});
+  await clickTool(page,"networkToolGroup");
+  await clickControl(page,"#paletteStreetscape");
+  await page.waitForFunction(()=>document.querySelector("#directiveFamily").value==="streetscape");
+  await page.fill("#directiveTarget","100");
+  await clickControl(page,"#assessDirective");
+  await page.waitForSelector("#proposalReview");
+  await page.screenshot({path:`${output}/game-upgrade-proposal.png`});
+  await clickControl(page,"#approveProposal");
+  await page.waitForSelector("#portfolio");
+  for(let i=0;i<10;i++) await day();
+  await page.waitForSelector('canvas[data-pending="0"]');
+  await page.screenshot({path:`${output}/game-town-after.png`});
+  const [download]=await Promise.all([page.waitForEvent("download"),exportBackup(page)]);
+  const save=JSON.parse(await fs.readFile(await download.path(),"utf8"));
+  const { residents }=await import("../src/residents.ts");
+  const run=residents({size:12,count:save.simulation.count,seed:save.seed,kinds:Int8Array.from(save.lots.map(lot=>lot.kind))},Buffer.from(save.simulation.data,"base64"));
+  const city=run.command({command:"ui_state"});
+  const projects=city.plans.flatMap(plan=>plan.projects).filter(project=>project.work==="streetscape");
+  assert(projects.length>0);
+  assert(projects.every(project=>project.status==="complete"),JSON.stringify(projects.map(project=>[project.id,project.status,project.reason])));
+  assert(Object.values(city.streetscape.roads).some(tier=>tier===1));
+  assert(projects.some(project=>project.site!==null));
+  assert(projects.filter(project=>project.site!==null).every(project=>city.streetscape.parcels[project.site]===1));
+  assert.deepEqual(errors,[]);
+  console.log(`PASS Town actual player workflow: ${projects.length} financed and commissioned surface improvements, snapshot restored`);
+} finally { await browser.close(); }

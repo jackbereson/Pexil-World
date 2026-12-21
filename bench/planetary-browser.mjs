@@ -1,4 +1,4 @@
-import { clickControl, revealControl } from "./planning-tools.mjs";
+import { clickControl, revealControl, exportBackup } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -52,10 +52,7 @@ try {
     .locator('#regionSpecies + .option-grid button[data-value="kharuun"]')
     .click();
   await (await revealControl(page, "#regionName")).fill("Stone Ring");
-  await revealControl(page, "#regionBudget + .option-grid");
-  await page
-    .locator('#regionBudget + .option-grid button[data-value="150000"]')
-    .click();
+  await (await revealControl(page, "#regionBudget")).fill("150000");
   await clickControl(page, "#regionFound");
   await page.waitForSelector("#regionCity");
   assert.match(await page.locator("#regionSummary").textContent(), /kharuun/);
@@ -64,10 +61,27 @@ try {
   await page.waitForFunction(
     () => document.querySelector("#cityTitle").textContent === "STONE RING",
   );
+  assert.equal(await page.locator("#worldTitle").textContent(), "STONE RING");
   assert.equal(await page.locator("#planningPanel").isVisible(), true);
   assert.equal(
     await page.locator("#lifeSupportOption").getAttribute("hidden"),
     null,
+  );
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    exportBackup(page),
+  ]);
+  const offworldSave = await readFile(await download.path());
+  await page.goto("http://localhost:5194/?mode=planning&size=32");
+  await page.waitForSelector("#foundSettlement");
+  await page.setInputFiles("#file", {
+    name: "stone-ring.json",
+    mimeType: "application/json",
+    buffer: offworldSave,
+  });
+  await page.waitForFunction(() =>
+    document.querySelector("#worldTitle").textContent === "STONE RING" &&
+    document.querySelector("#cityTitle").textContent === "STONE RING",
   );
   await page.click("#regionTool");
   await page.waitForSelector("#regionalPanel");

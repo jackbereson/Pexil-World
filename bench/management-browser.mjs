@@ -1,3 +1,4 @@
+import { exportBackup, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -18,11 +19,31 @@ try {
     });
     await page.goto(`http://localhost:5194/?mode=planning&size=${size}`);
     await page.waitForSelector("#foundSettlement");
-    await page.click("#planPause");
+    await toggleSimulation(page);
     await page.screenshot({ path: `bench/m1-founding-${size}.png` });
+    const originalName = await page.locator("#settlementName").inputValue();
+    await page.locator("#foundingForm .random-name-button").click();
+    assert.notEqual(
+      await page.locator("#settlementName").inputValue(),
+      originalName,
+    );
+    const startingBudget = page.locator("#startingBudget");
+    assert.equal(await startingBudget.inputValue(), "2000000000");
+    await startingBudget.press("End");
+    assert.equal(await startingBudget.inputValue(), "10000000000");
+    await startingBudget.press("Home");
+    assert.equal(await startingBudget.inputValue(), "100000");
+    await startingBudget.fill("500000");
     await page.fill("#settlementName", "Neon Bay");
     await page.click("#foundSettlement");
     await page.waitForSelector("#directiveForm");
+    const budget = page.locator("#directiveBudget");
+    assert.equal(await budget.getAttribute("max"), "500000");
+    await budget.press("End");
+    assert.equal(await budget.inputValue(), "500000");
+    await budget.press("ArrowRight");
+    assert.equal(await budget.inputValue(), "500000");
+    await budget.fill("150000");
     await page.fill("#directiveTarget", "48");
     await page.click("#assessDirective");
     await page.waitForSelector("#proposalReview");
@@ -44,13 +65,18 @@ try {
     await page.waitForSelector("#proposalReview");
     await page.click("#approveProposal");
     await page.waitForSelector("#portfolio");
+    assert(Number(await budget.getAttribute("max")) < 500000);
+    assert(
+      Number(await budget.inputValue()) <=
+        Number(await budget.getAttribute("max")),
+    );
     assert.match(
       await page.locator("#planList").textContent(),
       /Survey area · residential/,
     );
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      page.click("#planSave"),
+      exportBackup(page),
     ]);
     const data = JSON.parse(await fs.readFile(await download.path(), "utf8"));
     assert(data.lots.every((lot) => lot.kind === -1));

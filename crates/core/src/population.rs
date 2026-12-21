@@ -413,6 +413,7 @@ impl Population {
             }
             city.economy.initial_total += self.balance.iter().sum::<i64>();
             city.open_businesses(self.tick);
+            city.observe_events(self.tick, self.seed, self.size, false);
             self.management = Some(city);
             self.sync_management_roads();
             return Ok(if view_only {
@@ -426,10 +427,14 @@ impl Population {
             &command,
             Command::SurveyTerrain { .. } | Command::Flood { .. } | Command::ApproveLayout { .. }
         );
+        let refresh_events = !matches!(&command, Command::State | Command::UiState | Command::EventState | Command::Summary);
         match command {
             Command::SurveyTerrain { seed, kind } => city.survey_terrain(self.size, seed, kind)?,
             Command::Flood { area } => {
+                let before: u64 = city.sites.iter().map(|site| u64::from(site.condition)).sum();
                 city.flood(&area, self.size)?;
+                let after: u64 = city.sites.iter().map(|site| u64::from(site.condition)).sum();
+                city.events.flood_started(Some(area), self.tick, before.saturating_sub(after));
                 let flooded = &city.terrain.as_ref().unwrap().flooded;
                 for (person, (&active, plots)) in self
                     .people
@@ -441,6 +446,23 @@ impl Population {
                         person.satisfaction = person.satisfaction.saturating_sub(15);
                     }
                 }
+            }
+            Command::EventState => return Ok(city.events.report(city, self.tick)),
+            Command::EventScheduleFlood { area, delay } => {
+                let sites = crate::events::Events::can_schedule(city, &area, self.size)?;
+                city.events.schedule(area, sites, self.tick, delay)?;
+                city.revision += 1;
+            }
+            Command::EventCancelForecast => {
+                if !city.events.cancel_forecast(self.tick) { return Err("No flood forecast to cancel".into()); }
+                city.revision += 1;
+            }
+            Command::EventAutomaticFloods { enabled } => {
+                if enabled && (!city.founded || city.terrain.is_none() || !crate::management::profile_rules().disasters) {
+                    return Err("Automatic floods require a founded city with a terrain survey and enabled disasters".into());
+                }
+                city.events.automatic_floods = enabled;
+                city.revision += 1;
             }
             Command::Found { name, budget, area } => city.found(name, budget, area, self.size)?,
             Command::Assess { directive } => {
@@ -577,6 +599,7 @@ impl Population {
                 open,
             } => {
                 city.utilities.set_branch(utility, segment, open)?;
+                city.events.set_manual_branch(utility, segment, open);
                 city.solve_utilities(self.size, false);
                 city.revision += 1;
             }
@@ -591,11 +614,24 @@ impl Population {
             } => city.prioritize(plan_id, priority, revision)?,
             Command::State => (),
             Command::UiState => return Ok(city.ui_state()),
+            Command::MaintenanceCoverage { site } => {
+                if !city.services.facilities.get(&site).is_some_and(|facility| {
+                    facility.kind == crate::services::ServiceKind::Maintenance
+                }) {
+                    return Err("Select a commissioned maintenance center".into());
+                }
+                return Ok(serde_json::json!(city.maintenance_coverage(
+                    site,
+                    self.size,
+                    &self.traffic.net
+                )));
+            }
             Command::Summary => {
                 return Ok(serde_json::json!({"revision":city.revision,"treasury":city.treasury}))
             }
             Command::Initialize { .. } | Command::SandboxLayout { .. } => unreachable!(),
         }
+        if refresh_events { city.observe_events(self.tick, self.seed, self.size, false); }
         let result = city.state_json();
         if sync {
             self.sync_management_roads();
@@ -662,7 +698,8 @@ impl Population {
             if self.traffic.net.nodes[home_node].outgoing.is_empty() {
                 continue;
             }
-            let reachable = self.traffic.net.round_trip_reachable(home_node);
+            let mut reachable = self.traffic.net.round_trip_reachable(home_node);
+            city.extend_specialty_reachability(home_node, &self.traffic.net, &mut reachable);
             for _ in used_homes[home]..site.housing() {
                 if limit == 0 || self.plots.len() + arrivals.len() * 2 >= 100_000 {
                     break;
@@ -782,7 +819,7 @@ impl Population {
         let Some(city) = self.management.as_ref() else {
             return;
         };
-        if city.services.facilities.is_empty() {
+        if city.services.facilities.is_empty() && city.specializations.facilities.is_empty() {
             return;
         }
         let mut counts = vec![0u32; self.kinds.len()];
@@ -844,6 +881,7 @@ impl Population {
                         .min(facility.staff * facility.kind.ratio())
                 };
             }
+            city.update_specialty_availability(self.size, &self.traffic.net, &counts, self.tick);
         }
     }
 
@@ -867,10 +905,8 @@ impl Population {
                 continue;
             }
             let home = self.plots[id][0] as usize;
-            let reachable = self
-                .traffic
-                .net
-                .round_trip_reachable(self.home[id] as usize);
+            let mut reachable = self.traffic.net.round_trip_reachable(self.home[id] as usize);
+            city.extend_specialty_reachability(self.home[id] as usize, &self.traffic.net, &mut reachable);
             let site = city
                 .sites
                 .iter()
@@ -988,6 +1024,38 @@ impl Population {
                 });
             }
         }
+        if city.specializations.facilities.is_empty() { return; }
+        city.update_specialty_availability(self.size, &self.traffic.net, &workers, self.tick);
+        let venues: Vec<_> = city.specializations.facilities.iter().filter_map(|(&site, facility)| {
+            facility.visit().map(|v| (site, v.fee, facility.slots, facility.books.clone(),facility.operation.clone()))
+        }).collect();
+        let civic_context=if venues.iter().any(|v|matches!(v.4.as_str(),"council"|"court"|"civic_hall")){city.civic_visit_context()}else{crate::specialized_civic::CivicVisitContext::default()};
+        let mut remaining = 128usize;
+        for (site, fee, capacity, books, operation) in venues {
+            let previous = outstanding.get(&site).copied().unwrap_or(0);
+            let mut available = capacity.saturating_sub(previous).min(8);
+            if let Some(f) = city.specializations.facilities.get_mut(&site) { f.bookings = previous; }
+            if remaining == 0 || available == 0 { continue; }
+            let node = city.urban.site_node(site, self.size);
+            let site_reachable = self.traffic.net.round_trip_reachable(node);
+            for id in 0..self.people.len() {
+                if available == 0 || remaining == 0 { break; }
+                let person = &self.people[id];
+                let home = self.plots[id][0] as usize;
+                if !self.active[id] || person.appointment.is_some()
+                    || self.at[id] != self.home[id] || person.age < 12
+                    || self.balance[id] < fee as i64
+                    || !site_reachable.get(self.home[id] as usize).copied().unwrap_or(false)
+                    || (home / self.size).abs_diff(site / self.size) + (home % self.size).abs_diff(site % self.size) > 12
+                    || books.get(&id).is_some_and(|due| *due > self.tick)
+                    || !civic_context.eligible(&operation,id,home)
+                { continue; }
+                self.people[id].appointment = Some(Appointment { site, kind: ServiceKind::Park, booked: self.tick, arrived: None });
+                city.specializations.facilities.get_mut(&site).unwrap().bookings += 1;
+                remaining -= 1;
+                available -= 1;
+            }
+        }
     }
 
     fn update_wellbeing(&mut self) {
@@ -996,6 +1064,8 @@ impl Population {
         };
         let loads = self.traffic.lane_snapshot();
         city.update_environment(self.size, &loads, &self.traffic.net);
+        city.update_specialty_coverage(self.size, &self.traffic.net);
+        let weather_exposure = city.events.weather().map_or(0, crate::events::Kind::exposure);
         for (id, person) in self.people.iter_mut().enumerate() {
             if !self.active[id] {
                 continue;
@@ -1005,6 +1075,7 @@ impl Population {
             let served = city.utilities.coverage[home].supplied();
             let exposure = u32::from(env.pollution) / 20
                 + u32::from(env.noise) / 40
+                + weather_exposure
                 + if served { 0 } else { 5 };
             let illness = if (id as u32 + self.tick / 3600).is_multiple_of(17) {
                 18
@@ -1081,26 +1152,22 @@ impl Population {
             } else {
                 ServiceKind::Police
             };
-            let responder = city
-                .services
-                .facilities
-                .values()
-                .filter(|f| {
-                    f.kind == kind
-                        && f.staffed_capacity > 0
-                        && city.utilities.coverage[f.site].supplied()
-                        && !responders.contains(&f.site)
-                })
-                .min_by_key(|f| {
-                    (incident.site / self.size).abs_diff(f.site / self.size)
-                        + (incident.site % self.size).abs_diff(f.site % self.size)
-                });
+            let incident_node=city.urban.site_node(incident.site,self.size);
+            let accessible=self.traffic.net.round_trip_reachable(incident_node);
+            let responder = city.services.facilities.values().filter(|f| {
+                f.kind==kind && f.staffed_capacity>0 && city.utilities.coverage[f.site].supplied() && !responders.contains(&f.site)
+            }).map(|f|f.site).chain(city.specializations.facilities.iter().filter_map(|(&site,f)| {
+                (f.operation=="civil_defense"&&f.active&&!responders.contains(&site)).then_some(site)
+            })).filter(|&site|{
+                let from=city.urban.site_node(site,self.size);
+                accessible.get(from).copied().unwrap_or(false)
+            }).min_by_key(|&site| (incident.site/self.size).abs_diff(site/self.size)+(incident.site%self.size).abs_diff(site%self.size));
             let Some(station) = responder else { continue };
-            let from = city.urban.site_node(station.site, self.size);
+            let from = city.urban.site_node(station, self.size);
             let goal = city.urban.site_node(incident.site, self.size);
             if from == goal {
                 local.push(incident.id);
-                incident.station = Some(station.site);
+                incident.station = Some(station);
                 continue;
             }
             if incident.id >= self.trips.len() {
@@ -1111,8 +1178,8 @@ impl Population {
             trip.started = self.tick;
             if self.traffic.depart(incident.id, from, trip) {
                 incident.status = IncidentStatus::Responding;
-                incident.station = Some(station.site);
-                responders.insert(station.site);
+                incident.station = Some(station);
+                responders.insert(station);
             }
         }
         for id in local {
@@ -1129,16 +1196,71 @@ impl Population {
         city.economy
             .post(self.tick, "households/transit fares", "treasury", fare);
     }
+    fn start_specialty_transport(&mut self, id: usize, from: usize, to: usize) -> bool {
+        self.management.as_mut().is_some_and(|city| {
+            city.start_specialty_ride(id, from, to, self.tick, &self.traffic.net)
+        })
+    }
+    fn start_electric_charge(&mut self, id: usize, from: usize, to: usize) -> bool {
+        if !id.is_multiple_of(4) {
+            return false;
+        }
+        self.management.as_mut().is_some_and(|city| {
+            city.start_specialty_charge(id, from, to, self.tick, &self.traffic.net)
+        })
+    }
+    fn advance_specialty_transport(&mut self) {
+        let Some(city) = self.management.as_mut() else {
+            return;
+        };
+        let arrivals = city.finish_specialty_rides(self.tick);
+        let charges = city.finish_specialty_charges(self.tick);
+        for (id, destination, arrived, paid) in arrivals {
+            if id >= self.at.len() || !self.active[id] {
+                continue;
+            }
+            self.at[id] = destination as u16;
+            if arrived {
+                self.completed[id] += 1;
+                self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+                if paid {
+                    self.pay_transit_fare(id);
+                }
+            }
+        }
+        for (id, charge) in charges {
+            if id >= self.at.len() || !self.active[id] {
+                continue;
+            }
+            self.trips[id].goal = charge.goal;
+            if !self.traffic.depart(id, charge.node, &mut self.trips[id]) {
+                self.at[id] = charge.node as u16;
+            }
+        }
+    }
     fn start_bus_walk(&mut self, id: usize, from: usize, to: usize) -> bool {
         use crate::bus::WalkingStage;
         let Some(city) = self.management.as_mut() else {
             return false;
         };
-        let Some(walk) = city.buses.itinerary(from, to, self.size, &self.traffic.net) else {
+        let Some(mut walk) = city.buses.itinerary(from, to, self.size, &self.traffic.net) else {
             return false;
         };
         if walk.stage == WalkingStage::Queued && !city.buses.queue(id, walk.board, walk.alight) {
             return false;
+        }
+        // Signage at the actual boarding or alighting junction reduces the
+        // time needed to find the correct municipal bus platform.
+        let board_sign = city.wayfinding_at(walk.board, self.size);
+        let alight_sign = city.wayfinding_at(walk.alight, self.size);
+        if let Some(site) = board_sign {
+            walk.before = walk.before * 4 / 5;
+            if walk.stage == WalkingStage::ToStop { walk.remaining = walk.before; }
+            city.specializations.facilities.get_mut(&site).unwrap().visits += 1;
+        }
+        if let Some(site) = alight_sign {
+            walk.after = walk.after * 4 / 5;
+            city.specializations.facilities.get_mut(&site).unwrap().visits += 1;
         }
         self.bus_walks.insert(id, walk);
         true
@@ -1182,6 +1304,22 @@ impl Population {
         let Some(city) = self.management.as_ref() else {
             return;
         };
+        let mut service_vehicles=std::collections::BTreeSet::new();
+        for (&id,ride) in &city.specializations.mobility.rides {
+            if self.visible_walkers.len()>=512{break;}
+            let [x,z,y]=ride.position(self.tick);
+            let (x,z)=(x as f32,z as f32);
+            if ((x-view[0])-(z-view[1])).abs()<view[2]*1.42+60. && ((x-view[0])+(z-view[1])).abs()<view[3]*1.42+200. {
+                let mut stage=if self.tick<ride.board{1.}else{0.};
+                if !ride.cancelled&&self.tick>=ride.board&&self.tick<ride.arrives.saturating_sub(ride.walk_out){
+                    if let Some(code)=ride.mode.vehicle_code(){
+                        if !service_vehicles.insert((&ride.key,ride.board,ride.path[0])){continue;}
+                        stage=f32::from(code);
+                    }
+                }
+                self.visible_walkers.push([id as f32,x,z,y as f32,stage]);
+            }
+        }
         for (&id, walk) in &self.bus_walks {
             if self.visible_walkers.len() >= 512 {
                 break;
@@ -1289,7 +1427,9 @@ impl Population {
                     .post(self.tick, "treasury", "public service staff", paid);
                 paid
             } else if let Some(firm) = city.logistics.businesses.get_mut(&site) {
-                let paid = owed.min(firm.balance);
+                let reserve=city.specializations.facilities.get(&site).filter(|f|matches!(f.operation.as_str(),"bank"|"financial_center"))
+                    .map_or(0,|f|f.deposits.values().copied().fold(0u64,u64::saturating_add));
+                let paid = owed.min(firm.balance.saturating_sub(reserve));
                 firm.balance -= paid;
                 *firm_wages.entry(site).or_default() += paid;
                 paid
@@ -1364,7 +1504,7 @@ impl Population {
                 .logistics
                 .businesses
                 .values()
-                .all(|b| b.kind != crate::logistics::BusinessKind::Market)
+                .all(|b| b.kind != crate::logistics::BusinessKind::Market || city.specializations.facilities.get(&b.site).is_some_and(|f|!crate::specialized::consumer_market(&f.operation)))
             {
                 let purchase = (self.balance[id].max(0) as u64).min(15);
                 self.balance[id] -= purchase as i64;
@@ -1376,12 +1516,24 @@ impl Population {
             city.economy
                 .post(self.tick, &format!("business/{site}"), "households", amount);
         }
+        if !city.specializations.is_empty() {
+            city.sync_specializations();
+            let assigned: Vec<u32> = (0..city.sites.len()).map(|site| (attendance.get(&site).copied().unwrap_or(0) / 900) as u32).collect();
+            city.update_specialty_availability(self.size, &self.traffic.net, &assigned, self.tick);
+            city.operate_specialty_water(self.size, self.tick);
+            city.operate_specialty_production(self.size, &self.traffic.net, &attendance, self.tick);
+            city.operate_civic_day(self.tick);
+        }
         city.produce(&attendance);
         city.generate_and_process_waste(self.tick);
-        for site in &mut city.sites {
-            if site.kind >= 0 {
-                site.condition = site.condition.saturating_sub(1);
+        if crate::management::building_damage_enabled() {
+            let wear = crate::management::profile_rules().daily_wear(self.tick);
+            for site in &mut city.sites {
+                if site.kind >= 0 {
+                    site.condition = site.condition.saturating_sub(wear);
+                }
             }
+            city.maintain_buildings(self.size, &self.traffic.net, &attendance);
         }
         let employed = self
             .employed
@@ -1570,6 +1722,7 @@ impl Population {
         self.tick = tick;
         self.report[0] = tick as f64;
     }
+    pub(crate) fn event_tick(&self) -> u32 { self.tick }
     pub fn total_funds(&self) -> i64 {
         let Some(c) = self.management.as_ref() else {
             return self.balance.iter().sum();
@@ -1592,6 +1745,15 @@ impl Population {
     }
     pub fn report(&self) -> &[f64] {
         &self.report
+    }
+    pub(crate) fn sync_specialty_kinds(&mut self) {
+        if let Some(city) = &self.management {
+            for &site in city.specializations.facilities.keys() {
+                if let Some(kind) = self.kinds.get_mut(site) {
+                    *kind = city.sites[site].kind;
+                }
+            }
+        }
     }
     pub fn matches(&self, size: usize, count: usize) -> bool {
         let length = self.plots.len();
@@ -1656,7 +1818,11 @@ impl Population {
     ) -> &[f64] {
         if advance_management && self.tick.is_multiple_of(150) {
             if let Some(city) = self.management.as_mut() {
+                city.update_weather(self.tick, self.seed);
+                city.advance_geological_hazards(self.tick, self.seed, self.size);
+                city.advance_industrial_explosions(self.tick, self.seed, self.size);
                 city.operate_utilities(self.tick, self.size);
+                city.observe_events(self.tick, self.seed, self.size, true);
             }
         }
         if advance_management && self.tick.is_multiple_of(60) {
@@ -1697,6 +1863,7 @@ impl Population {
                     || urban_revision != city.urban.revision;
                 if changed {
                     city.open_businesses(self.tick);
+                    city.observe_events(self.tick, self.seed, self.size, false);
                     for (kind, site) in self.kinds.iter_mut().zip(&city.sites) {
                         *kind = site.kind;
                     }
@@ -1713,6 +1880,7 @@ impl Population {
             self.dispatch_cargo();
         }
         self.advance_bus_walks();
+        self.advance_specialty_transport();
         if self.tick.is_multiple_of(10) {
             self.dispatch_buses();
         }
@@ -1724,8 +1892,12 @@ impl Population {
         for (hold, &phase) in self.traffic.protected.iter_mut().zip(&self.rail.crossings) {
             *hold = phase > 0;
         }
-        self.traffic
-            .step(self.tick, &mut self.trips, &mut self.arrivals);
+        let road_delay = self.management.as_ref().and_then(|city| city.events.weather()).map_or(0, crate::events::Kind::road_delay);
+        if road_delay == 0 {
+            self.traffic.step(self.tick, &mut self.trips, &mut self.arrivals);
+        } else {
+            self.traffic.step_with_road_conditions(self.tick, &mut self.trips, &mut self.arrivals, road_delay);
+        }
 
         let mut bus_arrivals = vec![];
         let mut fare_payers = vec![];
@@ -1756,6 +1928,10 @@ impl Population {
                     walk.remaining = 0;
                     if let Some(city) = self.management.as_mut() {
                         city.buses.transfers += 1;
+                        let sites:Vec<_>=city.specializations.facilities.iter().filter_map(|(&site,f)|
+                            (f.active&&f.operation=="interchange"&&city.site_node(site,self.size)==walk.board).then_some(site)).collect();
+                        for site in sites{city.specializations.facilities.get_mut(&site).unwrap().visits+=1;}
+
                     }
                     continue;
                 }
@@ -1780,6 +1956,14 @@ impl Population {
                 continue;
             }
             let mut appointment_dest = None;
+            if self.people[i].appointment.as_ref().is_some_and(|appointment| {
+                appointment.kind == crate::services::ServiceKind::Park
+                    && self.management.as_ref().is_none_or(|city| {
+                        city.specializations.facilities.get(&appointment.site).is_none_or(|facility| !facility.active)
+                    })
+            }) {
+                self.people[i].appointment = None;
+            }
             if let Some(appointment) = self
                 .management
                 .as_ref()
@@ -1799,16 +1983,28 @@ impl Population {
                     let arrived = *appointment.arrived.get_or_insert(self.tick);
                     let duration = if appointment.kind == crate::services::ServiceKind::School {
                         180
+                    } else if appointment.kind == crate::services::ServiceKind::Park {
+                        self.management.as_ref().and_then(|c| c.specialty_visit_duration(appointment.site)).unwrap_or(60)
                     } else {
                         60
                     };
                     if self.tick - arrived >= duration {
                         let site = appointment.site;
                         let kind = appointment.kind;
-                        if let Some(city) = self.management.as_mut() {
-                            city.services.finish_visit(site, kind);
-                        }
+                        let special = if let Some(city) = self.management.as_mut() {
+                            if kind == crate::services::ServiceKind::Park {
+                                city.finish_specialty_visit_from(site, i, Some(self.plots[i][0] as usize), &mut self.balance[i], self.tick)
+                            } else {
+                                city.services.finish_visit(site, kind);
+                                None
+                            }
+                        } else { None };
                         let person = &mut self.people[i];
+                        if let Some(effect) = special {
+                            person.skill = person.skill.saturating_add(effect.skill);
+                            person.health = person.health.saturating_add(effect.health).min(100);
+                            person.satisfaction = person.satisfaction.saturating_add(effect.satisfaction).min(100);
+                        }
                         if kind == crate::services::ServiceKind::School {
                             person.skill = person.skill.saturating_add(1);
                             person.school_visits += 1;
@@ -1829,16 +2025,18 @@ impl Population {
             let node = self.at[i];
             if node != TRAVELLING && node != dest {
                 self.trips[i].goal = dest as usize;
-                self.trips[i].started = self.tick;
+                self.trips[i].started = self.management.as_mut().and_then(|city|city.specializations.mobility.transfer_starts.remove(&i)).filter(|(goal,_)|*goal==dest as usize).map_or(self.tick,|(_,start)|start);
                 self.trips[i].wait = 0;
                 let [home, work] = self.plots[i];
                 let (start, end) = if shift { (home, work) } else { (work, home) };
-                if self.start_bus_walk(i, node as usize, dest as usize)
+                if self.start_specialty_transport(i,node as usize,dest as usize)
+                    || self.start_bus_walk(i, node as usize, dest as usize)
                     || (appointment_dest.is_none()
                         && i % 4 != 0
                         && self.management.as_ref().is_none_or(|city| !city.greenfield)
                         && node == if shift { self.home[i] } else { self.work[i] }
                         && self.rail.depart(i, start, end, self.tick, shift))
+                    || self.start_electric_charge(i,node as usize,dest as usize)
                     || self.traffic.depart(i, node as usize, &mut self.trips[i])
                 {
                     self.at[i] = TRAVELLING
@@ -1868,6 +2066,17 @@ impl Population {
             net += self.balance[i];
         }
         self.tick += 1;
+        if advance_management {
+            let due = self.management.as_ref().and_then(|city| city.events.due(self.tick));
+            if let Some(area) = due {
+                if self.management_command(crate::management::Command::Flood { area }).is_err() {
+                    if let Some(city) = self.management.as_mut() {
+                        city.events.cancel_forecast(self.tick);
+                        city.revision += 1;
+                    }
+                }
+            }
+        }
         if advance_management
             && self.management.is_some()
             && (self.tick as usize).is_multiple_of(DAY)
@@ -1996,6 +2205,798 @@ mod tests {
     use super::*;
     use crate::management::Command;
 
+    #[test]
+    fn all_constructible_architectures_complete_funded_projects() {
+        use crate::management::{Area, City, Directive, Metrics, Status};
+        use crate::strategy::Stage;
+        let designs: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../src/architecture-catalog.json")).unwrap();
+        let size = 12;
+        let kinds = vec![-1; size * size];
+        let mut tested = 0;
+        let mut terrain = 0;
+        for design in &designs {
+            let id = design["id"].as_u64().unwrap() as usize;
+            let role = design["role"].as_str().unwrap();
+            let name = design["name"].as_str().unwrap();
+            let spec = crate::specialized::requirements(id).unwrap();
+            assert_eq!(spec.id, id);
+            if role == "terrain" {
+                terrain += 1;
+                continue;
+            }
+            let mut population = Population::new(0, 1842, size, &kinds);
+            let mut city = City::new("catalog-test".into(), false, &kinds, vec![1; kinds.len()], vec![false; kinds.len()], population.road_modes.clone()).unwrap();
+            let area: Area = serde_json::from_value(serde_json::json!({"id":"survey","name":"Survey","polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]})).unwrap();
+            city.found("Catalog fixture".into(), 2_000_000, area, size).unwrap();
+            // The fixture grants progression only. Assessment, procurement,
+            // payment, construction, commissioning and identity are real.
+            city.strategy.stage = Stage::Metropolis;
+            let levels = if matches!(role, "residential" | "employment") {
+                match design["era"].as_str() { Some("Town") => 3, Some("City") => 5, Some("Metropolis") => 7, _ => 1 }
+            } else { 1 };
+            let width = design["parcels"][0].as_u64().unwrap_or(1) as usize;
+            let depth = design["parcels"][1].as_u64().unwrap_or(1) as usize;
+            let zone: Vec<_> = (0..depth).flat_map(|y| (0..width).map(move |x| 30 + y * size + x)).collect();
+            let (family, target, service, utility) = match role {
+                "residential" => (role, 6 * levels, None, None),
+                "employment" => (role, 8 * levels, None, None),
+                "power" | "water" => ("utility", 100, None, Some(role)),
+                "school" | "clinic" | "fire" | "police" | "park" => ("service", 24, Some(role), None),
+                "research" => (role, 40, None, None),
+                "spaceport" | "life_support" => (role, 12, None, None),
+                _ => (role, 24, None, None),
+            };
+            let directive: Directive = serde_json::from_value(serde_json::json!({
+                "area": {"id": format!("free-placement/design/{id}"), "name": name, "polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]},
+                "family": family, "levels": levels, "target": target * zone.len() as u32, "service": service, "utility": utility,
+                "budget": 1_000_000, "priority": 3, "reserve_service": false, "zone": zone, "roads": [], "road_mode": 0
+            })).unwrap();
+            let proposal = city.assess(directive, size, 0).unwrap_or_else(|error| panic!("{id} {name}: {error}"));
+            assert!(proposal.blockers.is_empty(), "{id} {name}: {:?}", proposal.blockers);
+            assert_eq!(proposal.projects.len(), zone.len(), "{id} {name}");
+            city.approve(proposal, size, 0, Metrics::default()).unwrap();
+            population.management = Some(city);
+            population.sync_management_roads();
+            for _ in 0..80_000 {
+                if population.management.as_ref().unwrap().plans[0].projects.iter().all(|p| p.status == Status::Complete) { break; }
+                population.step_with_habitat([44., 44., 700., 700.], 0, true);
+            }
+            let city = population.management.as_ref().unwrap();
+            assert!(city.plans[0].projects.iter().all(|p| p.status == Status::Complete), "{id} {name}: {:?}", city.plans[0].projects);
+            assert_eq!(city.committed, 0, "{id} {name}");
+            assert!(city.spent > 0);
+            for site in zone {
+                assert_eq!(city.sites[site].kind as i64, design["base"].as_i64().unwrap(), "{id} {name}");
+                if let Some(operation) = &spec.operation {
+                    let facility = &city.specializations.facilities[&site];
+                    assert_eq!(facility.design, id);
+                    assert_eq!(&facility.operation, operation);
+                    assert_eq!(Some(&facility.building), city.sites[site].building.as_ref());
+                }
+            }
+            if matches!(id, 146 | 157) {
+                let city = population.management.as_mut().unwrap();
+                let site = 30;
+                let before = city.logistics.businesses[&site].balance;
+                city.sites[site].kind = 3;
+                city.logistics.businesses.get_mut(&site).unwrap().kind = crate::logistics::BusinessKind::Workshop;
+                city.specializations.facilities.clear();
+                city.sync_specializations();
+                assert_eq!(city.sites[site].kind, 10);
+                assert_eq!(city.logistics.businesses[&site].kind, crate::logistics::BusinessKind::Warehouse);
+                assert_eq!(city.logistics.businesses[&site].balance, before);
+            }
+            tested += 1;
+        }
+        assert_eq!((tested, terrain), (185, 2));
+    }
+
+    #[test]
+    fn specialist_visitor_designs_receive_real_resident_visits() {
+        use crate::management::{City, Directive, Metrics};
+        use crate::strategy::Stage;
+        let size = 12;
+        let ids = [29, 42, 51, 52, 54, 58, 59, 62, 64, 65, 84, 90, 91, 94, 96, 97, 114, 119, 143, 154, 155, 177];
+        let entries: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../src/architecture-catalog.json")).unwrap();
+        for id in ids {
+            let entry = &entries[id];
+            let role = entry["role"].as_str().unwrap();
+            let name = entry["name"].as_str().unwrap();
+            let mut kinds = vec![-1; size * size];
+            kinds[25] = 0;
+            kinds[26] = 0;
+            kinds[37] = 0;
+            let mut population = Population::new(18, 1842, size, &kinds);
+            // A settled fixture supplies authentic residents, roads and
+            // utilities. Each venue is still built through actual funding.
+            let mut city = City::new("visitor-test".into(), true, &kinds, vec![1; kinds.len()], vec![false; kinds.len()], population.road_modes.clone()).unwrap();
+            city.strategy.stage = Stage::Metropolis;
+            population.employed.fill(false);
+            population.at.clone_from(&population.home);
+            population.balance.fill(500);
+            let levels = if role == "employment" && entry["era"].as_str() == Some("Metropolis") { 7 } else if role == "employment" && entry["era"].as_str() == Some("Town") { 3 } else { 1 };
+            let (family, target, service) = match role {
+                "park" | "school" => ("service", 24, Some(role)),
+                "residential" => (role, 6 * levels, None),
+                "employment" => (role, 8 * levels, None),
+                _ => panic!("unexpected role {role}"),
+            };
+            let directive: Directive = serde_json::from_value(serde_json::json!({
+                "area":{"id":format!("free-placement/design/{id}"),"name":name,"polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]},
+                "family":family,"service":service,"target":target,"levels":levels,"budget":100000,"priority":3,
+                "zone":[30],"roads":[],"road_mode":0,"reserve_service":false
+            })).unwrap();
+            let proposal = city.assess(directive,size,0).unwrap();
+            assert!(proposal.blockers.is_empty(), "{id} {name}: {:?}", proposal.blockers);
+            city.approve(proposal,size,0,Metrics::default()).unwrap();
+            population.management = Some(city);
+            population.sync_management_roads();
+            for _ in 0..90_000 {
+                population.step_with_habitat([44.,44.,700.,700.],0,true);
+                if population.management.as_ref().unwrap().specializations.facilities.get(&30).is_some_and(|f| f.visits > 0) { break; }
+            }
+            let facility = &population.management.as_ref().unwrap().specializations.facilities[&30];
+            assert!(facility.visits > 0, "{id} {name}: {:?}", facility);
+            assert!(population.completed.iter().any(|&trips| trips > 0), "no completed transport for {name}");
+        }
+    }
+
+
+    #[test]
+    fn every_new_mobility_mode_moves_a_real_resident_through_the_population_engine() {
+        use crate::management::{City, Directive, Metrics, Status};
+        use crate::specialized::Resource;
+        use crate::specialized::tests::survey_fixture;
+        use crate::specialized_mobility::Mode;
+        use crate::strategy::Stage;
+        let size = 12;
+        let fixtures = [
+            (27, None, Mode::Bridge),
+            (28, Some(28), Mode::Skyport),
+            (45, None, Mode::Walkway),
+            (57, Some(71), Mode::Rail),
+            (63, Some(63), Mode::Shuttle),
+            (73, None, Mode::Bridge),
+            (74, None, Mode::Bridge),
+            (75, Some(75), Mode::Cable),
+            (76, None, Mode::Lift),
+            (77, Some(77), Mode::Airship),
+            (79, None, Mode::Tunnel),
+            (111, Some(111), Mode::Ferry),
+            (128, None, Mode::Walkway),
+        ];
+        let base = |id| match id {
+            28 | 63 | 77 => 10,
+            73 | 79 | 128 => 9,
+            _ => 1,
+        };
+        for (design, peer, mode) in fixtures {
+            let mut lots = vec![(30, design, base(design))];
+            if let Some(peer) = peer {
+                lots.push((34, peer, base(peer)));
+            }
+            let kinds = vec![-1; size * size];
+            let mut commissioning = Population::new(0, 1842, size, &kinds);
+            let mut city = City::new(
+                "mobility-fixture".into(),
+                true,
+                &kinds,
+                vec![1; size * size],
+                vec![false; size * size],
+                vec![0; crate::plan::segments(size)],
+            )
+            .unwrap();
+            city.strategy.stage = Stage::Metropolis;
+            for &(site, design, kind) in &lots {
+                let (family, target, service) = match kind {
+                    9 => ("service", 24, Some("park")),
+                    10 => ("logistics", 24, None),
+                    _ => ("employment", 8, None),
+                };
+                let directive:Directive=serde_json::from_value(serde_json::json!({
+                    "area":{"id":format!("free-placement/design/{design}"),"name":"Route facility","polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]},
+                    "family":family,"service":service,"target":target,"levels":1,"budget":100000,"priority":3,
+                    "reserve_service":false,"zone":[site],"roads":[],"road_mode":0
+                })).unwrap();
+                let proposal = city.assess(directive, size, 0).unwrap();
+                assert!(proposal.blockers.is_empty());
+                city.approve(proposal, size, 0, Metrics::default()).unwrap();
+            }
+            commissioning.management = Some(city);
+            commissioning.sync_management_roads();
+            for _ in 0..80_000 {
+                if commissioning
+                    .management
+                    .as_ref()
+                    .unwrap()
+                    .plans
+                    .iter()
+                    .flat_map(|p| &p.projects)
+                    .all(|p| p.status == Status::Complete)
+                {
+                    break;
+                }
+                commissioning.step_with_habitat([44., 44., 700., 700.], 0, true);
+            }
+            let current_tick = commissioning.tick;
+            let mut city = commissioning.management.take().unwrap();
+            assert!(
+                city.plans
+                    .iter()
+                    .flat_map(|p| &p.projects)
+                    .all(|p| p.status == Status::Complete)
+            );
+            if matches!(
+                mode,
+                Mode::Bridge | Mode::Cable | Mode::Lift | Mode::Tunnel | Mode::Ferry
+            ) {
+                survey_fixture(&mut city, matches!(mode, Mode::Tunnel | Mode::Ferry));
+            }
+            let net = city.surface_network(size);
+            city.update_specialty_availability(size, &net, &vec![4; size * size], current_tick);
+            let route = city
+                .specializations
+                .mobility
+                .routes
+                .iter()
+                .find(|r| r.mode == mode)
+                .unwrap()
+                .clone();
+            let [from, to] = route.key.nodes;
+            let home = (0..size * size)
+                .find(|&s| city.sites[s].kind < 0 && city.site_node(s, size) == from)
+                .unwrap();
+            let work = (0..size * size)
+                .find(|&s| city.sites[s].kind < 0 && s != home && city.site_node(s, size) == to)
+                .unwrap();
+            city.sites[home].kind = 0;
+            city.sites[home].levels = 3;
+            city.sites[work].kind = 1;
+            city.sites[work].levels = 3;
+            city.sites[home].building = Some(format!("test/home/{home}"));
+            city.sites[work].building = Some(format!("test/work/{work}"));
+            for f in city.specializations.facilities.values_mut() {
+                f.stock.insert(Resource::Fuel, 100);
+            }
+            let kinds: Vec<_> = city.sites.iter().map(|s| s.kind).collect();
+            let mut population = Population::new(12, 1842, size, &kinds);
+            population.tick = current_tick;
+            for i in 0..12 {
+                population.employed[i] = true;
+                population.home[i] = from as u16;
+                population.at[i] = from as u16;
+                population.work[i] = to as u16;
+                population.plots[i] = [home as u16, work as u16];
+                population.phase[i] = ((DAY - current_tick as usize % DAY) % DAY) as u16;
+                population.balance[i] = 100;
+            }
+            population.management = Some(city);
+            population.sync_management_roads();
+            if design == 57 {
+                use bincode::Options;
+                let legacy = crate::snapshot_options()
+                    .serialize(&(
+                        22u32,
+                        &population,
+                        None::<crate::campaign::Campaign>,
+                        crate::urban_geometry::capture(&population, None),
+                        crate::events::capture(&population, None),
+                        crate::specialized::capture_legacy(&population),
+                    ))
+                    .unwrap();
+                crate::SNAPSHOT.with_borrow_mut(|bytes| *bytes = legacy);
+                assert!(crate::snapshot_load(size, 12));
+                let restored = crate::PEOPLE.with_borrow_mut(|slot| slot.take().unwrap());
+                assert_eq!(
+                    restored
+                        .management
+                        .as_ref()
+                        .unwrap()
+                        .specializations
+                        .facilities
+                        .len(),
+                    2
+                );
+                assert!(
+                    restored
+                        .management
+                        .as_ref()
+                        .unwrap()
+                        .specializations
+                        .facilities
+                        .contains_key(&30)
+                );
+            }
+            // The same game-loop trip entry point used by daily commutes.
+            population.step_motion([44., 44., 700., 700.]);
+            let state = population.management.as_ref().unwrap();
+            assert!(
+                state.specializations.mobility.rides.contains_key(&0),
+                "design {design}"
+            );
+            assert_eq!(population.at[0], TRAVELLING);
+            let arrival = state.specializations.mobility.rides[&0].arrives;
+            // Replay a real version-23 snapshot in the middle of the journey.
+            crate::PEOPLE.with_borrow_mut(|p| *p = Some(population));
+            crate::CAMPAIGN.with_borrow_mut(|c| *c = None);
+            assert!(crate::snapshot_save() > 0);
+            {
+                use bincode::Options;
+                let decoded = crate::SNAPSHOT
+                    .with_borrow(|bytes| {
+                        crate::snapshot_options().deserialize::<(
+                            u32,
+                            Population,
+                            Option<crate::campaign::Campaign>,
+                            crate::urban_geometry::Snapshot,
+                            crate::events::Snapshot,
+                            crate::specialized::Snapshot,
+                        )>(bytes)
+                    })
+                    .unwrap();
+                let (_, mut restored, mut campaign, urban, event_data, ops) = decoded;
+                assert!(
+                    crate::urban_geometry::restore(&mut restored, campaign.as_mut(), urban),
+                    "urban {design}"
+                );
+                assert!(
+                    crate::events::restore(&mut restored, campaign.as_mut(), event_data, false),
+                    "events {design}"
+                );
+                assert!(
+                    crate::specialized::restore(&mut restored, campaign.as_mut(), ops),
+                    "specializations {design}"
+                );
+                assert!(restored.matches(size, 12), "population {design}");
+            }
+            assert!(crate::snapshot_load(size, 12), "snapshot {design}");
+            let mut population = crate::PEOPLE.with_borrow_mut(|p| p.take().unwrap());
+            assert_eq!(
+                population
+                    .management
+                    .as_ref()
+                    .unwrap()
+                    .specializations
+                    .mobility
+                    .rides[&0]
+                    .arrives,
+                arrival
+            );
+            for _ in 0..arrival.saturating_sub(population.tick) + 5 {
+                population.step_motion([44., 44., 700., 700.]);
+            }
+            assert_eq!(population.at[0], to as u16, "design {design}");
+            assert!(population.completed[0] > 0);
+        }
+    }
+
+    #[test]
+    fn defensive_facilities_dispatch_actual_incident_responders() {
+        use crate::services::{Incident, IncidentKind, IncidentStatus};
+        use crate::specialized::tests::city_with_designs;
+        let size = 12;
+        for (design, base) in [(26, 3), (43, 10)] {
+            let mut city = city_with_designs(&[(30, design, base)]);
+            city.sites[34].kind = 0;
+            city.sites[34].building = Some("test/home".into());
+            let net = city.surface_network(size);
+            city.update_specialty_availability(size, &net, &vec![4; size * size], 0);
+            let incident = Incident {
+                id: crate::logistics::FREIGHT_BASE + 2,
+                site: 34,
+                kind: IncidentKind::Safety,
+                status: IncidentStatus::Waiting,
+                created: 0,
+                station: None,
+                response_ticks: None,
+            };
+            city.services.incidents.push(incident);
+            let kinds: Vec<_> = city.sites.iter().map(|s| s.kind).collect();
+            let mut population = Population::new(0, 1842, size, &kinds);
+            population.management = Some(city);
+            population.sync_management_roads();
+            for _ in 0..1000 {
+                population.step_motion([44., 44., 700., 700.]);
+            }
+            let city = population.management.as_ref().unwrap();
+            assert_eq!(city.services.incidents[0].status, IncidentStatus::Resolved);
+            assert_eq!(city.services.incidents[0].station, Some(30));
+            assert_eq!(city.specializations.facilities[&30].visits, 1);
+        }
+    }
+
+    #[test]
+    fn wayfinding_and_interchange_are_used_by_actual_shuttle_riders() {
+        use crate::specialized::tests::city_with_designs;
+        let size = 12;
+        let mut city = city_with_designs(&[(30, 70, 1), (31, 125, 1), (34, 72, 1)]);
+        let from = city.site_node(30, size);
+        let to = city.site_node(34, size);
+        city.buses.open([from, to], 40, 24, 0);
+        city.buses.open([from, from + 1], 50, 24, 0);
+        let net = city.surface_network(size);
+        city.update_specialty_availability(size, &net, &vec![4; size * size], 0);
+        let kinds: Vec<_> = city.sites.iter().map(|s| s.kind).collect();
+        let mut population = Population::new(1, 1842, size, &kinds);
+        population.employed[0] = true;
+        population.home[0] = from as u16;
+        population.at[0] = from as u16;
+        population.work[0] = to as u16;
+        population.phase[0] = 0;
+        population.management = Some(city);
+        population.sync_management_roads();
+        for _ in 0..1400 {
+            population.step_motion([44., 44., 700., 700.]);
+        }
+        let city = population.management.as_ref().unwrap();
+        assert!(population.completed[0] > 0);
+        assert!(city.buses.routes[0].completed > 0);
+        assert!(city.specializations.facilities[&31].visits > 0);
+        assert_eq!(population.at[0], to as u16);
+    }
+
+    #[test]
+    fn baseline_catalog_designs_execute_their_actual_shared_gameplay_role() {
+        use crate::management::{City, Directive, Metrics, Status};
+        use crate::services::{Incident, IncidentKind, IncidentStatus};
+        use crate::strategy::Stage;
+        let size = 12;
+        let catalog: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../src/architecture-catalog.json")).unwrap();
+        let mut tested = 0;
+        for design in &catalog {
+            let id = design["id"].as_u64().unwrap() as usize;
+            let role = design["role"].as_str().unwrap();
+            if role == "terrain"
+                || crate::specialized::requirements(id)
+                    .unwrap()
+                    .operation
+                    .is_some()
+            {
+                continue;
+            }
+            let name = design["name"].as_str().unwrap();
+            let mut kinds = vec![-1; size * size];
+            if role == "residential" {
+                kinds[38] = 1;
+                kinds[39] = 1;
+            } else {
+                kinds[28] = 0;
+                kinds[29] = 0;
+                kinds[31] = 0;
+            }
+            let mut pop = Population::new(0, 1842, size, &kinds);
+            let mut city = City::new(
+                "role-test".into(),
+                true,
+                &kinds,
+                vec![1; size * size],
+                vec![false; size * size],
+                pop.road_modes.clone(),
+            )
+            .unwrap();
+            city.strategy.stage = Stage::Metropolis;
+            let levels = if matches!(role, "residential" | "employment") {
+                match design["era"].as_str() {
+                    Some("Town") => 3,
+                    Some("City") => 5,
+                    Some("Metropolis") => 7,
+                    _ => 1,
+                }
+            } else {
+                1
+            };
+            let width = design["parcels"][0].as_u64().unwrap_or(1) as usize;
+            let depth = design["parcels"][1].as_u64().unwrap_or(1) as usize;
+            let zone: Vec<_> = (0..depth)
+                .flat_map(|y| (0..width).map(move |x| 30 + y * size + x))
+                .collect();
+            // Large campuses can occupy the adjacent parcel; leave that parcel
+            // vacant before commissioning while retaining nearby housing.
+            for &site in &zone {
+                if city.sites[site].kind >= 0 {
+                    city.sites[site].kind = -1;
+                    city.sites[site].building = None;
+                    pop.kinds[site] = -1;
+                }
+            }
+            let (family, target, service, utility) = match role {
+                "residential" => (role, 6 * levels, None, None),
+                "employment" => (role, 8 * levels, None, None),
+                "power" | "water" => ("utility", 100, None, Some(role)),
+                "park" | "school" | "clinic" | "fire" | "police" => {
+                    ("service", 24, Some(role), None)
+                }
+                "research" => (role, 40, None, None),
+                "spaceport" | "life_support" => (role, 12, None, None),
+                _ => (role, 24, None, None),
+            };
+            let directive:Directive=serde_json::from_value(serde_json::json!({
+                "area":{"id":format!("free-placement/design/{id}"),"name":name,"polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]},
+                "family":family,"service":service,"utility":utility,"target":target*zone.len() as u32,"levels":levels,
+                "budget":500000,"priority":3,"reserve_service":false,"zone":zone,"roads":[],"road_mode":0
+            })).unwrap();
+            let proposal = city
+                .assess(directive, size, 0)
+                .unwrap_or_else(|error| panic!("{id} {name}: {error}"));
+            assert!(
+                proposal.blockers.is_empty(),
+                "{id} {name}: {:?}",
+                proposal.blockers
+            );
+            city.approve(proposal, size, 0, Metrics::default()).unwrap();
+            pop.management = Some(city);
+            pop.sync_management_roads();
+            for _ in 0..80_000 {
+                if pop.management.as_ref().unwrap().plans[0]
+                    .projects
+                    .iter()
+                    .all(|p| p.status == Status::Complete)
+                {
+                    break;
+                }
+                pop.step_with_habitat([44., 44., 700., 700.], 0, true);
+            }
+            let city = pop.management.as_ref().unwrap();
+            assert!(
+                city.plans[0]
+                    .projects
+                    .iter()
+                    .all(|p| p.status == Status::Complete),
+                "{id} {name}"
+            );
+            if matches!(role, "power" | "water") {
+                let city = pop.management.as_mut().unwrap();
+                let grid = if role == "power" {
+                    &mut city.utilities.power
+                } else {
+                    &mut city.utilities.water
+                };
+                let expected_source = grid
+                    .sources
+                    .iter()
+                    .any(|source| source.site == Some(30) && source.capacity > 0);
+                assert!(expected_source, "{id} {name}");
+                for source in &mut grid.sources {
+                    if source.site != Some(30) {
+                        source.open = false;
+                    }
+                }
+                city.solve_utilities(size, true);
+                let grid = if role == "power" {
+                    &city.utilities.power
+                } else {
+                    &city.utilities.water
+                };
+                assert!(
+                    grid.sources
+                        .iter()
+                        .find(|s| s.site == Some(30))
+                        .unwrap()
+                        .used
+                        > 0,
+                    "{id} {name} source supplies real demand"
+                );
+                tested += 1;
+                continue;
+            }
+            // Homes and workplaces use the real population migration and trip
+            // routines. Give the test cities a small finite resident cap.
+            pop.migrate(12);
+            if role == "residential" {
+                assert!(
+                    pop.management
+                        .as_ref()
+                        .unwrap()
+                        .households
+                        .iter()
+                        .any(|h| zone.contains(&h.home) && h.active),
+                    "{id} {name} actual occupied household"
+                );
+                tested += 1;
+                continue;
+            }
+            // Every nonutility base role receives an operational scenario.
+            if role == "school" {
+                for (i, p) in pop.people.iter_mut().enumerate() {
+                    if !pop.employed[i] {
+                        p.age = 10;
+                    }
+                }
+            } else if role == "clinic" {
+                for (i, p) in pop.people.iter_mut().enumerate() {
+                    if !pop.employed[i] {
+                        p.health = 20;
+                    }
+                }
+            } else if matches!(role, "fire" | "police") {
+                let city = pop.management.as_mut().unwrap();
+                city.services.incidents.push(Incident {
+                    id: crate::logistics::FREIGHT_BASE + city.services.incidents.len() * 3 + 2,
+                    site: 28,
+                    kind: if role == "fire" {
+                        IncidentKind::Fire
+                    } else {
+                        IncidentKind::Safety
+                    },
+                    status: IncidentStatus::Waiting,
+                    created: pop.tick,
+                    station: None,
+                    response_ticks: None,
+                });
+            } else if role == "waste" {
+                pop.management.as_mut().unwrap().utilities.waste.stored[28] = 60;
+            }
+            let mut skilled_staff = false;
+            for _ in 0..(3 * DAY) {
+                pop.step_with_habitat([44., 44., 700., 700.], 12, true);
+                if matches!(role, "research" | "spaceport") {
+                    skilled_staff |= pop.space_staff().values().any(|&n| n > 0);
+                }
+                if role == "life_support" {
+                    skilled_staff |= pop.recycler_staff() > 0;
+                }
+            }
+            let city = pop.management.as_ref().unwrap();
+            match role {
+                "employment" => assert!(
+                    city.logistics.businesses[&30].workers > 0 && city.logistics.goods_sold > 0,
+                    "{id} {name} employment/retail"
+                ),
+                "industry" => assert!(
+                    city.logistics.businesses[&30].produced > 0,
+                    "{id} {name} actual output"
+                ),
+                "logistics" => assert!(
+                    city.logistics.businesses[&30].material > 0
+                        && city.logistics.businesses[&30].workers > 0,
+                    "{id} {name} warehouse"
+                ),
+                "school" => assert!(
+                    city.services.facilities[&30].visits > 0
+                        || zone
+                            .iter()
+                            .any(|site| city.services.facilities[site].visits > 0),
+                    "{id} {name} real school trip"
+                ),
+                "clinic" => assert!(
+                    zone.iter()
+                        .any(|site| city.services.facilities[site].visits > 0),
+                    "{id} {name} real clinical visit"
+                ),
+                "fire" | "police" => assert!(
+                    city.services
+                        .incidents
+                        .iter()
+                        .any(|incident| incident.status == IncidentStatus::Resolved
+                            && incident.station == Some(30)),
+                    "{id} {name} actual response"
+                ),
+                "park" => assert!(
+                    city.services.fields[28].amenity > 0
+                        && city.services.facilities[&30].staffed_capacity > 0,
+                    "{id} {name} real park coverage"
+                ),
+                "waste" => assert!(
+                    city.utilities.waste.disposed > 0,
+                    "{id} {name} actual waste treatment"
+                ),
+                "research" | "spaceport" | "life_support" => {
+                    assert!(skilled_staff, "{id} {name} supplied qualified attendance")
+                }
+                _ => panic!("unsupported role {role}"),
+            }
+            tested += 1;
+        }
+        assert_eq!(tested, 116);
+    }
+
+    #[test]
+    fn both_warehouse_designs_send_real_goods_trucks_to_local_markets() {
+        use crate::logistics::CargoState;
+        use crate::specialized::tests::city_with_designs;
+        let size = 12;
+        for design in [146, 157] {
+            let mut city = city_with_designs(&[(30, design, 10)]);
+            city.sites[34].kind = 1;
+            city.sites[34].building = Some("test/market".into());
+            city.open_businesses(0);
+            city.logistics.businesses.get_mut(&30).unwrap().goods = 80;
+            city.logistics.businesses.get_mut(&34).unwrap().goods = 0;
+            city.solve_utilities(size, false);
+            let net = city.surface_network(size);
+            city.update_specialty_availability(size, &net, &vec![4; size * size], 0);
+            let kinds: Vec<_> = city.sites.iter().map(|s| s.kind).collect();
+            let mut pop = Population::new(0, 1842, size, &kinds);
+            pop.management = Some(city);
+            pop.sync_management_roads();
+            for _ in 0..1400 {
+                pop.step_motion([44., 44., 700., 700.]);
+            }
+            let city = pop.management.as_ref().unwrap();
+            assert!(
+                city.logistics.shipments.iter().any(|s| s.seller == Some(30)
+                    && s.buyer == Some(34)
+                    && s.state == CargoState::Delivered),
+                "design {design}"
+            );
+            assert!(city.logistics.businesses[&34].goods > 0);
+        }
+    }
+
+    #[test]
+    fn interchange_links_a_real_rail_journey_to_a_bus_journey() {
+        use crate::specialized::tests::city_with_designs;
+        let size = 12;
+        let mut city = city_with_designs(&[(30, 57, 1), (34, 71, 1), (35, 70, 1)]);
+        let net = city.surface_network(size);
+        let from = city.site_node(30, size);
+        let interchange = city.site_node(34, size);
+        let destination = 35usize;
+        city.buses.open([interchange, destination], 40, 24, 0);
+        let workers = vec![4; size * size];
+        city.update_specialty_availability(size, &net, &workers, 0);
+        city.update_specialty_availability(size, &net, &workers, 0);
+        assert!(city.specializations.facilities[&35].active);
+        let kinds: Vec<_> = city.sites.iter().map(|s| s.kind).collect();
+        let mut pop = Population::new(1, 1842, size, &kinds);
+        pop.employed[0] = true;
+        pop.home[0] = from as u16;
+        pop.work[0] = destination as u16;
+        pop.at[0] = from as u16;
+        pop.phase[0] = 0;
+        pop.management = Some(city);
+        pop.sync_management_roads();
+        for _ in 0..1700 {
+            pop.step_motion([44., 44., 700., 700.]);
+        }
+        let city = pop.management.as_ref().unwrap();
+        assert!(city.specializations.facilities[&35].visits > 0);
+        assert!(city.buses.transfers > 0 && city.buses.routes[0].completed > 0);
+        assert_eq!(pop.at[0], destination as u16);
+        assert_eq!(pop.completed[0], 1);
+    }
+
+    #[test]
+    fn charging_station_sends_a_real_charged_car_onto_the_street_network() {
+        use crate::specialized::Resource;
+        use crate::specialized::tests::city_with_designs;
+        let size = 12;
+        let mut city = city_with_designs(&[(30, 78, 6)]);
+        let net = city.surface_network(size);
+        city.update_specialty_availability(size, &net, &vec![4; size * size], 0);
+        city.operate_utilities(150, size);
+        let from = city.site_node(30, size);
+        let to = from + 1;
+        let stock = city.specializations.facilities[&30].stock[&Resource::Charge];
+        let kinds: Vec<_> = city.sites.iter().map(|s| s.kind).collect();
+        let mut pop = Population::new(1, 1842, size, &kinds);
+        pop.employed[0] = true;
+        pop.home[0] = from as u16;
+        pop.work[0] = to as u16;
+        pop.at[0] = from as u16;
+        pop.phase[0] = 0;
+        pop.management = Some(city);
+        pop.sync_management_roads();
+        pop.step_motion([44., 44., 700., 700.]);
+        assert!(
+            pop.management
+                .as_ref()
+                .unwrap()
+                .specializations
+                .mobility
+                .charging
+                .contains_key(&0)
+        );
+        for _ in 0..500 {
+            pop.step_motion([44., 44., 700., 700.]);
+        }
+        let city = pop.management.as_ref().unwrap();
+        assert!(city.specializations.facilities[&30].stock[&Resource::Charge] < stock);
+        assert_eq!(city.specializations.facilities[&30].visits, 1);
+        assert_eq!(pop.at[0], to as u16);
+        assert_eq!(pop.completed[0], 1);
+    }
     // Synthetic stress fixture: identical 100k commuters, followed by a live
     // geometric extension and a portion of workplaces reassigned to its pads.
     #[test]

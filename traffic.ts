@@ -95,7 +95,7 @@ export function traffic(scene: T.Scene | T.Group, size: number) {
   }
   function update(
     time: number,
-    refineries: Set<number>,
+    refineries: Map<number, {height:number; x:number; z:number}>,
     night: boolean,
     population: Population,
     paused: boolean,
@@ -219,7 +219,7 @@ export function traffic(scene: T.Scene | T.Group, size: number) {
         drawCar(report, previous, j, prior.get(id));
       }
     }
-    refineries.forEach((i) => {
+    refineries.forEach((emitter, i) => {
       if (fumes + 9 > smoke.instanceMatrix.count) return;
       const [x, y] = coords(i, size);
       for (let j = 0; j < 9; j++) {
@@ -228,9 +228,9 @@ export function traffic(scene: T.Scene | T.Group, size: number) {
         matrix
           .makeScale(s, s * 0.88, s)
           .setPosition(
-            x * pitch + 10 + t * t * 19,
-            38 + t * 25,
-            y * pitch + 22 + Math.sin(9 * t + i) * 1.6,
+            x * pitch + emitter.x + t * t * 19,
+            emitter.height + t * 25,
+            y * pitch + emitter.z + Math.sin(9 * t + i) * 1.6,
           );
         smoke.setMatrixAt(fumes, matrix);
         smoke.setColorAt(

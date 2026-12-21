@@ -1,0 +1,199 @@
+/* Shared UI tokens. Components consume roles; themes only supply their palette. */
+:root,
+[data-theme="mars"] {
+  --accent: #ff9057;
+  --ui-panel: #201f29;
+  --ui-raised: #292732;
+  --ui-control: #34333d;
+  --ui-border: #585461;
+  --ui-text: #fff4df;
+  --ui-muted: #c5b9b4;
+  --ui-accent-text: #ffb48a;
+  --ui-accent-hover: #ffb985;
+  --ui-selection: #65ebd6;
+  --ui-selection-text: #a9f5e9;
+  --ui-selection-surface: #293e3f;
+  --ui-advisor: #1e2734;
+  --ui-on-accent: #211b24;
+}
+
+/* These semantic colors retain their meaning in every theme. */
+:root,
+[data-theme] {
+  --font-ui: "Space Grotesk", sans-serif;
+  --font-data: "IBM Plex Mono", monospace;
+  --radius-xs: 3px;
+  --radius-sm: 6px;
+  --radius-control: 7px;
+  --radius-card: 8px;
+  --radius-panel: 12px;
+  --radius-dialog: 14px;
+  --ui-success: #65e89b;
+  --ui-success-text: #a9efbf;
+  --ui-warning: #ffbf3d;
+  --ui-warning-text: #ffdda0;
+  --ui-construction: #ffa05c;
+  --ui-danger: #ff685d;
+  --ui-danger-text: #ffada0;
+  --ui-info: #91bbed;
+  --ui-info-text: #c5e3ff;
+  --ui-road-empty: #216473;
+  --ui-road-light: #1ae3ba;
+  --ui-road-medium: #ffbf3d;
+  --ui-road-heavy: #ff384f;
+  --ui-road-closed: #36213b;
+  --ui-road-blocked-mark: #ff4f30;
+  --ui-road-arrow: #fffacc;
+  --ui-road-selected: #ffeb6b;
+  --ui-master-plan: #748696;
+  --ui-data-low: #225e5b;
+  --ui-zone-residential: #78cf71;
+  --ui-zone-employment: #6dacf4;
+  --ui-zone-industry: #e9bc56;
+  --ui-service-school: #ffca69;
+  --ui-service-clinic: #62dced;
+  --ui-service-fire: #ff6856;
+  --ui-service-police: #8789ff;
+  --ui-service-park: #68df85;
+  --ui-service-maintenance: #ffad6b;
+  --ui-network-power: #ffca69;
+  --ui-network-water: #44baff;
+  --ui-network-selected: #fff;
+  --ui-tool-map: #75d8d1;
+  --ui-tool-zoning: #9ddd9d;
+  --ui-tool-transport: #dca1cb;
+  --ui-tool-utilities: #f3ce75;
+  --ui-tool-services: #f4ae83;
+  --ui-tool-safety: #ed9988;
+  --ui-tool-buildings: #dfb58f;
+  --ui-tool-manage: #c0b7ef;
+  --ui-on-status: #20202a;
+  --ui-shadow-solid: #101015;
+  --ui-shadow: #10101580;
+  --ui-shadow-soft: #10101540;
+  --ui-shadow-strong: #101015b0;
+  --ui-highlight: #ffffff1e;
+  --ui-hover: #ffffff17;
+  --ui-divider: #ffffff26;
+  --ui-background: color-mix(in srgb, var(--ui-panel) 72%, black);
+  --ui-panel-translucent: color-mix(in srgb, var(--ui-panel) 94%, transparent);
+  --ui-control-hover: color-mix(in srgb, var(--ui-control) 86%, var(--ui-text));
+  --ui-border-strong: color-mix(in srgb, var(--ui-border) 65%, var(--ui-text));
+  --ui-border-subtle: color-mix(in srgb, var(--ui-border) 72%, var(--ui-panel));
+  --ui-selection-border: color-mix(
+    in srgb,
+    var(--ui-selection) 48%,
+    var(--ui-border)
+  );
+  --ui-selection-glow: color-mix(in srgb, var(--ui-selection) 35%, transparent);
+  --ui-selection-wash: color-mix(
+    in srgb,
+    var(--ui-selection-surface) 65%,
+    transparent
+  );
+  --ui-accent-shadow: color-mix(in srgb, var(--ui-on-accent) 22%, transparent);
+  --ui-pale: color-mix(in srgb, var(--ui-accent-text) 50%, white);
+  --ui-success-surface: color-mix(
+    in srgb,
+    var(--ui-panel) 82%,
+    var(--ui-success)
+  );
+  --ui-success-border: color-mix(
+    in srgb,
+    var(--ui-border) 55%,
+    var(--ui-success)
+  );
+  --ui-warning-surface: color-mix(
+    in srgb,
+    var(--ui-panel) 82%,
+    var(--ui-warning)
+  );
+  --ui-warning-border: color-mix(
+    in srgb,
+    var(--ui-border) 55%,
+    var(--ui-warning)
+  );
+  --ui-warning-badge: color-mix(
+    in srgb,
+    var(--ui-panel) 48%,
+    var(--ui-warning)
+  );
+  --ui-warning-glow: color-mix(in srgb, var(--ui-warning) 40%, transparent);
+  --ui-danger-border: color-mix(
+    in srgb,
+    var(--ui-border) 55%,
+    var(--ui-danger)
+  );
+  --ui-danger-badge: color-mix(in srgb, var(--ui-panel) 48%, var(--ui-danger));
+  --ui-info-border: color-mix(in srgb, var(--ui-border) 55%, var(--ui-info));
+  --ui-info-badge: color-mix(in srgb, var(--ui-panel) 48%, var(--ui-info));
+  --ui-focus: var(--ui-selection);
+  --ui-menu-shade: color-mix(in srgb, var(--ui-panel) 60%, transparent);
+  --ui-menu-light-shade: color-mix(in srgb, var(--ui-panel) 20%, transparent);
+  --ui-menu-strong-shade: color-mix(in srgb, var(--ui-panel) 85%, transparent);
+}
+
+[data-theme="cyber"] {
+  --accent: #f291eb;
+  --ui-panel: #211832;
+  --ui-raised: #302341;
+  --ui-control: #3e2e51;
+  --ui-border: #716083;
+  --ui-text: #faf0ff;
+  --ui-muted: #c6b5d8;
+  --ui-accent-text: #ffbaf6;
+  --ui-accent-hover: #ffb8f2;
+  --ui-selection: #72e9ff;
+  --ui-selection-text: #c1f7ff;
+  --ui-selection-surface: #304656;
+  --ui-advisor: #212a42;
+  --ui-on-accent: #231b33;
+}
+[data-theme="terra"] {
+  --accent: #a8e478;
+  --ui-panel: #203229;
+  --ui-raised: #2a4034;
+  --ui-control: #385442;
+  --ui-border: #64846d;
+  --ui-text: #f1f9e5;
+  --ui-muted: #c0d2bc;
+  --ui-accent-text: #c7ed9b;
+  --ui-accent-hover: #d3f7af;
+  --ui-selection: #88ead7;
+  --ui-selection-text: #c9fff0;
+  --ui-selection-surface: #31574e;
+  --ui-advisor: #243e39;
+  --ui-on-accent: #203229;
+}
+[data-theme="retro"] {
+  --accent: #f4bf68;
+  --ui-panel: #362820;
+  --ui-raised: #48362b;
+  --ui-control: #594335;
+  --ui-border: #9a7658;
+  --ui-text: #fff1d9;
+  --ui-muted: #dbc4a4;
+  --ui-accent-text: #ffdb97;
+  --ui-accent-hover: #ffda95;
+  --ui-selection: #b6d99a;
+  --ui-selection-text: #e3f6c9;
+  --ui-selection-surface: #455239;
+  --ui-advisor: #3e3428;
+  --ui-on-accent: #362820;
+}
+[data-theme="orbital"] {
+  --accent: #80b9ff;
+  --ui-panel: #172a40;
+  --ui-raised: #223a53;
+  --ui-control: #314a66;
+  --ui-border: #587897;
+  --ui-text: #eef8ff;
+  --ui-muted: #b9cfe6;
+  --ui-accent-text: #b6d9ff;
+  --ui-accent-hover: #b5d9ff;
+  --ui-selection: #7cf1e9;
+  --ui-selection-text: #c3fff9;
+  --ui-selection-surface: #254959;
+  --ui-advisor: #1e344b;
+  --ui-on-accent: #14253a;
+}

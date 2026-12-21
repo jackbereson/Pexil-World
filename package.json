@@ -33,12 +33,14 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@dimforge/rapier3d-compat": "0.12.0",
     "@fontsource/ibm-plex-mono": "^5.3.2",
     "@fontsource/space-grotesk": "^5.3.1",
     "@types/three": "^0.187.0",
     "lucide": "^1.94.0",
     "playwright-core": "^1.66.1",
     "three": "^0.187.0",
+    "three.quarks": "0.18.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.4"
   },

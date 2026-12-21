@@ -5,6 +5,7 @@ dist/
 !public/advisor/pexi.png
 !public/ui-icons/*.png
 !public/urban-layouts/*.png
+!concepts/world-events/*.png
 
 .baseline/
 
@@ -17,3 +18,6 @@ bench/reference-rust/src/pixel_core.wasm
 
 # Local Graphify index, cache and visualization
 graphify-out/
+
+# Local test captures and scratch builds
+.scratch/

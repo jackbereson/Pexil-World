@@ -1,4 +1,5 @@
 import * as T from "three";
+import { themePalette } from "./theme.ts";
 import { createEngine } from "./engine";
 import type { Population } from "./population";
 import { setOptionValue } from "./option-grid";
@@ -24,29 +25,44 @@ const el = (id: string) => document.getElementById(id)!;
 // Draw both physical strips in one call. The map is visible through tall
 // buildings while editing. Outside the tool only modified markings remain.
 function markings(count: number) {
+  const road = themePalette().road;
+  // This shader writes display RGB directly, so use the palette's sRGB color values.
+  const rgb = (value: string) => ({ value: new T.Color(value).convertLinearToSRGB() });
   const mat = new T.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: T.DoubleSide,
+    uniforms: {
+      emptyColor: rgb(road.empty),
+      lightColor: rgb(road.light),
+      mediumColor: rgb(road.medium),
+      heavyColor: rgb(road.heavy),
+      closedColor: rgb(road.closed),
+      blockedColor: rgb(road.blocked),
+      arrowColor: rgb(road.arrow),
+      selectedColor: rgb(road.selected),
+    },
     vertexShader: `
  varying vec2 p; varying vec3 data;
  void main(){p=uv;data=instanceColor;
  gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.0);}`,
     fragmentShader: `
  varying vec2 p; varying vec3 data;
+ uniform vec3 emptyColor,lightColor,mediumColor,heavyColor;
+ uniform vec3 closedColor,blockedColor,arrowColor,selectedColor;
  void main(){
  float load=data.r;
- vec3 color=load<0.01?vec3(.13,.39,.45):load<.35?vec3(.1,.89,.73):load<.65?vec3(1.,.75,.24):vec3(1.,.22,.31);
+ vec3 color=load<0.01?emptyColor:load<.35?lightColor:load<.65?mediumColor:heavyColor;
  float alpha=.94;
  float x=fract(p.x*3.)-.5;
  float y=abs(p.y-.5);
  if(data.g>.5){
-   color=vec3(.21,.13,.23);
-   if(abs(abs(x)*5.-y)<.12) color=vec3(1.,.31,.19);
+   color=closedColor;
+   if(abs(abs(x)*5.-y)<.12) color=blockedColor;
  }else if(abs(x+y*.23-.04)<.055 && y<.41){
-   color=vec3(1.,.98,.8);alpha=1.;
+   color=arrowColor;alpha=1.;
  }else if(data.b<.1){discard;}
- if(data.b>1.5 && (y>.35 || abs(p.x-.5)>.47)) color=vec3(1.,.92,.42);
+ if(data.b>1.5 && (y>.35 || abs(p.x-.5)>.47)) color=selectedColor;
  gl_FragColor=vec4(color,alpha);
  }`,
   });

@@ -1,4 +1,4 @@
-import { clickControl, revealControl } from "./planning-tools.mjs";
+import { clickControl, revealControl, exportBackup, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -20,11 +20,11 @@ try {
     await p.waitForFunction(() =>
       document.querySelector("#calendar").textContent.includes("Year 1"),
     );
-    await p.click("#planPause");
+    await toggleSimulation(p);
     const save = async () => {
       const [download] = await Promise.all([
         p.waitForEvent("download"),
-        p.click("#planSave"),
+        exportBackup(p),
       ]);
       return JSON.parse(await fs.readFile(await download.path(), "utf8"));
     };

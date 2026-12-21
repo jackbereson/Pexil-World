@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pexil World · Planet Concept</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./planet.css" />
+  </head>
+  <body>
+    <main id="app">
+      <div id="scene" aria-label="Interactive 3D planet"></div>
+      <header class="topbar">
+        <a class="brand" href="/" title="Back to PixelCity"><span class="logo">P</span><span>PEXIL<span class="muted"> WORLD</span></span></a>
+        <div class="breadcrumb"><span>Universal Map</span><i>›</i><span>Viridia</span><i>›</i><strong id="active-level">Planet</strong></div>
+        <span class="prototype">VISUAL CONCEPT</span>
+      </header>
+      <section class="planet-panel panel">
+        <div class="eyebrow"><span class="live-dot"></span><span id="level-eyebrow">PLANET VIEW · L3</span></div>
+        <h1>Viridia</h1>
+        <p class="subtitle">Terran world · Hespera system</p>
+        <div class="divider"></div>
+        <div class="stat"><span>Surface water</span><strong id="water">—</strong></div>
+        <div class="stat"><span>Terrain tiles</span><strong id="tiles">—</strong></div>
+        <div class="stat"><span>Settlements</span><strong id="settlements">—</strong></div>
+        <div class="divider"></div>
+        <div class="legend"><span><i class="swatch ocean"></i> Ocean</span><span><i class="swatch grass"></i> Grassland</span><span><i class="swatch desert"></i> Drylands</span><span><i class="swatch rock"></i> Highlands</span><span><i class="swatch ice"></i> Polar / snow</span><span><i class="swatch city"></i> Settlement</span></div>
+        <div class="seed"><div><label for="seed">WORLD SEED</label><input id="seed" type="number" min="1" max="999999999" value="831729" /></div><button id="generate" title="Generate planet with this seed">Generate</button></div>
+      </section>
+      <aside class="layers panel">
+        <h2>View</h2>
+        <label class="switch"><input id="clouds" type="checkbox" checked /> Cloud cover</label>
+        <label class="switch"><input id="atmosphere" type="checkbox" checked /> Atmosphere</label>
+        <label class="switch"><input id="cities" type="checkbox" checked /> Settlements</label>
+        <label class="switch"><input id="orbit" type="checkbox" checked /> Survey orbit</label>
+        <label class="switch"><input id="rotate" type="checkbox" /> Auto rotate</label>
+        <div class="divider"></div>
+        <span class="eyebrow">LIGHTING</span>
+        <select id="lighting" aria-label="Lighting mode"><option value="day">Day & night</option><option value="night">Night survey</option><option value="flat">Terrain survey</option></select>
+        <div class="divider"></div>
+        <h2>Settlements</h2>
+        <div id="settlement-list"></div>
+      </aside>
+      <div id="map-labels" aria-label="Settlement markers"></div>
+      <section class="bottom-center panel">
+        <div class="scale"><span id="scale-name">PLANET</span><span id="altitude">—</span></div>
+        <nav class="zoom-levels" id="zoom-levels" aria-label="Map detail levels"></nav>
+        <div class="zoom-controls"><button id="zoom-out" aria-label="Zoom out">−</button><input type="range" id="zoom" min="0" max="100" value="35" aria-label="Zoom level" /><button id="zoom-in" aria-label="Zoom in">+</button><button id="reset" class="reset">Reset view</button></div>
+        <div class="hint" id="level-hint">Drag to orbit · scroll or pinch to zoom · select a settlement to focus</div>
+      </section>
+      <div class="status"><span class="live-dot"></span><span id="status">Generating terrain…</span></div>
+    </main>
+    <script type="module" src="./planet.js"></script>
+  </body>
+</html>

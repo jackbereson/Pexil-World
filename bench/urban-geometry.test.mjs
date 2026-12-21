@@ -146,9 +146,21 @@ test("U2: supported v16–19 single-city binary schemas restore the existing man
       },
       new Uint8Array(bytes),
     );
-    const { urban, ...legacy } = restored.command({ command: "state" });
+    const { urban, maintenance_radius, world_events, specializations, ...legacy } = restored.command({ command: "state" });
+    const { specializations: previousSpecializations, ...expected } = fixture.management;
+    const emptySpecializations = { deliveries: [], facilities: {}, transit_losses: 0 };
+    assert.deepEqual(specializations ?? emptySpecializations, emptySpecializations);
+    assert.deepEqual(previousSpecializations ?? emptySpecializations, emptySpecializations);
     assert.equal(urban.streets.length, 0);
-    assert.deepEqual(legacy, fixture.management, `schema ${version}`);
+    assert.equal(maintenance_radius, 6);
+    assert.deepEqual(world_events.events, []);
+    const grant = 1_000_000_000_000;
+    assert.deepEqual(legacy, {
+      ...expected,
+      treasury: expected.treasury + grant,
+      economy: { ...expected.economy, initial_total: expected.economy.initial_total + grant },
+      strategy: { ...expected.strategy, forecast_30_days: expected.strategy.forecast_30_days + grant },
+    }, `schema ${version}`);
   }
 });
 

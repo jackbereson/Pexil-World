@@ -1,4 +1,4 @@
-import { clickTool } from "./planning-tools.mjs";
+import { clickTool, exportBackup, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -21,7 +21,7 @@ try {
   });
   await page.goto("http://localhost:5194/?mode=planning&size=12");
   await page.waitForSelector("#foundSettlement");
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.click("#foundSettlement");
   await page.waitForSelector("#directiveForm");
   await page.fill("#directiveTarget", "48");
@@ -40,7 +40,7 @@ try {
   for (let i = 0; i < 11; i++) await day();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    page.click("#planSave"),
+    exportBackup(page),
   ]);
   const saved = JSON.parse(await fs.readFile(await download.path(), "utf8"));
   const sim = residents(

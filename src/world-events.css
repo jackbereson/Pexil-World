@@ -1,0 +1,351 @@
+#planningBar #worldEventsButton,
+#planningBar .world-event-icon {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 3px 6px;
+  min-width: 32px;
+  min-height: 32px;
+  height: 32px;
+  border: 1px solid var(--ui-border-strong);
+  background: linear-gradient(150deg, var(--ui-raised), var(--ui-panel));
+  box-shadow:
+    inset 0 1px var(--ui-highlight),
+    inset 0 -2px var(--ui-shadow-soft);
+}
+:is(#worldEventsButton, .world-event-icon) .world-event-count {
+  position: absolute;
+  z-index: 1;
+  bottom: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-panel);
+  color: var(--ui-on-accent);
+  background: var(--accent);
+  font: 600 10px/1 var(--font-data);
+}
+:is(#worldEventsButton, .world-event-icon) .world-event-count[hidden] {
+  display: none;
+}
+#planningBar :is(#worldEventsButton, .world-event-icon)[aria-expanded="true"] {
+  border-color: var(--ui-warning);
+}
+#planningBar
+  .world-event-icon:is(
+    [data-severity="3"],
+    [data-severity="4"],
+    [data-severity="5"]
+  ) {
+  border-color: var(--ui-danger, #ff786d);
+}
+#planningBar .world-event-icon[aria-expanded="true"] {
+  outline: 2px solid var(--ui-warning);
+  outline-offset: -2px;
+}
+#planningBar .world-event-icon[data-phase="forecast"] {
+  border-color: var(--ui-info);
+}
+#planningBar .world-event-icon[data-phase="recovering"] {
+  border-color: var(--ui-construction);
+}
+#planningBar
+  .world-event-icon:is(
+    [data-event-kind="city_festival"],
+    [data-event-kind="concert"],
+    [data-event-kind="sports_tournament"]
+  ) {
+  border-color: var(--ui-success);
+}
+#worldEventTray {
+  display: flex;
+  position: absolute;
+  width: max-content;
+  top: calc(100% + 2px);
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 8px);
+  padding: 4px 6px 7px 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+#worldEventsPanel {
+  position: fixed;
+  top: 76px;
+  left: 8px;
+  z-index: 29;
+  width: min(354px, calc(100vw - 16px));
+  max-height: calc(100dvh - 106px);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  overflow: visible;
+  gap: 9px;
+  padding: 13px;
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--ui-panel) 76%, #12223d),
+    color-mix(in srgb, var(--ui-panel) 75%, #0b1528)
+  );
+  border: 2px solid var(--ui-warning);
+  border-radius: 9px;
+  box-shadow:
+    inset 0 0 0 2px var(--ui-shadow-solid),
+    0 4px 0 var(--ui-shadow-solid),
+    0 8px 24px var(--ui-shadow-strong);
+}
+#worldEventsPanel::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: -8px;
+  left: calc(var(--event-pointer, 32px) - 8px);
+  width: 13px;
+  height: 13px;
+  border-top: 2px solid var(--ui-warning);
+  border-left: 2px solid var(--ui-warning);
+  background: color-mix(in srgb, var(--ui-panel) 76%, #12223d);
+  transform: rotate(45deg);
+}
+#planningBar #worldEventsButton[hidden],
+#worldEventTray[hidden],
+#worldEventsPanel[hidden] {
+  display: none;
+}
+body.clean :is(#worldEventsButton, #worldEventTray, #worldEventsPanel) {
+  display: none;
+}
+.event-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.event-title h2,
+.world-event-card h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+}
+.event-title h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.event-title h2 .ui-icon {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+}
+#worldEventsSummary,
+.world-event-card p {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#worldEventsSummary {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ui-divider);
+}
+.event-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.event-controls button,
+.event-title button {
+  height: auto;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: 1px solid var(--ui-border);
+  font-size: 12px;
+}
+#worldEventsList {
+  display: grid;
+  gap: 8px;
+  overflow: auto;
+  min-height: 0;
+}
+.event-search {
+  width: 100%;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  background: var(--ui-raised);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-border);
+  border-radius: 5px;
+}
+.event-search[hidden] {
+  display: none;
+}
+.event-controls:empty {
+  display: none;
+}
+#worldEventsPanel[data-view="detail"] > #worldEventsList {
+  overflow: auto;
+}
+.world-event-card {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+  padding: 10px;
+  display: grid;
+  gap: 9px;
+}
+#worldEventsPanel[data-view="detail"] .world-event-card {
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+}
+#worldEventsPanel[data-view="detail"] .world-event-card + .world-event-card {
+  border-top: 1px solid var(--ui-border);
+  padding-top: 10px;
+}
+.event-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.world-event-status {
+  width: fit-content;
+  border: 1px solid var(--ui-accent-text);
+  border-radius: 4px;
+  padding: 3px 8px;
+  background: color-mix(in srgb, var(--ui-panel) 73%, var(--ui-accent-text));
+  color: var(--ui-text);
+  font: 700 12px/1.1 var(--font-ui);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.event-severity {
+  color: var(--ui-muted);
+  font: 600 10px/1.2 var(--font-data);
+}
+.world-event-card[data-phase="forecast"] .world-event-status {
+  background: color-mix(in srgb, var(--ui-panel) 65%, var(--ui-info));
+  border-color: var(--ui-info);
+}
+.world-event-card[data-phase="active"]:is(
+    [data-severity="3"],
+    [data-severity="4"],
+    [data-severity="5"]
+  )
+  .world-event-status {
+  background: #a33327;
+  border-color: #ed7a5b;
+  color: #fff1da;
+}
+.world-event-card[data-phase="recovering"] .world-event-status {
+  background: color-mix(in srgb, var(--ui-panel) 60%, var(--ui-construction));
+  border-color: var(--ui-construction);
+}
+.world-event-card[data-phase="resolved"] .world-event-status {
+  background: color-mix(in srgb, var(--ui-panel) 76%, var(--ui-success));
+  border-color: var(--ui-success);
+}
+.world-event-card:is(
+    [data-event-kind="city_festival"],
+    [data-event-kind="concert"],
+    [data-event-kind="sports_tournament"]
+  ):is([data-phase="active"], [data-phase="forecast"])
+  .world-event-status {
+  background: color-mix(in srgb, var(--ui-panel) 75%, var(--ui-success));
+  border-color: var(--ui-success);
+}
+.event-metrics {
+  margin: 0;
+  display: grid;
+}
+.event-metrics > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  min-height: 32px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--ui-divider);
+}
+.event-metrics dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ui-muted);
+  font-size: 12px;
+  min-width: 0;
+}
+.event-metrics dt img {
+  flex: 0 0 18px;
+  object-fit: contain;
+}
+.event-metrics dd {
+  margin: 0;
+  text-align: right;
+  font: 600 12px/1.25 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.event-metrics dd.event-metric-impact {
+  color: var(--ui-warning-text);
+}
+.event-card-actions {
+  display: flex;
+  gap: 7px;
+  padding-top: 2px;
+}
+.event-card-actions button {
+  flex: 1 1 auto;
+  min-height: 34px;
+  border-radius: 5px;
+  box-shadow:
+    inset 0 1px #ffffff44,
+    inset 0 -2px #0004,
+    0 2px #0005;
+  font-weight: 800;
+}
+.event-card-actions .event-inspect {
+  color: #eefbff;
+  background: linear-gradient(#168ca5, #116678);
+  border-color: #74f4ef;
+}
+.event-card-actions .event-response {
+  color: #2e200d;
+  background: linear-gradient(#ffd77e, #dc9e2c);
+  border-color: #fff1b7;
+}
+.event-card-actions button:hover {
+  filter: brightness(1.15);
+}
+.event-announcements {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  #planningBar :is(#worldEventsButton, .world-event-icon) {
+    min-width: 26px;
+    min-height: 26px;
+    height: 26px;
+    padding: 2px 4px;
+  }
+  :is(#worldEventsButton, .world-event-icon) .world-event-count {
+    min-width: 14px;
+    height: 14px;
+    font-size: 9px;
+    bottom: -4px;
+    right: -4px;
+  }
+  #worldEventsPanel {
+    width: min(354px, calc(100vw - 16px));
+    padding: 11px;
+  }
+}

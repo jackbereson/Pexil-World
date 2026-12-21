@@ -1,4 +1,4 @@
-import { clickTool } from "./planning-tools.mjs";
+import { clickTool, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 const browser = await chromium.launch({
@@ -17,7 +17,7 @@ try {
   page.setDefaultTimeout(30000);
   await page.goto("http://localhost:5194/?mode=planning&size=12");
   await page.waitForSelector("#foundSettlement");
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.click("#foundSettlement");
   await page.waitForSelector("#directiveForm");
   const approve = async (family, target, starterJobs) => {

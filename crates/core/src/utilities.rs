@@ -117,7 +117,55 @@ impl City {
     }
     pub(crate) fn solve_utilities(&mut self, size: usize, accrue: bool) {
         let topology = self.utility_topology(size);
-        self.utilities.solve_topology(&topology, &self.sites, accrue);
+        let (mut power, mut water): (Vec<_>, Vec<_>) = self.sites.iter().map(load).unzip();
+        if let Some(weather) = self.events.weather() {
+            let (power_factor, water_factor) = weather.utility_load();
+            for (power, water) in power.iter_mut().zip(water.iter_mut()) {
+                *power = power.saturating_mul(power_factor).div_ceil(100);
+                *water = water.saturating_mul(water_factor).div_ceil(100);
+            }
+        }
+        for (&site, facility) in &self.specializations.facilities {
+            if let Some(spec) = crate::specialized::requirements(facility.design) {
+                power[site] = if spec.power { power[site].max(1) } else { 0 };
+                water[site] = if spec.water { water[site].max(1) } else { 0 };
+                let (additional_power,additional_water)=match facility.operation.as_str(){
+                    "snow_resort"=>(8,12),"thermal_baths"=>(4,10),"aquarium"=>(4,8),
+                    "farm"|"floating_farm"|"algae"|"biotech"=>(3,6),
+                    "data_center"|"robot_factory"|"technology_plant"=>(10,2),
+                    "arena"|"concert_hall"|"hologram_theater"|"racetrack"=>(5,2),
+                    _=>(0,0),
+                };
+                power[site]=power[site].saturating_add(additional_power);
+                water[site]=water[site].saturating_add(additional_water);
+            }
+        }
+        let mut charging = vec![];
+        for (&site,facility) in &self.specializations.facilities {
+            if facility.operation=="charging_station" && facility.active && self.sites[site].condition>=50 {
+                let stored=facility.stock.get(&crate::specialized::Resource::Charge).copied().unwrap_or(0);
+                let requested=120u64.saturating_sub(stored).min(16) as u32;
+                if requested>0 {
+                    let baseline=power[site];
+                    power[site]=baseline.saturating_add(requested);
+                    charging.push((site,baseline,requested));
+                }
+            }
+        }
+        let batteries: Vec<_> = self.specializations.facilities.iter()
+            .filter(|(_, f)| f.operation == "battery")
+            .map(|(&site, facility)| (site, facility.active && self.sites[site].condition >= 50))
+            .collect();
+        self.utilities.solve_demands_with_batteries(&topology, &power, &water, accrue, &batteries);
+        if accrue {
+            for (site,baseline,requested) in charging {
+                let received=self.utilities.coverage[site].power.saturating_sub(baseline).min(requested);
+                let f=self.specializations.facilities.get_mut(&site).unwrap();
+                *f.stock.entry(crate::specialized::Resource::Charge).or_default()+=u64::from(received);
+                f.produced+=u64::from(received);
+            }
+        }
+
     }
 }
 pub fn load(site: &Site) -> (u32, u32) {
@@ -148,6 +196,59 @@ impl Grid {
         }
     }
 
+    /// Charge a battery only with generation and conduit capacity that remain
+    /// after ordinary consumers have been supplied. Stored energy can later
+    /// supply the same physical network during a shortage.
+    fn allocate_batteries(&mut self, topology: &Topology, demand: &[u32], accrue: bool, batteries: &[(usize, bool)]) -> Vec<u32> {
+        if batteries.is_empty() {
+            return self.allocate_topology(topology, demand, accrue);
+        }
+        let mut storage_sources = vec![];
+        for (site, eligible) in batteries {
+            if let Some(index) = self.sources.iter().position(|source| source.site == Some(*site)) {
+                let source = &mut self.sources[index];
+                source.capacity = 0;
+                source.storage_limit = 120;
+                source.open = false;
+                storage_sources.push((index, *site, *eligible));
+            }
+        }
+        let ordinary = self.allocate_topology(topology, demand, false);
+        let all_supplied = ordinary.iter().zip(demand).all(|(a, d)| a == d);
+        if !all_supplied {
+            for &(index, _, eligible) in &storage_sources {
+                self.sources[index].open = eligible;
+            }
+            return self.allocate_topology(topology, demand, accrue);
+        }
+
+        let mut requested = demand.to_vec();
+        if accrue {
+            for &(index, site, eligible) in &storage_sources {
+                let source = &self.sources[index];
+                if eligible {
+                    requested[site] += source.storage_limit.saturating_sub(source.storage).min(20);
+                }
+            }
+        }
+        let mut supplied = self.allocate_topology(topology, &requested, false);
+        // An upstream charging request may compete with a downstream home.
+        // Reject the charge for this interval if any normal load is short.
+        let can_charge = supplied.iter().zip(demand).all(|(a, d)| a >= d);
+        if !can_charge { requested.clone_from_slice(demand); }
+        supplied = self.allocate_topology(topology, &requested, accrue);
+        for &(index, site, eligible) in &storage_sources {
+            let source = &mut self.sources[index];
+            if accrue && eligible {
+                let charge = supplied[site].saturating_sub(demand[site]);
+                source.storage = (source.storage + charge).min(source.storage_limit);
+            }
+            supplied[site] = supplied[site].min(demand[site]);
+            source.open = eligible;
+        }
+        supplied
+    }
+
     // Multi-source breadth-first forest. Each served junction has a path to
     // a source and shares the residual capacity of every edge on that path.
     #[cfg(test)]
@@ -170,7 +271,7 @@ impl Grid {
         let mut source_nodes = BTreeMap::<usize, Vec<usize>>::new();
         for (index, source) in self.sources.iter_mut().enumerate() {
             source.used = 0;
-            if source.open && source.capacity > 0 {
+            if source.open && (source.capacity > 0 || source.storage > 0) {
                 source_nodes.entry(source.node).or_default().push(index);
             }
         }
@@ -440,8 +541,14 @@ impl Utilities {
     }
     pub fn solve_topology(&mut self, topology: &Topology, sites: &[Site], accrue: bool) {
         let (power, water): (Vec<_>, Vec<_>) = sites.iter().map(load).unzip();
-        let p = self.power.allocate_topology(topology, &power, accrue);
-        let w = self.water.allocate_topology(topology, &water, accrue);
+        self.solve_demands(topology, &power, &water, accrue);
+    }
+    fn solve_demands(&mut self, topology: &Topology, power: &[u32], water: &[u32], accrue: bool) {
+        self.solve_demands_with_batteries(topology, power, water, accrue, &[]);
+    }
+    fn solve_demands_with_batteries(&mut self, topology: &Topology, power: &[u32], water: &[u32], accrue: bool, batteries: &[(usize, bool)]) {
+        let p = self.power.allocate_batteries(topology, power, accrue, batteries);
+        let w = self.water.allocate_topology(topology, water, accrue);
         for (id, service) in self.coverage.iter_mut().enumerate() {
             *service = Service {
                 power_demand: power[id],
@@ -556,6 +663,26 @@ impl City {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn battery_charges_only_from_grid_surplus_and_discharges_stored_energy() {
+        let size = 12;
+        let topology = Topology::legacy(size);
+        let mut grid = Grid::default();
+        grid.sources.push(Source { id: 1, site: None, node: 0, capacity: 30, used: 0, storage: 0, storage_limit: 0, open: true });
+        grid.sources.push(Source { id: 2, site: Some(1), node: 0, capacity: 0, used: 0, storage: 0, storage_limit: 120, open: true });
+        let mut demand = vec![0; size * size];
+        demand[0] = 15;
+        let supplied = grid.allocate_batteries(&topology, &demand, true, &[(1, true)]);
+        assert_eq!(supplied[0], 15);
+        assert_eq!(grid.sources[1].storage, 15);
+        grid.sources[0].open = false;
+        let supplied = grid.allocate_batteries(&topology, &demand, true, &[(1, true)]);
+        assert_eq!(supplied[0], 15);
+        assert_eq!(grid.sources[1].storage, 0);
+        let supplied = grid.allocate_batteries(&topology, &demand, true, &[(1, true)]);
+        assert_eq!(supplied[0], 0);
+    }
+
     #[test]
     fn separate_capacity_and_radial_interruptions() {
         let size = 12;

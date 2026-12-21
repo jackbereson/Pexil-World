@@ -1,3 +1,4 @@
+import { exportBackup } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -38,7 +39,7 @@ try {
   await p.selectOption("#kind", "8");
   await p.check("#lock");
   await p.click("#close");
-  const [d] = await Promise.all([p.waitForEvent("download"), p.click("#save")]);
+  const [d] = await Promise.all([p.waitForEvent("download"), exportBackup(p, "save")]);
   const city = JSON.parse(await fs.readFile(await d.path()));
   assert.equal(city.lots.length, 16384);
   assert.ok(city.lots.some((l) => l.locked && l.kind === 8));
@@ -57,7 +58,7 @@ try {
   await p.waitForTimeout(1500);
   const [saved] = await Promise.all([
     p.waitForEvent("download"),
-    p.click("#save"),
+    exportBackup(p, "save"),
   ]);
   const restored = JSON.parse(await fs.readFile(await saved.path()));
   assert.deepEqual(restored.lots, city.lots);

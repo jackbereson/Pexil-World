@@ -750,6 +750,7 @@ export class ConstructionOverlay {
       "access",
       "urban_access",
       "urban_upgrade",
+      "streetscape",
       "transport",
       "corridor",
     ].includes(project.work);
@@ -768,7 +769,7 @@ export class ConstructionOverlay {
       // The roadbed, aggregate and paved section are separate physical stages.
       if (
         roadWork &&
-        (!this.commissioned.has(id) || project.work === "urban_upgrade") &&
+        (!this.commissioned.has(id) || project.work === "urban_upgrade" || project.work === "streetscape") &&
         index <= front
       ) {
         const amount = index < front ? 1 : localProgress;

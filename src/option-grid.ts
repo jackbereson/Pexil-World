@@ -117,16 +117,6 @@ const settings: Record<string, Choices> = {
   utilityNetwork: networks,
   regionCargo: cargo,
   launchCargo: cargo,
-  regionBudget: {
-    150000: choice("treasury", "Small settlement"),
-    250000: choice("treasury", "Standard allocation"),
-    500000: choice("treasury", "Large allocation"),
-  },
-  startingBudget: {
-    250000: choice("treasury", "Limited funds"),
-    500000: choice("treasury", "Standard funds"),
-    1000000: choice("treasury", "More starting funds"),
-  },
   regionSpecies: {
     human: choice("staff", "Human settlers"),
     nymari: choice(
@@ -320,6 +310,7 @@ const serviceSummaries: Record<string, string> = {
   fire: "Emergency response",
   police: "Public safety",
   park: "Recreation and amenities",
+  maintenance: "Building repair crews",
 };
 const plotSummaries = [
   "Residential building",
@@ -543,6 +534,13 @@ export function installOptionGrid(select: HTMLSelectElement) {
   }
 
   function paginate() {
+    if (select.closest("#planningPanel, #regionalPanel, #roadPanel, #edit")) {
+      if (pages.length !== 1 || pages[0] !== cards) {
+        pages = [cards];
+        pageSize = cards.length;
+      }
+      return;
+    }
     const compact = innerWidth <= 760 || innerHeight < 650;
     const defaultLimit =
       select.id === "layoutStyle" ||

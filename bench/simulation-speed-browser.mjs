@@ -1,3 +1,4 @@
+import { setSimulationRate, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 
@@ -60,10 +61,10 @@ try {
   );
 
   for (const speed of [1, 2, 4, 1]) {
-    await page.click(`#speed${speed}`);
+    await setSimulationRate(page, speed);
     assert.equal(
-      await page.locator(`#speed${speed}`).getAttribute("aria-pressed"),
-      "true",
+      await page.locator("#planPause").getAttribute("data-rate"),
+      String(speed),
     );
     const start = await page.evaluate(() => window.populationReports.length);
     await page.waitForFunction(
@@ -106,7 +107,7 @@ try {
   assert(moving.cars, "ambient vehicles move between visual ticks");
   assert(moving.people, "ambient pedestrians move between visual ticks");
 
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.waitForTimeout(250);
   const pausedReport = await page.evaluate(() =>
     window.populationReports.at(-1),
@@ -127,7 +128,7 @@ try {
   const after = await page.evaluate(() => window.populationReports.at(-1));
   if (!after.motionReset)
     assert.equal(after.motionTick, pausedReport.motionTick);
-  assert.match(await page.locator("#planPause").textContent(), /Play/);
+  assert.match(await page.locator("#planPause").textContent(), /Pause/);
   assert.deepEqual(errors, []);
   console.log(
     "PASS separate city and ambient movement speeds, pause and skip day",

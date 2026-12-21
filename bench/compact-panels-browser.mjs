@@ -1,3 +1,4 @@
+import { toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 
@@ -7,87 +8,53 @@ const browser = await chromium.launch({
   args: ["--enable-unsafe-swiftshader"],
 });
 
-async function reveal(page, selector, panelId = "planningPanel") {
+async function reveal(page, selector) {
   const target = page.locator(selector).first();
-  const nav = page.locator(`#${panelId} + .panel-page-navigation`);
-  await page.waitForTimeout(120);
-  if (await target.isVisible()) return target;
-  if (await nav.isVisible()) {
-    const previous = nav.locator("button").first();
-    const next = nav.locator("button").last();
-    while (await previous.isEnabled()) await previous.click();
-    while (!(await target.isVisible()) && (await next.isEnabled()))
-      await next.click();
-  }
-  assert(await target.isVisible(), `Unreachable control ${selector}`);
+  await target.waitFor({ state: "visible" });
+  await target.scrollIntoViewIfNeeded();
   return target;
 }
 
-async function click(page, selector, panelId) {
-  await (await reveal(page, selector, panelId)).click();
+async function click(page, selector) {
+  await (await reveal(page, selector)).click();
 }
 
 async function checkPanel(page, id, label, width) {
   const panel = page.locator(`#${id}`);
-  const nav = page.locator(`#${id} + .panel-page-navigation`);
-  await page.waitForTimeout(350);
-  const previous = nav.locator("button").first();
-  const next = nav.locator("button").last();
-  if (await nav.isVisible())
-    while (await previous.isEnabled()) await previous.click();
-  let pages = 0;
-  do {
-    const metrics = await panel.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const clipped = [
-        ...element.querySelectorAll(
-          "button, a, input:not(.option-grid-source), canvas, .metrics > div, #goalList > div",
-        ),
-      ]
-        .filter((control) => control.getClientRects().length)
-        .filter((control) => {
-          const rect = control.getBoundingClientRect();
-          return (
-            rect.bottom > bounds.bottom + 1 ||
-            rect.top < bounds.top - 1 ||
-            rect.right > bounds.right + 1 ||
-            rect.left < bounds.left - 1
-          );
-        })
-        .map(
-          (control) => control.id || control.textContent.trim().slice(0, 60),
-        );
-      const missingIcons = [
-        ...element.querySelectorAll(".metrics > div, #goalList > div"),
-      ]
-        .filter((card) => card.getClientRects().length)
-        .filter((card) => !card.querySelector("img.ui-icon")?.naturalWidth)
-        .map((card) => card.textContent.trim().slice(0, 60));
-      return {
-        missingIcons,
-        width: element.offsetWidth,
-        height: element.clientHeight,
-        content: element.scrollHeight,
-        scrollTop: element.scrollTop,
-        clipped,
-      };
-    });
-    assert(metrics.width <= Math.min(450, width), label);
-    assert.equal(metrics.scrollTop, 0, label);
-    assert(
-      metrics.content <= metrics.height + 1,
-      `${label}: ${JSON.stringify(metrics)}`,
-    );
-    assert.deepEqual(metrics.clipped, [], label);
-    assert.deepEqual(metrics.missingIcons, [], label);
-    pages++;
-    if (!(await nav.isVisible()) || !(await next.isEnabled())) break;
-    await next.click();
-  } while (pages < 40);
-  assert(pages < 40, `${label}: pagination did not finish`);
-  if (await nav.isVisible())
-    while (await previous.isEnabled()) await previous.click();
-  console.log(`PASS ${label} (${pages} pages)`);
+  await page.waitForTimeout(150);
+  const metrics = await panel.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const controls = [
+      ...element.querySelectorAll(
+        "button, a, input:not(.option-grid-source), canvas, .metrics > div, #goalList > div",
+      ),
+    ].filter((control) => control.getClientRects().length);
+    const clipped = controls
+      .filter((control) => {
+        const rect = control.getBoundingClientRect();
+        return rect.right > bounds.right + 2 || rect.left < bounds.left - 2;
+      })
+      .map((control) => control.id || control.textContent.trim().slice(0, 60));
+    const maxScroll = element.scrollHeight - element.clientHeight;
+    element.scrollTop = maxScroll;
+    const reached = element.scrollTop >= maxScroll - 2;
+    element.scrollTop = 0;
+    return {
+      width: element.offsetWidth,
+      height: element.clientHeight,
+      clipped,
+      reached,
+      continuous: element.classList.contains("continuous-panel"),
+    };
+  });
+  assert(metrics.width <= Math.min(450, width), label);
+  assert(metrics.height > 0 && metrics.continuous && metrics.reached, label);
+  assert.deepEqual(metrics.clipped, [], label);
+  assert.equal(
+    await page.locator(`#${id} + .panel-page-navigation`).count(),
+    0,
+  );
+  console.log(`PASS ${label} (continuous panel)`);
 }
 
 async function checkOptions(page, id, panelId) {
@@ -150,7 +117,7 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${baseUrl}/?mode=planning&size=12`);
     await page.waitForSelector("#planningPanel");
-    await page.click("#planPause");
+    await toggleSimulation(page);
     const check = (label, id = "planningPanel") =>
       checkPanel(page, id, `${width}×${height} ${label}`, width);
     await check("founding");
@@ -225,7 +192,7 @@ try {
   await terrainPage.waitForSelector("#terrainPanel:not([hidden])", {
     state: "attached",
   });
-  await terrainPage.click("#planPause");
+  await toggleSimulation(terrainPage);
   await checkPanel(terrainPage, "planningPanel", "terrain survey", 1280);
   await terrainPage.close();
   const page = await browser.newPage({

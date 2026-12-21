@@ -46,3 +46,7 @@ Repeat measurements with `node bench/urban-performance.mjs`, `node bench/urban-p
 - Canal City uses surveyed water channels and real bridge geometry. Excavating a new canal through existing land would require a separate water-engineering project.
 - Demolition clears vacant residential buildings. Occupied housing, active businesses, civic facilities and protected land require their own relocation/decommissioning mechanics before clearance is possible.
 - Plan geometry remains inside the current world survey. New regional settlements and planet-specific sites use the campaign system.
+
+## PEXI guidance
+
+The managed planning advisor now follows the Layout gallery, detail settings, assessed candidate comparison, district expansion survey and master-plan workflow. It uses the current survey, confirmed district metadata, proposal cost, capacity, blockers and saved reservations. See [PEXI advisor](PEXI_ADVISOR_PLAN.md).

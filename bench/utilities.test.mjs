@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { residents } from "../src/residents.ts";
-import { rectangle } from "../src/planning.ts";
+import { areaLots, rectangle } from "../src/planning.ts";
 
 const view = [44, 44, 900, 900];
 function directive(area, family, target, extra = {}) {
@@ -114,6 +114,8 @@ test("M4: independent network extension, branch interruption stops local product
   );
   assert(city.utilities.coverage[market.site].power > 0);
   assert(city.utilities.coverage[workshop.site].water > 0);
+  const outage = city.world_events.events.find(event => event.kind === "power_shortage" && event.phase === "active");
+  assert(outage && outage.affected > 0 && outage.amount > 0);
   const production = city.logistics.material_produced;
   const report = advance(run, 1);
   assert.equal(
@@ -144,6 +146,9 @@ test("M4: independent network extension, branch interruption stops local product
   city = run.command({ command: "state" });
   assert(city.logistics.material_produced > production);
   assert.deepEqual(restored.command({ command: "state" }), city);
+  if (city.utilities.power.delivered === city.utilities.power.demand) {
+    assert.equal(city.world_events.events.find(event => event.id === outage.id).phase, "resolved");
+  }
   const plan = run.command({
     command: "assess",
     directive: directive(east, "residential", 180, {
@@ -199,7 +204,7 @@ test("M4: independent network extension, branch interruption stops local product
 });
 
 test("M4: waste is collected by actual trucks, treated, recycled, and maintenance repairs buildings", () => {
-  const { run, west } = setup();
+  const { run, west, census } = setup();
   approve(run, directive(west, "residential", 48, { starter_jobs: 32 }));
   advance(run, 10);
   let city = run.command({ command: "state" });
@@ -233,6 +238,90 @@ test("M4: waste is collected by actual trucks, treated, recycled, and maintenanc
   advance(run, 3);
   city = run.command({ command: "state" });
   assert(city.sites[site].condition > before);
+  const nextRepair = run.command({
+    command: "assess",
+    directive: directive(west, "repair", 1),
+  });
+  assert.deepEqual(nextRepair.blockers, []);
+  const damaged = areaLots(west, census.size)
+    .map((id) => city.sites[id])
+    .filter((building) => building.kind >= 0 && building.condition < 100);
+  const worst = Math.min(...damaged.map((building) => building.condition));
+  assert(city.sites[site].condition > worst, "The first repaired building is now healthier than another building");
+  assert.equal(city.sites[nextRepair.projects[0].site].condition, worst,
+    "A follow-up repair must prioritize the most damaged building instead of re-repairing the first parcel");
+});
+
+test("building damage preference restores condition and stops future wear", () => {
+  const size = 12;
+  const area = {
+    id: "repair",
+    name: "Repair district",
+    polygon: rectangle(-250, -150, 0, 200),
+  };
+  const kinds = new Int8Array(size * size).fill(-1);
+  for (const id of areaLots(area, size).slice(0, 10)) kinds[id] = 12;
+  const census = { size, count: 0, seed: 1842, kinds };
+  const run = residents(census);
+  run.command({
+    command: "initialize",
+    id: "damage-preference",
+    founded: true,
+    levels: Array(size * size).fill(1),
+    locks: Array(size * size).fill(false),
+  });
+  advance(run, 24);
+  let city = run.command({ command: "state" });
+  assert(city.sites.some((site) => site.kind >= 0 && site.condition < 80));
+  const { plan } = approve(run, directive(area, "repair", 10));
+  run.setBuildingDamage(false);
+  city = run.command({ command: "state" });
+  assert(city.sites.every((site) => site.kind < 0 || site.condition === 100));
+  assert(city.plans.find((item) => item.id === plan.id).projects.every((project) => project.status === "cancelled"));
+  assert.equal(city.committed, 0);
+  advance(run, 25);
+  city = run.command({ command: "state" });
+  assert(city.sites.every((site) => site.kind < 0 || site.condition === 100));
+  const restored = residents(census, run.snapshot());
+  restored.setBuildingDamage(false);
+  advance(restored, 3);
+  assert(restored.command({ command: "state" }).sites.every((site) => site.kind < 0 || site.condition === 100));
+  restored.setBuildingDamage(true);
+  advance(restored, 2);
+  assert(restored.command({ command: "state" }).sites.some((site) => site.kind >= 0 && site.condition < 100));
+});
+
+test("staffed maintenance center repairs worn homes on connected streets and survives replay", () => {
+  const { run, census, west } = setup();
+  approve(run, directive(west, "residential", 48, { starter_jobs: 32 }));
+  advance(run, 25);
+  const before = run.command({ command: "state" });
+  assert(before.sites.some((site) => site.kind === 0 && site.condition < 90));
+  const { plan } = approve(run, directive(west, "service", 12, {
+    service: "maintenance",
+    levels: 1,
+  }));
+  const project = plan.projects.find((item) => item.work === "maintenance");
+  assert(project);
+  advance(run, 10);
+  const city = run.command({ command: "state" });
+  const facility = city.services.facilities[project.site];
+  assert.equal(facility.kind, "maintenance");
+  assert(facility.staff > 0);
+  assert(facility.staffed_capacity > 0);
+  assert(facility.visits > 0, "Actual attending workers complete repairs");
+  const coverage = run.command({ command: "maintenance_coverage", site: project.site });
+  assert(coverage.length > 0 && coverage.length <= 85);
+  assert(coverage.every((id) =>
+    Math.abs(id % census.size - project.site % census.size) +
+    Math.abs(Math.floor(id / census.size) - Math.floor(project.site / census.size)) <= 6));
+  assert(city.sites.some((site, id) => site.kind === 0 &&
+    before.sites[id].kind === 0 && site.condition > before.sites[id].condition));
+  assert.equal(city.logistics.businesses[project.site], undefined);
+  const restored = residents({ ...census, count: run.inspect(view, false).count }, run.snapshot());
+  advance(restored, 2);
+  advance(run, 2);
+  assert.deepEqual(restored.command({ command: "state" }), run.command({ command: "state" }));
 });
 
 test("M4: configurable two-stop shuttle carries actual residents and resumes passenger queues", () => {
@@ -344,6 +433,25 @@ test("active construction publishes service interruptions and resumes its remain
   assert(
     interrupted.finish > active.find((p) => p.id === interrupted.id).finish,
   );
+  // Fork at full crew occupancy. A utility job must be able to break the
+  // deadlock without cancelling, restarting or charging the homes twice.
+  assert.equal(active.length, city.economy.construction_slots);
+  const fork = residents({ size: 12, count: run.inspect(view, false).count,
+    seed: 1842, kinds: new Int8Array(144).fill(-1) }, run.snapshot());
+  approve(fork, directive(west, "utility", 100, { priority: 5 }));
+  advance(fork, 1);
+  const working = fork.command({ command: "state" });
+  assert.equal(working.plans.at(-1).projects[0].status, "building");
+  advance(fork, 8);
+  const recovered = fork.command({ command: "state" });
+  assert.equal(recovered.plans.at(-1).projects[0].status, "complete");
+  for (const original of active) {
+    const home = recovered.plans[0].projects.find(p => p.id === original.id);
+    assert.equal(home.start, original.start);
+    assert.equal(home.status, "complete");
+    assert.equal(home.reason, null);
+  }
+  assert.equal(recovered.spent, recovered.plans.reduce((sum, plan) => sum + plan.cost, 0));
   for (const segment of branches)
     city = run.command({
       command: "utility_branch",

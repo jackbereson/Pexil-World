@@ -1,6 +1,7 @@
 use crate::{voxel::*, world::Random};
 impl Grid {
     fn tree(&mut self, x: usize, y: usize, h: usize) {
+        if !self.outdoor_planting { return; }
         self.fill(x, y, 1, 1, 1, h, RUST);
         self.disk(x, y, h, 2, 2, 28);
         self.disk(x, y, h + 2, 3, 2, 29);
@@ -141,9 +142,36 @@ impl Grid {
         }
     }
     pub fn build(&mut self, k: i32, f: usize, sx: i32, sy: i32, mut r: Random) {
+        // Explicit legacy catalog choices keep their authored shapes; ordinary
+        // development uses the new age-dependent recipes.
+        let legacy = match k {
+            134 => Some(0), 135 => Some(1), 136 => Some(3), 193 => Some(5),
+            _ => None,
+        };
+        let k = legacy.unwrap_or(k);
         if k == 18 || (k == 11 && sy == -2) {
             self.river(sx, sy, r);
             self.roundabout(sx, sy);
+            return;
+        }
+        if (130..=133).contains(&k) {
+            self.compact_complex(k - 104);
+            return;
+        }
+        if (crate::urban_architecture::FIRST..=crate::urban_architecture::LAST).contains(&k) {
+            crate::urban_architecture::build(self, k, r);
+            self.roundabout(sx, sy);
+            return;
+        }
+        if legacy.is_none() {
+            if let Some(design) = crate::urban_architecture::default_design(k, f, &mut r) {
+                crate::urban_architecture::build(self, design, r);
+                self.roundabout(sx, sy);
+                return;
+            }
+        }
+        if k >= 30 {
+            crate::architecture::build(self, k);
             return;
         }
         if k >= 26 {

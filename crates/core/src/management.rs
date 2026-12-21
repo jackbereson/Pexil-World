@@ -1,7 +1,79 @@
 //! Geographic development commands and deterministic parcel assessment.
 use crate::roads::Network;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::BTreeSet;
+
+// The gameplay preference applies to the entire running simulation instance.
+// It is supplied by the client when a world is opened or restored.
+thread_local! {
+    static BUILDING_DAMAGE_ENABLED: Cell<bool> = const { Cell::new(true) };
+    static PROFILE_RULES: Cell<ProfileRules> = const { Cell::new(ProfileRules {
+        frequency: 1,
+        severity: 1,
+        support: 1,
+        wear: 1,
+        disasters: true,
+        incidents: true,
+        weather: false,
+        event_groups: 0,
+    }) };
+}
+
+#[derive(Clone, Copy)]
+pub struct ProfileRules {
+    pub frequency: u8,
+    pub severity: u8,
+    pub support: u8,
+    pub wear: u8,
+    pub disasters: bool,
+    pub incidents: bool,
+    pub weather: bool,
+    // Remaining event family switches from the saved profile, in catalog order.
+    pub event_groups: u8,
+}
+pub fn profile_rules() -> ProfileRules {
+    PROFILE_RULES.get()
+}
+pub fn set_profile_rules(rules: ProfileRules) {
+    PROFILE_RULES.set(rules);
+}
+impl ProfileRules {
+    pub fn health_events(self) -> bool { self.event_groups & 1 != 0 }
+    pub fn culture_events(self) -> bool { self.event_groups & 2 != 0 }
+    pub fn governance_events(self) -> bool { self.event_groups & 4 != 0 }
+    pub fn economy_events(self) -> bool { self.event_groups & 8 != 0 }
+    pub fn planetary_events(self) -> bool { self.event_groups & 16 != 0 }
+    pub fn damage(self, base: u8) -> u8 {
+        match self.severity {
+            0 => base / 2,
+            2 => base.saturating_add(base / 2),
+            _ => base,
+        }
+    }
+    pub fn daily_wear(self, tick: u32) -> u8 {
+        match self.wear {
+            0 => u8::from((tick / 3600).is_multiple_of(2)),
+            2 => 2,
+            _ => 1,
+        }
+    }
+    pub fn grant(self, base: u64) -> u64 {
+        match self.support {
+            0 => base / 2,
+            2 => base + base / 2,
+            _ => base,
+        }
+    }
+}
+
+pub fn building_damage_enabled() -> bool {
+    BUILDING_DAMAGE_ENABLED.get()
+}
+
+pub fn set_building_damage_enabled(enabled: bool) {
+    BUILDING_DAMAGE_ENABLED.set(enabled);
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Area {
@@ -129,6 +201,7 @@ pub enum Family {
     Spaceport,
     Launch,
     LifeSupport,
+    Streetscape,
 }
 
 fn default_bus_capacity() -> usize {
@@ -162,7 +235,8 @@ impl Directive {
     /// Free placement uses one built-in citywide area and explicit plots.
     /// Encoding it in the existing area keeps versioned binary saves compatible.
     pub fn direct_placement(&self) -> bool {
-        self.area.id == "free-placement" && !self.zone.is_empty()
+        (self.area.id == "free-placement" || self.area.id.starts_with("free-placement/design/"))
+            && !self.zone.is_empty()
     }
 }
 
@@ -196,6 +270,8 @@ pub enum Work {
     UrbanAccess,
     UrbanUpgrade,
     Demolition,
+    Maintenance,
+    Streetscape,
 }
 impl Work {
     pub fn service(self) -> Option<crate::services::ServiceKind> {
@@ -206,6 +282,7 @@ impl Work {
             Self::Fire => Some(ServiceKind::Fire),
             Self::Police => Some(ServiceKind::Police),
             Self::Park => Some(ServiceKind::Park),
+            Self::Maintenance => Some(ServiceKind::Maintenance),
             _ => None,
         }
     }
@@ -259,6 +336,12 @@ pub struct Project {
     pub bus_capacity: usize,
     pub corridor: Option<crate::terrain::Corridor>,
 }
+impl Project {
+    pub(crate) fn material_needed(&self) -> u64 {
+        self.cost.div_ceil(100).saturating_sub(self.material_delivered)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Proposal {
     pub revision: u64,
@@ -334,6 +417,13 @@ pub struct Economy {
     pub next_transaction: u64,
 }
 impl Economy {
+    fn pay_builder(&mut self, tick: u32, payer: &str, contractor: &str, cost: u64) {
+        self.contractors += cost;
+        self.post(tick, payer, contractor, cost);
+    }
+}
+
+impl Economy {
     fn new(treasury: u64) -> Self {
         let employers = 2_000_000;
         Self {
@@ -389,6 +479,13 @@ pub struct City {
     pub terrain: Option<crate::terrain::Terrain>,
     #[serde(skip)]
     pub urban: crate::urban_geometry::UrbanState,
+    #[serde(skip)]
+    pub events: crate::events::Events,
+    // Reattached from the authoritative campaign colony on snapshot load.
+    #[serde(skip)]
+    pub event_world: Option<crate::campaign::World>,
+    #[serde(skip)]
+    pub specializations: crate::specialized::Specializations,
     pub(crate) next: u64,
 }
 // Connect a new local road sketch to the existing or approved surface
@@ -452,6 +549,53 @@ fn connector(
 }
 
 impl City {
+    // Regional infrastructure uses stock on hand and uncommitted city funds.
+    pub(crate) fn fund_infrastructure(&mut self, tick: u32, cost: u64, material: u64, contractor: &str) -> bool {
+        if self.treasury.saturating_sub(self.committed) < cost || self.economy.materials < material {
+            return false;
+        }
+        self.treasury -= cost;
+        self.economy.materials -= material;
+        self.logistics.material_consumed += material;
+        if cost > 0 {
+            self.economy.pay_builder(tick, "treasury", contractor, cost);
+        }
+        self.revision += 1;
+        true
+    }
+}
+
+impl City {
+    pub fn restore_building_condition(&mut self) {
+        let mut changed = false;
+        for site in &mut self.sites {
+            if site.kind >= 0 && site.condition < 100 {
+                site.condition = 100;
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision += 1;
+        }
+        // Release repair orders that can still be cancelled normally. Work with
+        // committed deliveries or construction continues through the scheduler.
+        let repair_plans: Vec<_> = self
+            .plans
+            .iter()
+            .filter(|plan| {
+                plan.directive.family == Family::Repair
+                    && plan.projects.iter().all(|project| {
+                        matches!(project.status, Status::Queued | Status::Blocked)
+                            && project.material_delivered == 0
+                    })
+            })
+            .map(|plan| plan.id)
+            .collect();
+        for id in repair_plans {
+            let _ = self.cancel(id);
+        }
+    }
+
     pub fn new(
         id: String,
         founded: bool,
@@ -483,7 +627,8 @@ impl City {
             .collect();
         let utilities = crate::utilities::Utilities::new(kinds.len().isqrt(), &sites, founded);
         let strategy = crate::strategy::Strategy::new();
-        let mut economy = Economy::new(if founded { 500_000 } else { 0 });
+        let treasury = if founded { 2_000_000_000 } else { 0 };
+        let mut economy = Economy::new(treasury);
         economy.initial_total += (strategy.bank + strategy.grant_fund) as i64;
         Ok(Self {
             name: if founded {
@@ -498,7 +643,7 @@ impl City {
             id,
             founded,
             greenfield: !founded,
-            treasury: if founded { 500_000 } else { 0 },
+            treasury,
             committed: 0,
             spent: 0,
             revision: 0,
@@ -512,6 +657,9 @@ impl City {
             strategy,
             terrain: None,
             urban: crate::urban_geometry::UrbanState::default(),
+            events: crate::events::Events::default(),
+            event_world: None,
+            specializations: crate::specialized::Specializations::default(),
             logistics: crate::logistics::Logistics::new(),
             next: 1,
         })
@@ -527,7 +675,7 @@ impl City {
         if self.founded {
             return Err("Settlement already established".into());
         }
-        if name.trim().is_empty() || name.len() > 100 || !(100_000..=2_000_000).contains(&budget) {
+        if name.trim().is_empty() || name.len() > 100 || !(100_000..=10_000_000_000).contains(&budget) {
             return Err("Choose a settlement name and founding budget".into());
         }
         area.lots(size)?;
@@ -556,10 +704,14 @@ impl City {
         Ok(())
     }
     pub fn flood(&mut self, area: &Area, size: usize) -> Result<(), String> {
+        if !profile_rules().disasters {
+            return Err("Natural disasters are disabled for this profile".into());
+        }
         if !self.founded {
             return Err("Establish a settlement first".into());
         }
         let sites = area.lots(size)?;
+        let protected = self.flood_protection(size);
         let terrain = self
             .terrain
             .as_mut()
@@ -571,10 +723,12 @@ impl City {
             return Err("Complete outstanding flood recovery before another event".into());
         }
         for id in sites {
-            if terrain.cells[id].floodplain {
+            if terrain.cells[id].floodplain && !protected.contains(&id) {
                 terrain.flooded.insert(id);
-                if self.sites[id].kind >= 0 {
-                    self.sites[id].condition = self.sites[id].condition.saturating_sub(40);
+                if self.sites[id].kind >= 0 && building_damage_enabled() {
+                    self.sites[id].condition = self.sites[id]
+                        .condition
+                        .saturating_sub(profile_rules().damage(40));
                 }
             }
         }
@@ -664,6 +818,9 @@ impl City {
         if !self.founded {
             return Err("Establish a settlement first".into());
         }
+        if directive.family == Family::Streetscape {
+            return self.assess_streetscape(directive, size, tick);
+        }
         if !(1..=100_000).contains(&directive.target)
             || directive.starter_jobs > 100_000
             || !(1..=self.strategy.max_levels()).contains(&directive.levels)
@@ -680,8 +837,9 @@ impl City {
                 "Reach Town progression before planning advanced research or a launch pad".into(),
             );
         }
+        let architecture = crate::architecture::design_id(&directive, self.strategy.stage, size)?;
         if directive.direct_placement()
-            && (!matches!(
+            && ((!matches!(
                 directive.family,
                 Family::Residential
                     | Family::Employment
@@ -692,7 +850,8 @@ impl City {
                     | Family::Research
                     | Family::Spaceport
                     | Family::LifeSupport
-            ) || directive.zone.is_empty()
+            ) && !(architecture.is_some() && directive.family == Family::Utility))
+                || directive.zone.is_empty()
                 || !directive.roads.is_empty()
                 || directive.starter_jobs != 0
                 || directive.reserve_service
@@ -701,8 +860,10 @@ impl City {
             return Err("Direct placement requires the exact vacant building plots".into());
         }
         let area = directive.area.lots(size)?;
-        if let Some(proposal) = crate::urban_design::utility_proposal(self, &directive, tick) {
-            return Ok(proposal);
+        if !directive.direct_placement() {
+            if let Some(proposal) = crate::urban_design::utility_proposal(self, &directive, tick) {
+                return Ok(proposal);
+            }
         }
         let valid_zone = directive.zone.iter().all(|id| area.contains(id));
         if !valid_zone {
@@ -1194,16 +1355,25 @@ impl City {
                 Some(crate::utilities::Utility::Water) => Work::Water,
                 None => Work::Utilities,
             };
-            if roads.is_empty() {
+            let source = if architecture.is_some() {
+                candidates.first().copied()
+            } else {
+                None
+            };
+            if architecture.is_some() && source.is_none() {
+                proposal
+                    .blockers
+                    .push("Select a vacant utility source parcel".into());
+            } else if architecture.is_none() && roads.is_empty() {
                 proposal.blockers.push("Select a utility corridor".into());
             }
             let cost = 4000 + roads.len() as u64 * 500 + u64::from(directive.target) * 40;
             add(
                 work,
-                None,
+                source,
                 roads.clone(),
                 0,
-                None,
+                source.map(|_| 6),
                 1,
                 directive.target,
                 cost,
@@ -1244,7 +1414,7 @@ impl City {
                 proposal.blockers.push("No useful connected pair of stops. Select road alignments connecting a residential and job site".into());
             }
         } else if directive.family == Family::Repair {
-            let damaged: Vec<_> = area
+            let mut damaged: Vec<_> = area
                 .iter()
                 .copied()
                 .filter(|&site| {
@@ -1256,8 +1426,11 @@ impl City {
                                 && !matches!(p.status, Status::Complete | Status::Cancelled)
                         })
                 })
-                .take(directive.target as usize)
                 .collect();
+            // Repair the worst condition first. A recently serviced building
+            // can wear again before other repairs finish.
+            damaged.sort_unstable_by_key(|&site| (self.sites[site].condition, site));
+            damaged.truncate(directive.target as usize);
             if damaged.is_empty() {
                 proposal
                     .blockers
@@ -1509,6 +1682,7 @@ impl City {
                     crate::services::ServiceKind::Fire => (Work::Fire, 7),
                     crate::services::ServiceKind::Police => (Work::Police, 12),
                     crate::services::ServiceKind::Park => (Work::Park, 9),
+                    crate::services::ServiceKind::Maintenance => (Work::Maintenance, 10),
                 },
                 _ => (Work::Employment, 1),
             };
@@ -1522,7 +1696,8 @@ impl City {
                 service_jobs: 0,
             };
             let capacity = if directive.family == Family::Service {
-                directive.target.min(work.service().unwrap().max_capacity())
+                let count = architecture.map_or(1, crate::architecture::parcel_count) as u32;
+                (directive.target / count).min(work.service().unwrap().max_capacity())
             } else if directive.family == Family::Waste {
                 directive.target
             } else {
@@ -1682,14 +1857,15 @@ impl City {
     ) -> u64 {
         self.committed += updated.cost;
         self.next += updated.projects.len() as u64;
-        if let Some(area) = self
-            .areas
-            .iter_mut()
-            .find(|a| a.id == updated.directive.area.id)
-        {
-            *area = updated.directive.area.clone();
+        let mut area = updated.directive.area.clone();
+        if area.id.starts_with("free-placement/design/") {
+            area.id = "free-placement".into();
+            area.name = "Entire city".into();
+        }
+        if let Some(existing) = self.areas.iter_mut().find(|a| a.id == area.id) {
+            *existing = area;
         } else {
-            self.areas.push(updated.directive.area.clone());
+            self.areas.push(area);
         }
         if let Some(id) = updated.reserve {
             self.sites[id].locked = true;
@@ -2009,7 +2185,7 @@ impl City {
                     }
                 }
                 if let Some(terrain) = &mut self.terrain {
-                    if let Some(corridor) = &project.corridor {
+                    if let Some(corridor) = project.corridor.as_ref().filter(|_| project.work != Work::Streetscape) {
                         for &id in &corridor.reserved {
                             self.sites[id].locked = true;
                         }
@@ -2033,14 +2209,14 @@ impl City {
                             if self.urban.closed.remove(&road) {
                                 self.urban.revision += 1;
                             }
-                            for (damage, grid) in [
-                                (&mut terrain.damaged_power, &mut self.utilities.power),
-                                (&mut terrain.damaged_water, &mut self.utilities.water),
+                            for (damage, grid, utility) in [
+                                (&mut terrain.damaged_power, &mut self.utilities.power, crate::utilities::Utility::Power),
+                                (&mut terrain.damaged_water, &mut self.utilities.water, crate::utilities::Utility::Water),
                             ] {
                                 if damage.remove(&road) {
                                     if let Some(branch) = grid.conduits.get_mut(&road) {
                                         branch.condition = 100;
-                                        branch.open = true;
+                                        branch.open = !self.events.manual_branch_closed(utility, road);
                                     }
                                 }
                             }
@@ -2112,19 +2288,24 @@ impl City {
             }
         }
         if changed {
+            self.sync_specializations();
             self.solve_utilities(size, false);
         }
         let serviceable = self.serviceable_projects(size);
-        let running = self
-            .plans
-            .iter()
-            .flat_map(|p| &p.projects)
-            .filter(|p| {
-                p.status == Status::Building
-                    && p.reason.as_deref() != Some("Flood recovery required")
-            })
-            .count();
+        let mut running = 0;
+        let mut interrupted = false;
+        for p in self.plans.iter().flat_map(|p| &p.projects) {
+            if p.status != Status::Building || p.reason.as_deref() == Some("Flood recovery required")
+            {
+                continue;
+            }
+            running += 1;
+            interrupted |= p.reason.as_deref() == Some("Power or water service interrupted");
+        }
         let mut free = self.economy.construction_slots.saturating_sub(running);
+        // A utility outage can suspend every crew. Lend one idle crew to
+        // restoration only, leaving the paid projects and their timers intact.
+        let mut can_restore = interrupted && running <= self.economy.construction_slots;
         let mut candidates = vec![];
         for (plan_idx, plan) in self.plans.iter().enumerate() {
             for (project_idx, project) in plan.projects.iter().enumerate() {
@@ -2149,7 +2330,15 @@ impl City {
         candidates.sort_unstable();
         for (_, _, plan, project) in candidates {
             if free == 0 {
-                break;
+                if !can_restore {
+                    break;
+                }
+                if !matches!(
+                    self.plans[plan].projects[project].work,
+                    Work::Power | Work::Water | Work::Utilities | Work::Recovery
+                ) {
+                    continue;
+                }
             }
             let directly_placed = self.plans[plan].directive.direct_placement();
             let project = &mut self.plans[plan].projects[project];
@@ -2227,14 +2416,16 @@ impl City {
                 self.spent += remaining_cost;
                 "treasury"
             };
-            self.economy.contractors += remaining_cost;
-            self.economy
-                .post(tick, payer, "contractors", remaining_cost);
+            self.economy.pay_builder(tick, payer, "contractors", remaining_cost);
             project.status = Status::Building;
             project.reason = None;
             project.start = Some(tick);
             project.finish = Some(tick.saturating_add(project.duration));
-            free -= 1;
+            if free == 0 {
+                can_restore = false;
+            } else {
+                free -= 1;
+            }
             changed = true;
         }
         if changed {
@@ -2267,8 +2458,12 @@ impl City {
             "id": self.id, "name": self.name, "founded": self.founded, "greenfield": self.greenfield,
             "treasury": self.treasury, "committed": self.committed, "spent": self.spent, "revision": self.revision,
             "sites": self.sites, "areas": self.areas, "plans": self.plans, "serviced": self.serviced,
+            "construction_shortfall": self.construction_shortfall(),
+            "clearance": self.natural_clearance(),
+            "streetscape": self.streetscape_report(),
+            "maintenance_radius": crate::services::MAINTENANCE_RADIUS,
             "utility_available": self.utility_available, "road_modes": self.road_modes,
-            "utilities": self.utilities, "buses": self.buses, "services":self.services, "strategy":self.strategy, "terrain":self.terrain, "urban":self.urban,
+            "utilities": self.utilities, "buses": self.buses, "services":self.services, "strategy":self.strategy, "terrain":self.terrain, "urban":self.urban, "world_events":self.event_report(), "specializations": self.specialty_report(),
             "economy": {"materials":self.economy.materials,"construction_slots":self.economy.construction_slots,"contractors":self.economy.contractors},
             "logistics":{"businesses":self.logistics.businesses,"shipments":shipments,
                 "raw":self.logistics.raw,"external_goods":self.logistics.external_goods,
@@ -2554,7 +2749,19 @@ pub enum Command {
     Flood {
         area: Area,
     },
+    EventState,
+    EventScheduleFlood {
+        area: Area,
+        delay: u32,
+    },
+    EventCancelForecast,
+    EventAutomaticFloods {
+        enabled: bool,
+    },
     State,
     UiState,
+    MaintenanceCoverage {
+        site: usize,
+    },
     Summary,
 }

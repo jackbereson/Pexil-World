@@ -9,18 +9,20 @@
   <body>
     <canvas id="world"></canvas>
     <header class="panel">
-      <svg width="42" height="38" viewBox="0 0 42 38" fill="#ff8853">
+      <svg width="42" height="38" viewBox="0 0 42 38" fill="var(--accent)">
         <path
           d="M1 35V18H5V14H13V33H16V7H20V2H23V7H27V33H30V19H34V13H38V19H41V35Z"
         />
         <path
-          stroke="#22202a"
+          stroke="var(--ui-panel)"
           stroke-width="4"
           stroke-dasharray="3 3"
           d="M8 20v13M21 11v22M35 22v11"
         />
       </svg>
-      <div><b>PIXEL CITY</b><small>MARS COLONY</small></div>
+      <div id="sandboxTitle">
+        <button class="game-menu-trigger" type="button" data-open-game-menu title="Main menu"><b>TERRA - SANDBOX</b></button>
+      </div>
     </header>
     <section class="panel" id="rail">
       <button
@@ -79,34 +81,7 @@
       </div>
     </aside>
     <nav class="panel">
-      <button id="undo" title="Undo">
-        <img
-          class="ui-icon"
-          src="/ui-icons/undo-2.png"
-          alt=""
-          width="24"
-          height="24"
-        />
-      </button>
-      <button id="open" title="Load project">
-        <img
-          class="ui-icon"
-          src="/ui-icons/folder-open.png"
-          alt=""
-          width="24"
-          height="24"
-        /></button
-      ><input hidden type="file" id="file" accept=".json" />
-      <button id="save" title="Save project">
-        <img
-          class="ui-icon"
-          src="/ui-icons/save.png"
-          alt=""
-          width="24"
-          height="24"
-        />
-      </button>
-      <button id="saveSimulation" title="Save full simulation">State</button>
+      <input hidden type="file" id="file" accept=".json" />
       <button id="hide" title="Hide controls (H)">
         <img
           class="ui-icon"
@@ -129,7 +104,7 @@
     <section id="tools" class="panel">
       <label class="seed"
         ><small>CITY SEED</small
-        ><input type="number" id="seed" min="0" max="999999999" value="1842"
+        ><input type="range" id="seed" min="0" max="999999999" value="1842"
       /></label>
       <button id="dice" title="Random seed">
         <img
@@ -154,6 +129,15 @@
         <img
           class="ui-icon"
           src="/ui-icons/sliders-horizontal.png"
+          alt=""
+          width="24"
+          height="24"
+        />
+      </button>
+      <button id="undo" title="Undo">
+        <img
+          class="ui-icon"
+          src="/ui-icons/undo-2.png"
           alt=""
           width="24"
           height="24"
@@ -253,6 +237,10 @@
           >Height limit <output id="limitText"></output
           ><input id="limit" type="range" min="1" max="7"
         /></label>
+        <label>Building era<select id="sandboxEra" data-native-select>
+          <option value="">Original futuristic city</option>
+          <option>Settlement</option><option>Town</option><option>City</option><option>Metropolis</option>
+        </select></label>
         <div id="sandboxLayoutControls">
           <h3>Urban layout</h3>
           <label
@@ -312,19 +300,21 @@
       >Plan a settlement →</a
     >
     <div id="planningBar" hidden>
-      <strong>PEXIL WORLD</strong><span id="cityTitle">UNDEVELOPED WORLD</span>
-      <output id="calendar">Year 1 · Day 1</output
-      ><output id="clockTime" title="Simulation time">00:00</output
-      ><output id="cityResidents">0 residents</output
-      ><output id="cityTreasury" hidden
-        ><img
-          class="ui-icon"
-          src="/ui-icons/treasury.png"
-          alt=""
-          width="24"
-          height="24" /><span id="cityTreasuryText"></span
-      ></output>
-      <button id="planPause" aria-label="Play or pause simulation">
+      <button class="game-menu-trigger" id="locationMenu" type="button" data-open-game-menu title="Main menu"><strong id="worldTitle">TERRA</strong><span class="location-separator" aria-hidden="true">-</span><span id="cityTitle">UNDEVELOPED REGION</span></button>
+      <output id="autosaveStatus" hidden aria-live="polite" aria-label="Autosave" aria-describedby="autosaveTooltip" tabindex="0">
+        <img class="ui-icon" src="/ui-icons/save.png" alt="" width="24" height="24" />
+        <span id="autosaveTooltip" role="tooltip">
+          <span id="autosaveState"></span>
+          <span>Last saved <time id="autosaveTime" hidden></time><span id="autosaveNever">—</span></span>
+        </span>
+      </output>
+      <div class="hud-status-group">
+        <output id="calendar" class="hud-status" title="Calendar"><img class="ui-icon" src="/ui-icons/calendar.png" alt="" width="24" height="24" /><span class="hud-date"><span class="hud-accessible">Year </span><span id="calendarYear">1</span> · <span class="hud-accessible">Day </span><span id="calendarDay">1</span></span></output>
+        <output id="clockTime" class="hud-status" title="Simulation time"><img class="ui-icon" src="/ui-icons/clock.png" alt="" width="24" height="24" /><span id="clockTimeValue">00:00</span></output>
+        <output id="cityResidents" class="hud-status" title="Residents"><img class="ui-icon" src="/ui-icons/staff.png" alt="" width="24" height="24" /><span id="cityResidentsValue">0</span><span class="hud-accessible"> residents</span></output>
+        <output id="cityTreasury" class="hud-status" title="Treasury"><img class="ui-icon" src="/ui-icons/treasury.png" alt="" width="24" height="24" /><span id="cityTreasuryText">0</span><span class="hud-accessible"> credits</span></output>
+      </div>
+      <button id="planPause" aria-label="Change simulation speed" data-rate="1">
         <img
           class="ui-icon"
           id="planPauseIcon"
@@ -332,12 +322,9 @@
           alt=""
           width="24"
           height="24"
-        /><span id="planPauseText">Pause</span>
+        /><span id="planPauseText">1×</span>
       </button>
-      <button id="speed1" aria-pressed="true">1×</button
-      ><button id="speed2" aria-pressed="false">2×</button
-      ><button id="speed4" aria-pressed="false">4×</button
-      ><button id="nextDay" title="Optional: skip ahead one simulation day">
+      <button id="nextDay" title="Optional: skip ahead one simulation day">
         <img
           class="ui-icon"
           src="/ui-icons/skip-day.png"
@@ -345,33 +332,6 @@
           width="24"
           height="24"
         /><span id="nextDayText">Skip day</span>
-      </button>
-      <button id="planSave" title="Save managed city">
-        <img
-          class="ui-icon"
-          src="/ui-icons/save.png"
-          alt=""
-          width="24"
-          height="24"
-        /><span>Save</span>
-      </button>
-      <button id="planLoad" title="Load managed city">
-        <img
-          class="ui-icon"
-          src="/ui-icons/folder-open.png"
-          alt=""
-          width="24"
-          height="24"
-        /><span>Load</span>
-      </button>
-      <button id="planUndo" title="Undo changes">
-        <img
-          class="ui-icon"
-          src="/ui-icons/undo-2.png"
-          alt=""
-          width="24"
-          height="24"
-        /><span>Undo</span>
       </button>
       <button id="regionTool" hidden>
         <img
@@ -423,7 +383,7 @@
         class="tool-group"
         role="group"
         aria-label="Map tools"
-        style="--tool-color: #75d8d1"
+        style="--tool-color: var(--ui-tool-map)"
       >
         <button
           class="category-toggle"
@@ -447,7 +407,7 @@
         class="tool-group"
         role="group"
         aria-label="Zoning tools"
-        style="--tool-color: #9ddd9d"
+        style="--tool-color: var(--ui-tool-zoning)"
         hidden
       >
         <button
@@ -472,7 +432,7 @@
         class="tool-group"
         role="group"
         aria-label="Transport tools"
-        style="--tool-color: #dca1cb"
+        style="--tool-color: var(--ui-tool-transport)"
         hidden
       >
         <button
@@ -497,7 +457,7 @@
         class="tool-group"
         role="group"
         aria-label="Utilities tools"
-        style="--tool-color: #f3ce75"
+        style="--tool-color: var(--ui-tool-utilities)"
         hidden
       >
         <button
@@ -522,7 +482,7 @@
         class="tool-group"
         role="group"
         aria-label="Services tools"
-        style="--tool-color: #f4ae83"
+        style="--tool-color: var(--ui-tool-services)"
         hidden
       >
         <button
@@ -547,7 +507,7 @@
         class="tool-group"
         role="group"
         aria-label="Safety tools"
-        style="--tool-color: #ed9988"
+        style="--tool-color: var(--ui-tool-safety)"
         hidden
       >
         <button
@@ -567,12 +527,17 @@
           /><span>Safety</span><b aria-hidden="true">⌃</b>
         </button>
       </div>
+      <div id="architectureToolGroup" class="tool-group" role="group" aria-label="Building catalog" style="--tool-color: var(--ui-tool-buildings)" hidden>
+        <button class="category-toggle" id="architectureToolGroupToggle" aria-expanded="false" aria-pressed="false" aria-controls="planningPanel" data-catalog="architectureToolGroupPalette">
+          <img class="ui-icon" src="/ui-icons/construction.png" alt="" width="24" height="24" /><span>Buildings</span><b aria-hidden="true">⌃</b>
+        </button>
+      </div>
       <div
         id="manageToolGroup"
         class="tool-group"
         role="group"
         aria-label="Manage tools"
-        style="--tool-color: #c0b7ef"
+        style="--tool-color: var(--ui-tool-manage)"
         hidden
       >
         <button
@@ -592,9 +557,26 @@
           /><span>Manage</span><b aria-hidden="true">⌃</b>
         </button>
       </div>
+      <div class="tool-group" role="group" aria-label="History">
+      <button id="planUndo" class="category-toggle" title="Undo changes" disabled>
+        <img
+          class="ui-icon"
+          src="/ui-icons/undo-2.png"
+          alt=""
+          width="24"
+          height="24"
+        /><span>Undo</span>
+      </button>
+      </div>
     </section>
     <div id="placementLegend" hidden>
       <span><i></i> Available</span><span><i></i> Blocked</span>
+      <span id="maintenancePreviewLegend" hidden><i></i> Maintenance range</span>
+    </div>
+    <div id="maintenanceRangeLegend" hidden>
+      <strong id="maintenanceRangeTitle"></strong>
+      <span><i></i> Maximum range</span>
+      <span><i></i> Road-connected plots</span>
     </div>
     <div id="placementCursor" hidden>
       <strong id="placementCursorTitle"></strong
@@ -617,28 +599,80 @@
     <canvas
       id="regionalCanvas"
       hidden
-      aria-label="Regional settlement map"
+      aria-label="Universal Map"
     ></canvas>
-    <aside id="regionalPanel" hidden>
-      <small>CAMPAIGN</small>
-      <h2 id="regionTitle">Regional planning</h2>
-      <p id="campaignOverview"></p>
-      <div class="area-tools">
-        <button id="regionScale">Region</button
-        ><button id="planetScale">Planet</button>
+    <div id="universalLabels" hidden aria-label="Map destinations"></div>
+    <div id="universalNavigation" role="navigation" hidden aria-label="Universal Map levels">
+      <div class="universal-levels tool-group">
+        <button data-map-level="city"><img class="ui-icon" src="/ui-icons/city.png" alt=""><span>City</span></button>
+        <button id="regionScale" data-map-level="region"><img class="ui-icon" src="/ui-icons/region.png" alt=""><span>Region</span></button>
+        <button id="planetScale" data-map-level="planet"><img class="ui-icon" src="/ui-icons/map.png" alt=""><span>Planet</span></button>
+        <button data-map-level="system"><img class="ui-icon" src="/ui-icons/sun.png" alt=""><span>Star System</span></button>
+        <button data-map-level="sector"><img class="ui-icon" src="/ui-icons/network.png" alt=""><span>Current Sector</span></button>
+        <button data-map-level="sectors"><img class="ui-icon" src="/ui-icons/layers.png" alt=""><span>Sector Map</span></button>
+        <button data-map-level="galaxy"><img class="ui-icon" src="/ui-icons/scan.png" alt=""><span>Galaxy</span></button>
       </div>
+    </div>
+    <aside id="regionalPanel" hidden aria-labelledby="universalLevel">
+      <div class="map-heading">
+        <h2 id="universalLevel">Region overview</h2>
+        <button id="mapCollapse" aria-controls="mapContent" aria-expanded="true" aria-label="Toggle map overview">−</button>
+      </div>
+      <div id="mapContent">
+      <div class="map-selection">
+        <small id="regionContext"></small>
+        <h2 id="regionTitle"></h2>
+        <div id="regionStatus" role="status"></div>
+        <div id="galaxyLayers" hidden>
+          <div id="galaxyModes" role="group" aria-label="Galaxy overlay"></div>
+          <div id="galaxyReadout" role="status"></div>
+          <div id="fleetPanel" hidden>
+            <div id="fleetLegend"></div>
+            <div id="fleetTarget">
+              <button id="sectorPrev" aria-label="Previous sector">‹</button>
+              <span id="frontierSummary"></span>
+              <button id="sectorNext" aria-label="Next sector">›</button>
+            </div>
+            <div id="fleetRows"></div>
+            <div id="fleetHint"></div>
+          </div>
+        </div>
+        <button id="mapDrill" class="primary" hidden></button>
+        <button id="regionEnter" class="primary" hidden>Open settlement map</button>
+        <div id="celestialTools" hidden>
+          <button id="celestialPreview">Preview motion</button>
+          <button id="celestialRelated" hidden></button>
+        </div>
+      </div>
+      <div class="area-tools">
+        <button id="universalBack"><img class="ui-icon" src="/ui-icons/undo-2.png" alt="">Back</button>
+        <button id="regionReturn"><img class="ui-icon" src="/ui-icons/home.png" alt=""><span id="universalHome">Home city</span></button>
+      </div>
+      <details id="mapBrowse">
+        <summary>Browse destinations</summary>
+        <label>Celestial objects<select id="celestialPicker" data-native-select>
+          <option value="">Select an object</option>
+        </select></label>
+        <label>Browse planets<select id="browsePlanet" data-native-select></select></label>
+      </details>
+      <div id="localActions">
+      <p id="campaignOverview"></p>
       <label>Location<select id="regionLocation"></select></label>
-      <div id="regionSummary" class="metrics"></div>
+      <details id="settlementStats">
+        <summary>Settlement statistics</summary>
+        <div id="regionSummary" class="metrics"></div>
+      </details>
       <section id="regionFounding" hidden>
         <h3>Designate settlement</h3>
         <label>Settlement name<input id="regionName" maxlength="100" /></label>
         <label
-          >Founding allocation<select id="regionBudget">
-            <option value="150000">150,000</option>
-            <option value="250000" selected>250,000</option>
-            <option value="500000">500,000</option>
-          </select></label
-        >
+          >Founding allocation<input
+            id="regionBudget"
+            type="range"
+            min="150000"
+            max="500000"
+            value="250000"
+        /></label>
         <label id="regionSpeciesField" hidden
           >Residents<select id="regionSpecies">
             <option value="human">Human</option>
@@ -659,7 +693,6 @@
         </button>
       </section>
       <section id="regionCity" hidden>
-        <button id="regionEnter" class="primary">Open settlement map</button>
         <button id="regionConnect">Commission regional corridor</button>
         <p id="regionRouteStatus"></p>
         <section id="regionTrade" hidden>
@@ -680,7 +713,7 @@
           <label
             >Quantity<input
               id="regionQuantity"
-              type="number"
+              type="range"
               min="1"
               max="160"
               value="40"
@@ -688,10 +721,11 @@
           <button id="regionShip">Authorize shipment</button>
         </section>
       </section>
-      <h3>Regional shipments</h3>
+      <button id="regionDetails" aria-expanded="false">More actions</button>
+      <h3 id="regionShipmentsTitle">Regional shipments</h3>
       <div id="regionDeliveries"></div>
-      <section id="spaceProgram">
-        <h3>Space program</h3>
+      <details id="spaceProgram">
+        <summary>Space program</summary>
         <div id="spaceStats" class="metrics"></div>
         <div class="area-tools">
           <button id="planResearch">Research lab</button
@@ -717,7 +751,7 @@
         <label
           >Orbital cargo units<input
             id="launchPayload"
-            type="number"
+            type="range"
             min="1"
             max="100"
             value="20"
@@ -726,8 +760,9 @@
           Authorize orbital mission
         </button>
         <div id="missionList"></div>
-      </section>
-      <button id="regionReturn">Return to current city</button>
+      </details>
+      </div>
+      </div>
     </aside>
     <div id="placeLabels" hidden></div>
     <div id="buildingStatusLabels" aria-label="Building problems" hidden>
@@ -739,8 +774,50 @@
           <small id="activeCategoryLabel">CITY TOOLS</small>
           <h2 id="activeCategoryTitle">District</h2>
         </div>
+        <button id="overviewHome" title="City overview" hidden>Overview</button>
         <button id="categoryBack" hidden>‹ Tools</button>
       </div>
+      <section id="proposalReview" hidden>
+        <small id="reviewCategory">CONSTRUCTION REVIEW</small>
+        <div class="review-heading"><img id="reviewImage" alt="" hidden /><h3 id="reviewTitle">Review plan</h3></div>
+        <p id="reviewReady"></p>
+        <div id="layoutAlternatives" hidden></div>
+        <div id="proposalNumbers" class="metrics"></div>
+        <div id="proposalBlockers"></div>
+        <div id="masterPlanActions" hidden>
+          <label
+            ><input id="reserveFutureLand" type="checkbox" /> Reserve future
+            road and public-space land</label
+          >
+          <button id="saveMasterPlan">Save as future master plan</button>
+        </div>
+        <div class="area-tools">
+          <button id="reviseProposal">Revise</button
+          ><button id="approveProposal" class="primary">Approve plan</button>
+        </div>
+        <details id="reviewProjectDetails"><summary>Construction details</summary><p id="proposalNotes" hidden></p><ol id="proposalProjects"></ol></details>
+      </section>
+      <section id="cityOverview" hidden>
+        <h3>Quick build</h3>
+        <div id="quickBuild" class="quick-build-grid" aria-label="Quick construction">
+          <button data-quick-family="residential"><img src="/ui-icons/home.png" alt="" />Homes</button>
+          <button data-quick-family="employment"><img src="/ui-icons/jobs.png" alt="" />Jobs</button>
+          <button data-quick-family="industry"><img src="/ui-icons/factory.png" alt="" />Industry</button>
+          <button data-quick-family="transport"><img src="/ui-icons/road.png" alt="" />Roads</button>
+          <button data-quick-family="utility"><img src="/ui-icons/utilities.png" alt="" />Utilities</button>
+          <button id="quickServices"><img src="/ui-icons/services.png" alt="" />Services</button>
+        </div>
+        <div id="cityNeeds">
+          <h3>Current needs</h3>
+          <div id="cityNeedActions"></div>
+        </div>
+        <div class="overview-shortcuts">
+          <button id="overviewPlans"><img src="/ui-icons/construction.png" alt="" />Plans</button>
+          <button id="overviewFinance"><img src="/ui-icons/finance.png" alt="" />Budget</button>
+          <button id="overviewLayers"><img src="/ui-icons/map.png" alt="" />Layers</button>
+        </div>
+        <button id="overviewAdvanced" class="secondary-action">Advanced planning →</button>
+      </section>
       <div id="firstCityGuide" hidden>
         <div id="guideSteps" aria-label="Settlement progress">
           <span>Found</span><span>Plan</span><span>Build</span><span>Live</span>
@@ -1004,6 +1081,10 @@
               ><small>Mark the road alignment on the map</small></span
             >
           </button>
+          <button id="paletteStreetscape">
+            <img class="ui-icon" src="/ui-icons/road.png" alt="" width="24" height="24" />
+            <span class="tool-copy"><strong>Street finishes</strong><small>Pavement, sidewalks and landscaped frontage</small></span>
+          </button>
           <button id="planRoads">
             <img
               class="ui-icon"
@@ -1158,6 +1239,10 @@
           </button>
         </div>
         <div class="tool-group-buttons" id="safetyToolGroupPalette" hidden>
+          <button id="paletteMaintenance" class="template-tool">
+            <img src="/build-templates/warehouse.webp" alt="" width="64" height="48" />
+            <span class="tool-copy"><strong>Maintenance center</strong><small>Staffed daily building repairs</small></span>
+          </button>
           <button id="paletteRepair">
             <img
               class="ui-icon"
@@ -1194,6 +1279,25 @@
               ><small>Repair flood damage</small></span
             >
           </button>
+        </div>
+        <div class="tool-group-buttons" id="architectureToolGroupPalette" hidden>
+          <label>Category<select id="architectureCategory" data-native-select><option value="">All categories</option></select></label>
+          <label>Era<select id="architectureEra" data-native-select><option value="">All eras</option><option>Settlement</option><option>Town</option><option>City</option><option>Metropolis</option><option>Legacy</option></select></label>
+          <label>Style<select id="architectureStyle" data-native-select><option value="">All styles</option></select></label>
+          <label id="districtArchitectureLabel">District architecture · <span id="districtArchitectureName"></span><select id="districtArchitectureStyle" data-native-select><option value="">Automatic</option></select></label>
+          <label>Search buildings<input id="architectureSearch" type="search" placeholder="Search design" /></label>
+          <p id="architectureCount"></p>
+          <details id="architectureRequirements">
+            <summary>Operating requirements matrix</summary>
+            <p>Operating requirements for each design. Commissioned specialized facilities show their current operating status.</p>
+            <div class="architecture-matrix-scroll">
+              <table>
+                <thead><tr><th scope="col">Design</th><th scope="col">Power</th><th scope="col">Water</th><th scope="col">Road</th><th scope="col">Staff</th><th scope="col">Additional needs</th><th scope="col">Function</th><th scope="col">Facility status</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </details>
+          <div id="architectureList" class="architecture-list"></div>
         </div>
         <div class="tool-group-buttons" id="manageToolGroupPalette" hidden>
           <button id="planPortfolio" aria-pressed="false">
@@ -1347,12 +1451,13 @@
           >City name<input id="settlementName" maxlength="100" value="Neon Bay"
         /></label>
         <label
-          >Starting budget<select id="startingBudget">
-            <option value="250000">250,000</option>
-            <option value="500000" selected>500,000</option>
-            <option value="1000000">1,000,000</option>
-          </select></label
-        >
+          >Starting budget<input
+            id="startingBudget"
+            type="range"
+            min="100000"
+            max="10000000000"
+            value="2000000000"
+        /></label>
         <button id="foundSettlement" class="primary">
           Establish settlement
         </button>
@@ -1441,6 +1546,7 @@
               </optgroup>
               <optgroup label="Networks and services">
                 <option value="transport">Street network</option>
+                <option value="streetscape">Street and parcel finishes</option>
                 <option value="utility">Utility reinforcement</option>
                 <option value="waste">Waste collection</option>
                 <option value="repair">Building maintenance</option>
@@ -1478,7 +1584,7 @@
           ><span id="directiveTargetLabel">Housing units</span
           ><input
             id="directiveTarget"
-            type="number"
+            type="range"
             min="1"
             max="100000"
             value="48"
@@ -1486,7 +1592,7 @@
         <label id="starterJobsField" hidden
           >Starter jobs<input
             id="starterJobs"
-            type="number"
+            type="range"
             min="0"
             max="100000"
             value="32"
@@ -1494,7 +1600,7 @@
         <label id="busIntervalField" hidden
           >Departure interval (minutes)<input
             id="busInterval"
-            type="number"
+            type="range"
             min="16"
             max="240"
             step="0.4"
@@ -1503,7 +1609,7 @@
         <label id="busCapacityField" hidden
           >Shuttle seats<input
             id="busCapacity"
-            type="number"
+            type="range"
             min="8"
             max="60"
             value="24"
@@ -1515,6 +1621,7 @@
             <option value="fire">Fire response</option>
             <option value="police">Police coverage</option>
             <option value="park">Park access</option>
+            <option value="maintenance">Maintenance center</option>
           </select></label
         >
         <label id="utilityField" hidden
@@ -1538,7 +1645,12 @@
             </option></select
           ><small id="densityHelp" class="field-help"></small
         ></label>
-        <div id="layoutControls" hidden>
+        <div
+          id="layoutControls"
+          role="group"
+          aria-label="Urban layout gallery"
+          hidden
+        >
           <label
             >Urban layout<select id="layoutStyle">
               <option value="">Automatic / manual alignment</option>
@@ -1566,7 +1678,7 @@
             <label
               >Variation seed<input
                 id="layoutSeed"
-                type="number"
+                type="range"
                 min="0"
                 max="4294967295"
                 value="1842"
@@ -1650,8 +1762,9 @@
         <label id="directiveBudgetField"
           >Maximum budget<input
             id="directiveBudget"
-            type="number"
+            type="range"
             min="1"
+            max="2000000"
             value="150000"
           /><small class="field-help">Maximum amount to commit</small></label
         >
@@ -1659,26 +1772,7 @@
           Review cost & construction →
         </button>
       </section>
-      <section id="proposalReview" hidden>
-        <small id="reviewCategory">CONSTRUCTION REVIEW</small>
-        <h3 id="reviewTitle">Review plan</h3>
-        <p>Confirm the estimated cost and work before construction begins.</p>
-        <div id="layoutAlternatives" hidden></div>
-        <div id="proposalNumbers" class="metrics"></div>
-        <div id="proposalBlockers"></div>
-        <div id="masterPlanActions" hidden>
-          <label
-            ><input id="reserveFutureLand" type="checkbox" /> Reserve future
-            road and public-space land</label
-          >
-          <button id="saveMasterPlan">Save as future master plan</button>
-        </div>
-        <div class="area-tools">
-          <button id="reviseProposal">Revise</button
-          ><button id="approveProposal" class="primary">Approve</button>
-        </div>
-        <ol id="proposalProjects"></ol>
-      </section>
+
       <section id="portfolio" hidden>
         <h3>Approved plans</h3>
         <p id="projectResources"></p>
@@ -1742,17 +1836,27 @@
           <div id="financeMetrics" class="metrics"></div>
           <div id="financeHistory"></div>
           <p id="financeAlert"></p>
-          <label
-            >Municipal financing<input
-              id="loanAmount"
-              type="number"
-              min="1"
-              max="200000"
-              value="25000"
-          /></label>
-          <div class="area-tools">
-            <button id="borrowLoan">Borrow</button
-            ><button id="repayLoan">Repay</button>
+          <div class="finance-amount-control">
+            <label
+              >Borrow amount<input
+                id="loanAmount"
+                type="range"
+                min="1"
+                max="200000"
+                value="25000"
+            /></label>
+            <button id="borrowLoan">Borrow</button>
+          </div>
+          <div class="finance-amount-control">
+            <label
+              >Repayment amount<input
+                id="repayAmount"
+                type="range"
+                min="1"
+                max="200000"
+                value="25000"
+            /></label>
+            <button id="repayLoan">Repay</button>
           </div>
           <p id="creditHint"></p>
         </div>
@@ -1760,25 +1864,25 @@
           <label
             >Income tax (%)<input
               id="taxRate"
-              type="number"
+              type="range"
               min="0"
               max="30" /></label
           ><label
             >Rent ceiling (0 = off)<input
               id="rentCap"
-              type="number"
+              type="range"
               min="0"
               max="100" /></label
           ><label
             >Transit fare<input
               id="transitFare"
-              type="number"
+              type="range"
               min="0"
               max="10" /></label
           ><label
             >Emission limit (0 = off)<input
               id="emissionLimit"
-              type="number"
+              type="range"
               min="0"
               max="100" /></label
           ><label
@@ -1835,19 +1939,32 @@
       </p>
     </aside>
     <aside id="pexiAdvisor" aria-label="PEXI city advisor" hidden>
-      <button
-        id="pexiToggle"
-        type="button"
-        aria-expanded="true"
-        aria-controls="pexiBubble"
-        title="Toggle PEXI guidance"
-      >
-        <img src="/advisor/pexi.png" alt="" width="96" height="96" />
-        <span>PEXI</span>
-      </button>
+      <div class="pexi-controls">
+        <button
+          id="pexiToggle"
+          type="button"
+          aria-expanded="true"
+          aria-controls="pexiBubble"
+          aria-label="Toggle PEXI guidance"
+          title="Toggle PEXI guidance"
+        >
+          <img src="/advisor/pexi.png" alt="" width="96" height="96" />
+        </button>
+        <div class="pexi-auto-controls" role="group" aria-label="PEXI automation">
+          <button id="pexiAutoPlay" type="button" aria-label="Auto Play" aria-pressed="false" title="Auto Play">
+            <img class="ui-icon" src="/ui-icons/play.png" alt="" width="24" height="24" />
+          </button>
+          <button id="pexiAutoPause" type="button" aria-label="Pause Auto" aria-pressed="true" title="Pause Auto">
+            <img class="ui-icon" src="/ui-icons/pause.png" alt="" width="24" height="24" />
+          </button>
+        </div>
+      </div>
       <div id="pexiBubble" role="region" aria-label="Current recommendation">
         <div class="pexi-heading">
-          <small id="pexiPhase"></small>
+          <div class="pexi-identity">
+            <strong>PEXI</strong>
+            <small id="pexiPhase"></small>
+          </div>
           <button id="pexiMinimize" type="button" aria-label="Minimize PEXI">
             −
           </button>
@@ -1856,12 +1973,29 @@
           <h3 id="pexiTitle"></h3>
           <p id="pexiMessage"></p>
         </div>
+        <button id="pexiAction" type="button" class="primary" hidden>Prepare plan</button>
         <button id="pexiLocate" type="button" hidden>
           Locate next action →
         </button>
+        <section id="buildQueue" aria-label="Construction queue" hidden>
+          <div class="queue-heading">
+            <strong id="queueCount"></strong>
+            <button id="queuePrev" type="button" aria-label="Previous projects">‹</button>
+            <span id="queuePage"></span>
+            <button id="queueNext" type="button" aria-label="Next projects">›</button>
+          </div>
+          <div id="queueTiles"></div>
+          <div id="queueDetail"></div>
+          <div id="queueNotice" role="status"></div>
+        </section>
       </div>
     </aside>
+    <div id="projectPin" hidden></div>
+    <div id="pexiAutoCursor" aria-hidden="true" hidden>
+      <span class="pexi-cursor-pulse"></span>
+      <img class="pexi-cursor-bot" src="/advisor/pexi.png" alt="" width="54" height="54" />
+    </div>
     <div id="pexiMarker" aria-hidden="true" hidden>!</div>
-    <script type="module" src="/main.ts"></script>
+    <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

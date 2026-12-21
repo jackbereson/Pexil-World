@@ -1,4 +1,4 @@
-import { clickTool } from "./planning-tools.mjs";
+import { clickTool, setSimulationRate, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 const browser = await chromium.launch({
@@ -20,7 +20,7 @@ try {
   );
   assert.equal(await page.locator("#buildToolGroup").isVisible(), false);
   await page.screenshot({ path: "bench/onboarding-found.png" });
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.click("#foundSettlement");
   await page.waitForSelector("#directiveForm");
   assert.equal(
@@ -62,7 +62,7 @@ try {
   await clickTool(page, "buildHomes");
   assert.equal(await page.locator("#directiveTarget").inputValue(), "48");
   await page.screenshot({ path: "bench/onboarding-plan.png" });
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.click("#guideStarter");
   await page.waitForSelector("#proposalReview");
   assert.equal(
@@ -79,8 +79,8 @@ try {
   );
   await page.screenshot({ path: "bench/onboarding-build.png" });
   const before = await page.locator("#calendar").textContent();
-  await page.click("#speed4");
-  assert.match(await page.locator("#planPause").textContent(), /Pause/);
+  await setSimulationRate(page, 4);
+  assert.match(await page.locator("#planPause").textContent(), /4×/);
   await page.waitForFunction(
     (date) => document.querySelector("#calendar").textContent !== date,
     before,
@@ -92,7 +92,7 @@ try {
     null,
     { timeout: 120000 },
   );
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.waitForFunction(
     () =>
       document.querySelector("#guideTitle").textContent ===

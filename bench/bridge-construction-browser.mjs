@@ -1,4 +1,4 @@
-import { clickTool } from "./planning-tools.mjs";
+import { clickTool, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -121,7 +121,7 @@ try {
   await clickTool(page, "planningLayers");
   await page.uncheck("#showLabels");
   await page.screenshot({ path: "bench/construction-bridge-close.png" });
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.waitForFunction(
     () =>
       Number(
@@ -129,7 +129,7 @@ try {
       ) === 0,
   );
   assert.equal(await canvas.getAttribute("data-construction-parts"), "0");
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.screenshot({ path: "bench/construction-bridge-complete.png" });
   assert.deepEqual(errors, []);
   console.log(

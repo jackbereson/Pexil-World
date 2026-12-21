@@ -295,6 +295,26 @@ impl City {
     pub(crate) fn state_json(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap();
         value["urban"] = serde_json::to_value(&self.urban).unwrap();
+        // The legacy diagnostic state has a stable shape for pre-progression
+        // saves. UI reports always carry the finish map, and established cities
+        // carry it in command responses as well.
+        let streetscape = self.streetscape_report();
+        if self.strategy.stage != crate::strategy::Stage::Settlement
+            || streetscape.parcels.iter().any(|&finish| finish > 0)
+            || streetscape.roads.values().any(|&finish| finish > 0)
+            || streetscape.corridors.iter().any(|&finish| finish > 0)
+        {
+            value["streetscape"] = serde_json::to_value(streetscape).unwrap();
+        }
+        value["maintenance_radius"] = serde_json::json!(crate::services::MAINTENANCE_RADIUS);
+        let shortfall = self.construction_shortfall();
+        if shortfall > 0 {
+            value["construction_shortfall"] = serde_json::json!(shortfall);
+        }
+        value["world_events"] = self.event_report();
+        if !self.specializations.is_empty() {
+            value["specializations"] = self.specialty_report();
+        }
         value
     }
 }

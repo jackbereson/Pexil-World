@@ -1,3 +1,33 @@
+export async function setSimulationRate(page, rate) {
+  const control = page.locator("#planPause");
+  for (let i = 0; i < 4; i++) {
+    if (Number(await control.getAttribute("data-rate")) === rate) return;
+    await control.click();
+  }
+  if (Number(await control.getAttribute("data-rate")) !== rate)
+    throw new Error(`Could not select simulation rate ${rate}`);
+}
+
+export async function toggleSimulation(page) {
+  const rate = Number(
+    await page.locator("#planPause").getAttribute("data-rate"),
+  );
+  await setSimulationRate(page, rate ? 0 : 1);
+}
+
+export async function exportBackup(page, id = "planSave") {
+  const menu = page.locator("#gameMenu");
+  const trigger = page.locator("[data-open-game-menu]:visible").first();
+  for (let attempt = 0; attempt < 5 && !(await menu.isVisible()); attempt++) {
+    await trigger.click();
+    if (!(await menu.isVisible())) await page.waitForTimeout(200);
+  }
+  await page.getByRole("button", { name: /New game/ }).click();
+  await Promise.all([page.waitForEvent("download"), page.click(`#${id}`)]);
+  await page.locator('[data-menu-screen="profiles"] .menu-back').click();
+  await page.getByRole("button", { name: /Resume game/ }).click();
+}
+
 export async function clickTool(page, id) {
   const button = page.locator("#" + id);
   if (!(await button.isVisible())) {

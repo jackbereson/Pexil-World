@@ -17,6 +17,8 @@ let accelerated = false;
 const cityClockMultiplier = 30;
 let tickMs = 1;
 let fastForward = false;
+let criticalPause = false;
+let criticalRevision = 0;
 let revision = 0;
 let last = 0,
   due = 0,
@@ -25,12 +27,22 @@ let last = 0,
 
 function publish(advance: boolean, ticks = 1) {
   if (!run) return;
+  const simulation = run;
+  let criticalEvent = false;
+  const checkCritical = () => {
+    const revision = simulation.eventAlertRevision();
+    criticalEvent = criticalPause && revision !== criticalRevision;
+    criticalRevision = revision;
+    return criticalEvent;
+  };
   const start = performance.now();
   const report = advance
     ? ticks === 1
       ? run(view, heat)
-      : run.advance(view, heat, ticks)
+      : run.advance(view, heat, ticks, criticalPause ? checkCritical : undefined)
     : run.inspect(view, heat);
+  if (advance && (ticks === 1 || !criticalPause)) checkCritical();
+  if (criticalEvent) paused = true;
   const end = performance.now();
   let motion: MotionReport | null | undefined;
   let motionReset = false;
@@ -62,7 +74,7 @@ function publish(advance: boolean, ticks = 1) {
     last = start;
   }
   self.postMessage(
-    { ...report, motion, motionReset, ms: end - start, elapsed, late, warmup },
+    { ...report, motion, motionReset, criticalEvent, ms: end - start, elapsed, late, warmup },
     {
       transfer: [
         ...(report.loads ? [report.loads.buffer] : []),
@@ -85,11 +97,12 @@ function publish(advance: boolean, ticks = 1) {
       ],
     },
   );
+  return criticalEvent;
 }
 function step() {
   if (!run || paused) return;
   const ticks = speed * (accelerated ? cityClockMultiplier : 1);
-  publish(true, Math.min(ticks, Math.max(1, Math.floor(45 / tickMs))));
+  if (publish(true, Math.min(ticks, Math.max(1, Math.floor(45 / tickMs))))) return;
   due += periodMs;
   const end = performance.now();
   if (due < end - periodMs) due = end + periodMs;
@@ -97,12 +110,13 @@ function step() {
 }
 
 type Command =
-  | { id: number; reset: Census; paused: boolean; snapshot?: Uint8Array }
+  | { id: number; reset: Census; paused: boolean; snapshot?: Uint8Array; buildingDamage: boolean; rules: import("./profile-rules").SimulationRules }
   | { id: number; roads: number[]; revision: number }
   | { id: number; kinds: Int8Array; revision: number }
   | { id: number; snapshot: true }
   | { id: number; lotCounts: true }
   | { id: number; management: object }
+  | { id: number; buildingDamage: boolean }
   | { id: number; advanceDay: true }
   | { speed: number; accelerated: boolean }
   | { paused: boolean }
@@ -132,8 +146,12 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
     if ("reset" in data) {
       // Build and validate before replacing the current simulation.
       const next = core.residents(data.reset, data.snapshot);
+      next.setProfileRules(data.rules);
+      next.setBuildingDamage(data.buildingDamage);
       clearTimeout(timer);
       run = next;
+      criticalPause = data.rules.criticalPause;
+      criticalRevision = next.eventAlertRevision();
       census = data.reset;
       motionRun = undefined;
       motionLayout = undefined;
@@ -151,6 +169,11 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
       paused = data.paused;
       publish(false);
       self.postMessage({ id: data.id, revision });
+    } else if ("buildingDamage" in data) {
+      if (!run) throw Error("Simulation not initialized");
+      run.setBuildingDamage(data.buildingDamage);
+      self.postMessage({ id: data.id });
+      return;
     } else if ("roads" in data || "kinds" in data) {
       if (!run || data.revision !== revision)
         throw Error("Road network changed; retry the command");
@@ -168,12 +191,12 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
       function batch() {
         const ticks = Math.min(60, remaining);
         if (!run) return;
-        publish(true, ticks);
-        remaining -= ticks;
+        const interrupted = publish(true, ticks);
+        remaining = interrupted ? 0 : remaining - ticks;
         if (remaining) self.setTimeout(batch, 0);
         else {
           fastForward = false;
-          publish(false);
+          if (!interrupted) publish(false);
           self.postMessage({ id: (data as { id: number }).id });
         }
       }
@@ -182,6 +205,7 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
     } else if ("management" in data) {
       if (!run) throw Error("Simulation not initialized");
       const value = run.command(data.management);
+      criticalRevision = run.eventAlertRevision();
       const command = data.management as {
         command?: string;
         candidate?: unknown;
@@ -205,11 +229,13 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
       } catch {
         /* Sandbox layout. */
       }
+      const report = run.inspect(view, false);
       self.postMessage(
         {
           id: data.id,
           snapshot,
-          count: run.inspect(view, false).count,
+          count: report.count,
+          tick: report.tick,
           management,
         },
         { transfer: [snapshot.buffer] },

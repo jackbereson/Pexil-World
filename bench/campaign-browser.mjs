@@ -1,4 +1,5 @@
-import { clickControl } from "./planning-tools.mjs";
+import { clickControl, revealControl, exportBackup, toggleSimulation } from "./planning-tools.mjs";
+import { prismRoundTrip } from "./prism-round-trip.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -11,12 +12,16 @@ try {
     viewport: { width: 1440, height: 980 },
   });
   page.setDefaultTimeout(30000);
+  await page.routeWebSocket("**/*", () => {});
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", message => {
+    if (message.type() === "error" && /GL_|WebGL|shader|THREE/i.test(message.text())) errors.push(message.text());
+  });
   await page.goto("http://localhost:5194/?mode=planning&size=12");
   await page.waitForSelector("#foundSettlement");
   await page.click("#pexiMinimize");
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.click("#foundSettlement");
   await page.waitForSelector("#directiveForm");
   await page.fill("#directiveTarget", "18");
@@ -43,6 +48,19 @@ try {
   await page.waitForSelector("#regionalPanel");
   await page.selectOption("#regionLocation", "prism-coast");
   await page.waitForSelector("#regionFounding");
+  const name = await revealControl(page, "#regionName");
+  const originalName = await name.inputValue();
+  await page.locator("#regionFounding .random-name-button").click();
+  assert.notEqual(await name.inputValue(), originalName);
+  await name.fill(originalName);
+  const budget = await revealControl(page, "#regionBudget");
+  const defaultBudget = await budget.inputValue();
+  await budget.press("End");
+  const maximum = Number(await budget.getAttribute("max"));
+  assert.equal(Number(await budget.inputValue()), maximum);
+  await budget.press("ArrowRight");
+  assert.equal(Number(await budget.inputValue()), maximum);
+  await budget.fill(defaultBudget);
   await clickControl(page, "#regionFound");
   await page.waitForSelector("#regionCity");
   await clickControl(page, "#regionConnect");
@@ -101,7 +119,7 @@ try {
   );
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    page.click("#planSave"),
+    exportBackup(page),
   ]);
   const filepath = await download.path();
   const saved = JSON.parse(await fs.readFile(filepath, "utf8"));
@@ -123,6 +141,36 @@ try {
     await page.locator("#regionLocation").inputValue(),
     "prism-coast",
   );
+  await page.waitForFunction(() => {
+    const map = document.querySelector("#regionalCanvas");
+    return map.dataset.mapStable === "true" && map.dataset.footprints?.split(",").length === 2;
+  });
+  assert.match(await page.locator("#regionStatus").textContent(), /[1-9]\d* buildings/);
+  await page.screenshot({path: "bench/umap-developed.png"});
+  await page.locator('#universalLabels [data-map-target="prism-coast"]').hover();
+  await page.mouse.wheel(0, -250);
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector("#regionalCanvas");
+    return Number(canvas.dataset.mapZoom) < 0.45 && canvas.dataset.mapStable === "true";
+  });
+  const stats = (await page.locator("#regionalCanvas").getAttribute("data-terrain-tiles")).split(",").map(Number);
+  assert(stats[0] <= 240 && stats[1] === 0 && stats[2] > 6);
+  assert.equal(await page.locator("#regionContext").innerText(), "INSPECTING SETTLEMENT");
+  assert.equal(await page.locator("#regionTrade").isVisible(), false);
+  await page.click("#regionDetails");
+  await page.waitForSelector("#regionTrade");
+  await page.click("#regionDetails");
+  await page.screenshot({path: "bench/umap-developed-close.png"});
+  await page.mouse.move(490, 485);
+  await page.mouse.wheel(0, -100);
+  await page.waitForSelector("#regionalPanel", {state: "hidden"});
+  assert.match(await page.locator("#cityTitle").textContent(), /PRISM COAST/);
+  await page.waitForTimeout(850);
+  await page.mouse.move(650,300);
+  await page.mouse.down();
+  await page.mouse.move(710,310,{steps:6});
+  await page.mouse.up();
+  await prismRoundTrip(page,process.env.PRISM_CAPTURE,true);
   assert.deepEqual(errors, []);
   console.log(
     "PASS M8 browser: founded second settlement, connected, shipped, switched live cities, planetary map and resumed campaign",

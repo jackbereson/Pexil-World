@@ -1,3 +1,4 @@
+import { setSimulationRate, toggleSimulation } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 
@@ -39,7 +40,7 @@ try {
       document.querySelector("#pexiTitle").textContent,
     ),
   );
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await target("planPause").waitFor({ state: "visible" });
   await page.click("#pexiMinimize");
   assert(await page.locator("#pexiBubble").isHidden());
@@ -47,8 +48,8 @@ try {
   assert.equal(await page.locator("[data-pexi-target]").count(), 0);
   await page.click("#pexiToggle");
   await target("planPause").waitFor({ state: "visible" });
-  await page.click("#planPause");
-  await page.click("#speed4");
+  await toggleSimulation(page);
+  await setSimulationRate(page, 4);
   await page.waitForFunction(
     () =>
       Number(

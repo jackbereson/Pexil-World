@@ -83,6 +83,7 @@ pub fn category(family: Family) -> usize {
         | Family::Transit
         | Family::Grade
         | Family::Recovery
+        | Family::Streetscape
         | Family::Corridor => 2,
         Family::Service
         | Family::Research
@@ -172,6 +173,14 @@ impl City {
         }
         self.strategy.policy = policy;
         self.revision += 1;
+        // Formal policy applications use the existing authoritative validation.
+        // An operational council processes and records the approved decision.
+        if let Some((&site,facility))=self.specializations.facilities.iter_mut().find(|(_,f)|f.active&&f.operation=="council"){
+            let reviews=&mut self.specializations.civic.policy_reviews;
+            if reviews.len()>=128 {reviews.remove(0);}
+            reviews.push((self.revision,site));
+            facility.produced+=1;
+        }
         Ok(())
     }
     pub fn borrow(&mut self, amount: u64, tick: u32) -> Result<(), String> {
@@ -292,12 +301,15 @@ impl City {
         };
         for stage in [Stage::Town, Stage::City, Stage::Metropolis] {
             if stage > self.strategy.stage && stage <= target {
-                let grant = self.strategy.grant_fund.min(match stage {
-                    Stage::Town => 25000,
-                    Stage::City => 50000,
-                    Stage::Metropolis => 75000,
-                    _ => 0,
-                });
+                let grant = self
+                    .strategy
+                    .grant_fund
+                    .min(crate::management::profile_rules().grant(match stage {
+                        Stage::Town => 25000,
+                        Stage::City => 50000,
+                        Stage::Metropolis => 75000,
+                        _ => 0,
+                    }));
                 self.strategy.grant_fund -= grant;
                 self.treasury += grant;
                 self.strategy.stage = stage;

@@ -3,6 +3,8 @@ use crate::management::City;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const MAINTENANCE_RADIUS: usize = 6;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceKind {
@@ -11,6 +13,7 @@ pub enum ServiceKind {
     Fire,
     Police,
     Park,
+    Maintenance,
 }
 impl ServiceKind {
     pub fn max_capacity(self) -> u32 {
@@ -19,6 +22,7 @@ impl ServiceKind {
             Self::Clinic => 60,
             Self::Fire | Self::Police => 24,
             Self::Park => 200,
+            Self::Maintenance => 24,
         }
     }
     pub fn ratio(self) -> u32 {
@@ -27,6 +31,7 @@ impl ServiceKind {
             Self::Clinic => 4,
             Self::Fire | Self::Police => 2,
             Self::Park => u32::MAX,
+            Self::Maintenance => 2,
         }
     }
 }
@@ -227,11 +232,92 @@ impl Services {
     }
 }
 impl City {
-    pub fn job_capacity(&self, site: usize) -> u32 {
-        self.services
+    pub fn maintenance_coverage(
+        &self,
+        center: usize,
+        size: usize,
+        net: &crate::roads::Network,
+    ) -> Vec<usize> {
+        let reachable = net.round_trip_reachable(self.site_node(center, size));
+        let (x, z) = (center % size, center / size);
+        let mut plots = Vec::new();
+        for row in z.saturating_sub(MAINTENANCE_RADIUS)..=(z + MAINTENANCE_RADIUS).min(size - 1) {
+            for col in x.saturating_sub(MAINTENANCE_RADIUS)..=(x + MAINTENANCE_RADIUS).min(size - 1) {
+                let id = row * size + col;
+                if x.abs_diff(col) + z.abs_diff(row) <= MAINTENANCE_RADIUS
+                    && reachable[self.site_node(id, size)]
+                    && !self.terrain.as_ref().is_some_and(|terrain| terrain.flooded.contains(&id))
+                {
+                    plots.push(id);
+                }
+            }
+        }
+        plots
+    }
+
+    pub fn maintain_buildings(
+        &mut self,
+        size: usize,
+        net: &crate::roads::Network,
+        attendance: &BTreeMap<usize, u64>,
+    ) {
+        // Each attended crew shift provides two repair visits. A visit restores
+        // condition gradually and only serves sites with a round-trip road route.
+        let centers: Vec<_> = self
+            .services
             .facilities
-            .get(&site)
-            .map_or_else(|| self.sites[site].jobs(), Facility::staff_needed)
+            .values()
+            .filter(|facility| {
+                facility.kind == ServiceKind::Maintenance
+                    && self.utilities.coverage[facility.site].supplied()
+            })
+            .map(|facility| {
+                let attended = attendance.get(&facility.site).copied().unwrap_or(0);
+                let capacity = (attended * u64::from(facility.kind.ratio()) / crate::traffic::HALF_DAY as u64)
+                    .min(u64::from(facility.staffed_capacity)) as usize;
+                (facility.site, capacity)
+            })
+            .filter(|&(_, capacity)| capacity > 0)
+            .collect();
+        if centers.is_empty() {
+            return;
+        }
+        let committed: std::collections::BTreeSet<_> = self
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.projects)
+            .filter(|project| {
+                project.work == crate::management::Work::Repair
+                    && !matches!(
+                        project.status,
+                        crate::management::Status::Complete | crate::management::Status::Cancelled
+                    )
+            })
+            .filter_map(|project| project.site)
+            .collect();
+        for (center, capacity) in centers {
+            let mut damaged: Vec<_> = self
+                .maintenance_coverage(center, size, net)
+                .into_iter()
+                .filter(|&id| self.sites[id].kind >= 0
+                    && self.sites[id].condition < 100
+                    && !committed.contains(&id))
+                .collect();
+            damaged.sort_unstable_by_key(|&id| (self.sites[id].condition, self.sites[id].housing() == 0, id));
+            for id in damaged.into_iter().take(capacity) {
+                self.sites[id].condition =
+                    self.sites[id].condition.saturating_add(20).min(100);
+                let facility = self.services.facilities.get_mut(&center).unwrap();
+                facility.visits += 1;
+                facility.daily_visits += 1;
+            }
+        }
+    }
+
+    pub fn job_capacity(&self, site: usize) -> u32 {
+        let ordinary = self.services.facilities.get(&site)
+            .map_or_else(|| self.sites[site].jobs(), Facility::staff_needed);
+        self.specialty_job_capacity(site, ordinary)
     }
     pub fn update_environment(
         &mut self,
@@ -311,6 +397,7 @@ impl City {
                     ServiceKind::Fire | ServiceKind::Police => {
                         safety += facility.staffed_capacity.min(80) / (distance as u32 + 1)
                     }
+                    ServiceKind::Maintenance => (),
                 }
             }
             let n = noise[self.site_node(id, size)].min(100) as u8;
@@ -343,24 +430,33 @@ impl City {
         }
     }
     pub fn generate_incidents(&mut self, tick: u32) {
+        let rules = crate::management::profile_rules();
         for incident in &mut self.services.incidents {
             if incident.status == IncidentStatus::Waiting
                 && tick.saturating_sub(incident.created) > 3600
             {
                 incident.status = IncidentStatus::Damage;
-                self.sites[incident.site].condition =
-                    self.sites[incident.site].condition.saturating_sub(10);
+                self.events.critical_revision = self.events.critical_revision.saturating_add(1);
+                self.revision += 1;
+                if crate::management::building_damage_enabled() {
+                    self.sites[incident.site].condition =
+                        self.sites[incident.site].condition.saturating_sub(rules.damage(10));
+                }
             }
         }
         // High wear and accumulated exposure raise an actual daily fire risk.
         // Use one deterministic event candidate per period, with stable IDs.
+        if !rules.incidents || (rules.frequency == 0 && !(tick / 3600).is_multiple_of(3)) {
+            return;
+        }
+        let risk_condition = if rules.frequency == 2 { 90 } else { 80 };
         let candidate = self
             .sites
             .iter()
             .enumerate()
             .filter(|(id, site)| {
                 site.kind >= 0
-                    && site.condition < 80
+                    && site.condition < risk_condition
                     && (self.services.fields[*id].pollution > 15
                         || self.services.fields[*id].noise > 25)
             })
@@ -376,22 +472,23 @@ impl City {
             .min_by_key(|(_, site)| site.condition)
             .map(|(id, _)| id);
         if let Some(site) = candidate {
-            let id = crate::logistics::FREIGHT_BASE + self.services.incidents.len() * 3 + 2;
             let kind = if self.services.fields[site].pollution >= self.services.fields[site].noise {
                 IncidentKind::Fire
             } else {
                 IncidentKind::Safety
             };
-            self.services.incidents.push(Incident {
-                id,
-                site,
-                kind,
-                status: IncidentStatus::Waiting,
-                created: tick,
-                station: None,
-                response_ticks: None,
-            });
+            self.start_incident(site, kind, tick);
         }
+    }
+    pub(crate) fn start_incident(&mut self, site: usize, kind: IncidentKind, tick: u32) {
+        let id = crate::logistics::FREIGHT_BASE + self.services.incidents.len() * 3 + 2;
+        if kind == IncidentKind::Fire {
+            self.events.critical_revision = self.events.critical_revision.saturating_add(1);
+        }
+        self.services.incidents.push(Incident {
+            id, site, kind, status: IncidentStatus::Waiting, created: tick, station: None, response_ticks: None,
+        });
+        self.revision += 1;
     }
     pub fn resolve_incident(&mut self, id: usize, tick: u32) {
         let Some(i) = self
@@ -409,8 +506,14 @@ impl City {
             if let Some(f) = self.services.facilities.get_mut(&station) {
                 f.visits += 1;
             }
+            if let Some(f)=self.specializations.facilities.get_mut(&station).filter(|f|f.operation=="civil_defense"){
+                f.visits+=1;
+                f.consumed+=1;
+            }
         }
-        self.sites[i.site].condition = self.sites[i.site].condition.saturating_sub(1);
+        if crate::management::building_damage_enabled() {
+            self.sites[i.site].condition = self.sites[i.site].condition.saturating_sub(1);
+        }
         self.revision += 1;
     }
 }

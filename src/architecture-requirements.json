@@ -1,0 +1,1872 @@
+[
+  {
+    "id": 0,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 1,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 2,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 3,
+    "operation": "refinery",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Raw feedstock",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 4,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 5,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 6,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Network source and connected conduits",
+    "mechanic": "existing"
+  },
+  {
+    "id": 7,
+    "operation": "telecom_relay",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Connected service area",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 8,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 9,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 10,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 11,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": false,
+    "staff": false,
+    "extra": "Legacy terrain, Sandbox",
+    "mechanic": "terrain"
+  },
+  {
+    "id": 12,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 13,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 14,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 15,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 16,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 17,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 18,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": false,
+    "staff": false,
+    "extra": "Legacy terrain, Sandbox",
+    "mechanic": "terrain"
+  },
+  {
+    "id": 19,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 20,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 21,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 22,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 23,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 24,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Network source and connected conduits",
+    "mechanic": "existing"
+  },
+  {
+    "id": 25,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 26,
+    "operation": "civil_defense",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Incident response access",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 27,
+    "operation": "bridge",
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Legal approach pair",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 28,
+    "operation": "skyport",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Compatible air endpoint",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 29,
+    "operation": "arena",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Visitors and schedule",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 30,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 31,
+    "operation": "rain_harvesting",
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Rainfall and storage",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 32,
+    "operation": "lighthouse",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Nearby maritime or air service",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 33,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 34,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 35,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 36,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 37,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 38,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 39,
+    "operation": "telecom_relay",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Connected service area",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 40,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 41,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 42,
+    "operation": "library",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Reader demand",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 43,
+    "operation": "civil_defense",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Supply and emergency access",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 44,
+    "operation": "council",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Civic requests",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 45,
+    "operation": "elevated_crossing",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Legal pedestrian approaches",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 46,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 47,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 48,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 49,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 50,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 51,
+    "operation": "theatre",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Performances and visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 52,
+    "operation": "planetarium",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 53,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 54,
+    "operation": "chapel",
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 55,
+    "operation": "tidal_gate",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Floodplain and waterway",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 56,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 57,
+    "operation": "rail_station",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Connected rail terminals",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 58,
+    "operation": "festival",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Festival schedule and visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 59,
+    "operation": "snow_resort",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Water and visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 60,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 61,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 62,
+    "operation": "hotel",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Overnight guests",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 63,
+    "operation": "shuttle_dock",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Compatible shuttle terminal",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 64,
+    "operation": "monastery",
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 65,
+    "operation": "concert_hall",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Performance schedule",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 66,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Network source and connected conduits",
+    "mechanic": "existing"
+  },
+  {
+    "id": 67,
+    "operation": "weather_observatory",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Forecast demand",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 68,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 69,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 70,
+    "operation": "interchange",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Multiple compatible routes",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 71,
+    "operation": "rail_station",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Connected rail terminals",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 72,
+    "operation": "bus_terminal",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Connected bus route",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 73,
+    "operation": "y_bridge",
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Three legal approaches",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 74,
+    "operation": "market_bridge",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Two legal approaches and shops",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 75,
+    "operation": "cable_car",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Compatible cable terminal",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 76,
+    "operation": "vertical_lift",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Distinct access levels",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 77,
+    "operation": "airship_dock",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Compatible air terminal",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 78,
+    "operation": "charging_station",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Vehicles with charge demand",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 79,
+    "operation": "tunnel",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Legal opposite approaches",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 80,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 81,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 82,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 83,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 84,
+    "operation": "inn",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Overnight guests",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 85,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 86,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 87,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 88,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 89,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 90,
+    "operation": "hologram_theater",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Visitors and schedule",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 91,
+    "operation": "museum",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Visitor demand",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 92,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 93,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 94,
+    "operation": "thermal_baths",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Water and guests",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 95,
+    "operation": "court",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Civil/legal cases",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 96,
+    "operation": "cinema",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Audience schedule",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 97,
+    "operation": "racetrack",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Spectators and event time",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 98,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 99,
+    "operation": "broadcast",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Coverage and listeners",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 100,
+    "operation": "algae",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Water, nutrients and light",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 101,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Network source and connected conduits",
+    "mechanic": "existing"
+  },
+  {
+    "id": 102,
+    "operation": "robot_factory",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Materials and electronics",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 103,
+    "operation": "data_center",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Network and electricity",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 104,
+    "operation": "battery",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Available charging surplus",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 105,
+    "operation": "mine",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Finite mineral deposit",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 106,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Network source and connected conduits",
+    "mechanic": "existing"
+  },
+  {
+    "id": 107,
+    "operation": "fuel_depot",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Fuel delivery",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 108,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 109,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 110,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 111,
+    "operation": "ferry",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Connected water corridor and compatible terminal",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 112,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 113,
+    "operation": "dam",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Upstream waterway and floodplain",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 114,
+    "operation": "aquarium",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Water, exhibits and visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 115,
+    "operation": "floating_farm",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Water access and growing cycle",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 116,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 117,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 118,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 119,
+    "operation": "temple",
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Community visits",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 120,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 121,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 122,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 123,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 124,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 125,
+    "operation": "wayfinding",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable road/pedestrian destinations",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 126,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 127,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 128,
+    "operation": "walkway",
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Legal pedestrian endpoints",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 129,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 130,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 131,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 132,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 133,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 134,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Reachable public space",
+    "mechanic": "existing"
+  },
+  {
+    "id": 135,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 136,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 137,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 138,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 139,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 140,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 141,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 142,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 143,
+    "operation": "diner",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Food inventory and visitors",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 144,
+    "operation": "farm",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Cultivable terrain and growing cycle",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 145,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 146,
+    "operation": "trading_warehouse",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Freight routes and goods",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 147,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 148,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 149,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 150,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 151,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 152,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 153,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 154,
+    "operation": "hotel",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Overnight guests",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 155,
+    "operation": "bank",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Deposits and liquidity",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 156,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 157,
+    "operation": "distribution_warehouse",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Freight routes and goods",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 158,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 159,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 160,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 161,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 162,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 163,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 164,
+    "operation": "mixed_use",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Residents and workers",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 165,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 166,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 167,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 168,
+    "operation": "electronics_factory",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Raw materials and components",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 169,
+    "operation": "industrial_research",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Staff and inputs",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 170,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 171,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 172,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 173,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 174,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 175,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 176,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": false,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 177,
+    "operation": "financial_center",
+    "power": true,
+    "water": false,
+    "road": true,
+    "staff": true,
+    "extra": "Deposits, business credit and liquidity",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 178,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 179,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 180,
+    "operation": "technology_plant",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Electronics and robotics input",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 181,
+    "operation": "biotech",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Water, raw resources and growing cycles",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 182,
+    "operation": "civic_hall",
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "Civic requests and staff",
+    "mechanic": "implemented"
+  },
+  {
+    "id": 183,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 184,
+    "operation": null,
+    "power": true,
+    "water": true,
+    "road": true,
+    "staff": true,
+    "extra": "",
+    "mechanic": "existing"
+  },
+  {
+    "id": 185,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Network source and connected conduits",
+    "mechanic": "existing"
+  },
+  {
+    "id": 186,
+    "operation": null,
+    "power": false,
+    "water": false,
+    "road": true,
+    "staff": false,
+    "extra": "Network source and connected conduits",
+    "mechanic": "existing"
+  }
+]

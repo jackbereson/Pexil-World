@@ -12,14 +12,14 @@ async function processBatch(data: Job[]) {
   const { plot } = await module;
   const transfer: ArrayBuffer[] = [];
   const results: GeometryData[] = data.map(
-    ({ lot, seed, a, b, step, omitStreets }) => {
-      const mesh = plot(lot, seed, a, b, step, omitStreets);
+    ({ lot, seed, a, b, step, omitStreets, surface }) => {
+      const mesh = plot(lot, seed, a, b, step, omitStreets, surface);
       const result =
         lot.urbanYaw === undefined
           ? mesh
           : orientBuilding(mesh, lot.urbanYaw, step);
       for (const attr of Object.values(result))
-        if (attr.buffer instanceof ArrayBuffer) transfer.push(attr.buffer);
+        if (attr?.buffer instanceof ArrayBuffer) transfer.push(attr.buffer);
       return result;
     },
   );

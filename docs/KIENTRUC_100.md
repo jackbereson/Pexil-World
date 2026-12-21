@@ -1,6 +1,12 @@
 # PixelCity · 100 kiến trúc mới để duyệt
 
-**Bản đề xuất 01 · Chưa triển khai 100 mẫu này.** Các số 001–100 là mã duyệt ý tưởng, độc lập với mã công trình trong game. Không tính tám mẫu vừa dựng. Các chuyển động, dịch vụ và phản ứng theo giờ bên dưới đều là ý tưởng.
+**Đã triển khai 100 mẫu voxel đầu tiên trong game.** Vào công cụ Buildings để lọc theo chức năng, tìm tên hoặc mã 001–100, xem hình khối thật và đặt từng công trình trên ô xây dựng hợp lệ.
+
+Danh mục có 137 mục gồm 100 thiết kế mới, 28 kiến trúc cũ, 7 mẫu dịch vụ chuyên dụng đã có trong hệ thống và 2 mẫu địa hình dành cho Sandbox. Thiết kế có mã ổn định, trích vai trò từ hệ thống xây dựng Rust và giữ nguyên khi lưu/tải thành phố. Mẫu lớn được thu nhỏ đồng tỷ lệ vào một lô để giữ nguyên nền đường và ranh giới xây dựng.
+
+**Lượt chỉnh hình học:** 90 mẫu đã được thiết kế lại với tiết diện tam giác, ngũ giác, lục giác, bát giác, khối xoắn, đường cong, mái vòm, cầu và vòng xuyến. Công trình Tổ Ong gồm các mô-đun lục giác, trường Bản Mạch có lõi bát giác, tháp hội tụ có tiết diện xoắn và chợ Đồng Hồ Cát có hai phần thu hẹp ở giữa. Những ý tưởng có hình hộp chủ đạo như phố container, bàn cờ và nhà sân trong vẫn giữ hình khối phù hợp với mô tả gốc.
+
+Các bảng dưới đây lưu ý tưởng gốc về kích thước, hình dáng và chuyển động. Phiên bản hiện tại triển khai mô hình tĩnh. Các ga, cầu, bến phà, hầm và kiến trúc nổi có hình khối riêng, sử dụng vai trò công trình đang được mô phỏng trong game; các tuyến hoặc cơ chế giao thông mới và chuyển động riêng cần triển khai về sau.
 
 [Mở bảng lọc và chọn mẫu](KIENTRUC_100.html) · [Kế hoạch game](../PIXEL_CITY_PLAN.md)
 

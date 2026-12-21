@@ -112,7 +112,22 @@ test("M7: actual organic bridge access, protected parcels, flood outage and fund
   assert(city.serviced.includes(bridge));
   assert(city.households.length > 0);
   const before = city.sites.map((s) => s.building);
-  city = run.command({ command: "flood", area });
+  const scheduled = run.command({ command: "event_schedule_flood", area, delay: 60 });
+  const forecast = scheduled.world_events.events.find((e) => e.kind === "flood");
+  assert.equal(forecast.phase, "forecast");
+  const preFlood = run.snapshot();
+  assert.throws(() => run.command({ command: "event_schedule_flood", area, delay: 60 }), /already forecast/);
+  assert.deepEqual(run.snapshot(), preFlood);
+  const replay = residents({ ...census, count: city.households.flatMap((h) => h.members).length }, preFlood);
+  const priorAlert = run.eventAlertRevision();
+  run.advance([44, 44, 1000, 1000], false, 60);
+  replay.advance([44, 44, 1000, 1000], false, 60);
+  city = run.command({ command: "state" });
+  assert.deepEqual(city, replay.command({ command: "state" }));
+  const activeEvent = city.world_events.events.find((e) => e.id === forecast.id);
+  assert.equal(activeEvent.phase, "active");
+  assert.equal(run.eventAlertRevision(), priorAlert + 1);
+  assert(activeEvent.condition_loss > 0);
   assert(city.terrain.flooded.length > 0);
   assert(city.terrain.closed.length > 0);
   assert(
@@ -127,6 +142,10 @@ test("M7: actual organic bridge access, protected parcels, flood outage and fund
     city.sites.map((s) => s.building),
     before,
   );
+  // A deliberate closure made during flood damage must survive its recovery.
+  const damagedUtility = city.terrain.damaged_power.length ? "power" : "water";
+  const branch = city.terrain[`damaged_${damagedUtility}`][0];
+  city = run.command({ command: "utility_branch", utility: damagedUtility, segment: branch, open: false });
   const [recovery, queued] = approve(run, area, {
     family: "recovery",
     target: 100,
@@ -145,10 +164,34 @@ test("M7: actual organic bridge access, protected parcels, flood outage and fund
   assert.equal(city.terrain.flooded.length, 0);
   assert.equal(city.terrain.closed.length, 0);
   assert.equal(city.terrain.water_level, 0);
+  assert.equal(city.world_events.events.find((e) => e.id === forecast.id).phase, "resolved");
+  assert.equal(city.utilities[damagedUtility].conduits[branch].condition, 100);
+  assert.equal(city.utilities[damagedUtility].conduits[branch].open, false);
   assert.deepEqual(
     city.sites.map((s) => s.building),
     before,
   );
+});
+
+test("E0: flood forecasts validate, cancel, and do not alter buildings when damage is disabled", () => {
+  const { run, state } = start();
+  const area = state.areas.find(a => a.id === "riverfront");
+  run.command({ command: "found", name: "Flood test", budget: 1000000, area });
+  const initial = run.snapshot();
+  assert.throws(() => run.command({ command: "event_schedule_flood", area, delay: 0 }), /delay/);
+  assert.deepEqual(run.snapshot(), initial);
+  run.command({ command: "event_schedule_flood", area, delay: 60 });
+  const cancelled = run.command({ command: "event_cancel_forecast" });
+  assert.equal(cancelled.world_events.events.find(e => e.kind === "flood").phase, "cancelled");
+  run.setBuildingDamage(false);
+  run.command({ command: "event_schedule_flood", area, delay: 60 });
+  run.advance([44, 44, 900, 900], false, 60);
+  const flooded = run.command({ command: "state" });
+  const active = flooded.world_events.events.find(e => e.kind === "flood" && e.phase === "active");
+  assert(active.affected > 0);
+  assert.equal(active.condition_loss, 0);
+  assert(flooded.sites.every(site => site.kind < 0 || site.condition === 100));
+  assert.throws(() => run.command({ command: "flood", area }), /recovery/);
 });
 test("M7: grading is assessed as funded earthworks, preserves surveyed drainage, and changes safe land only", () => {
   const { run, state } = start();

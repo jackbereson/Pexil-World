@@ -25,7 +25,7 @@ impl Mesh {
             self.colors.extend_from_slice(&rgb);
         }
     }
-    pub fn generate(&mut self, grid: &Grid, palette: &[[f64; 3]; 37]) {
+    pub fn generate(&mut self, grid: &Grid, palette: &[[f64; 3]]) {
         self.positions.clear();
         self.colors.clear();
         self.normals.clear();

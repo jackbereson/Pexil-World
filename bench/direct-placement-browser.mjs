@@ -1,6 +1,6 @@
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
-import { clickTool } from "./planning-tools.mjs";
+import { clickTool, toggleSimulation } from "./planning-tools.mjs";
 
 const browser = await chromium.launch({
   channel: "chrome",
@@ -14,7 +14,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://localhost:5194/?mode=planning&size=12");
   await page.waitForSelector("#foundSettlement");
-  await page.click("#planPause");
+  await toggleSimulation(page);
   await page.click("#foundSettlement");
   await page.waitForSelector("#directiveForm");
   await clickTool(page, "paletteClinic");
