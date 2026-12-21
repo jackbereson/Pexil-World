@@ -396,6 +396,20 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
   );
   marker.add(outline);
   scene.add(marker);
+  const proposals = new T.InstancedMesh(
+    new T.BoxGeometry(),
+    new T.MeshBasicMaterial({
+      color: 0x4af6b6,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    }),
+    120,
+  );
+  proposals.count = 0;
+  proposals.frustumCulled = false;
+  proposals.renderOrder = 5;
+  scene.add(proposals);
   const people = new T.InstancedMesh(
     new T.BoxGeometry(),
     new T.MeshLambertMaterial(),
@@ -490,6 +504,10 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
       x: number,
       y: number,
       zoom: number,
+      placements?: Pick<
+        Deck["rooms"][number],
+        "hull" | "side" | "row" | "kind"
+      >[],
     ) {
       if (canvas.width !== innerWidth || canvas.height !== innerHeight)
         renderer.setSize(innerWidth, innerHeight, false);
@@ -572,6 +590,31 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
         marker.scale.set(r * cell, 10, s * cell);
         marker.material.color.setHex(valid && !remove ? 0x22ffab : 0xff3344);
       }
+      proposals.count = Math.min(placements?.length ?? 0, 120);
+      for (let i = 0; i < proposals.count; i++) {
+        const { hull, side, row, kind } = placements![i];
+        const part = plan.hulls[hull];
+        if (!part) {
+          proposals.count = i;
+          break;
+        }
+        const [a, b, w, h] = part.rect(
+          part.bayOffset(side),
+          row,
+          2,
+          d.catalog[kind][2],
+        );
+        transform.position.set(
+          (a + w / 2) * cell,
+          deckHeight + 2,
+          (b + h / 2) * cell,
+        );
+        transform.rotation.set(0, 0, 0);
+        transform.scale.set(w * cell, 4, h * cell);
+        transform.updateMatrix();
+        proposals.setMatrixAt(i, transform.matrix);
+      }
+      proposals.instanceMatrix.needsUpdate = true;
       globe.rotation.y = now / 6400;
       residents(d, now, focus);
       renderer.render(scene, camera);

@@ -25,8 +25,9 @@ export function stationDeck(
  <button id="deckLaunch" class="primary"></button>
  <label>Facility <select id="deckRooms"></select></label>
  <button id="deckConnect" hidden>Connect 30 sectors · $18,000 · 90 mat</button><button id="deckRemove">Remove</button>
- <label>Extend <select id="deckHulls"></select></label></div>
- <section id="deckReview" hidden aria-label="Station construction review"><h3>Review construction</h3><p id="deckQuote"></p><div class="deckReviewActions"><button id="deckCancel">Cancel</button><button id="deckApprove" class="primary">Approve</button></div></section></footer>`;
+ <label>Extend <select id="deckHulls"></select></label><button id="deckDistrictToggle" aria-expanded="false">District plan</button></div>
+ <div id="deckDistrict" hidden><label>Area <select id="deckDistrictArea"><option>Entire station</option><option>Core and research</option><option>Habitat ring</option><option>Cargo terminal</option></select></label><label>Facilities <input id="deckCount" type="number" min="1" max="32" value="4" required></label><button id="deckBatch">Assess district</button></div>
+ <section id="deckReview" hidden aria-label="Station construction review"><h3>Review construction</h3><p id="deckQuote"></p><div class="deckReviewActions"><button id="deckLocate" hidden>Locate</button><button id="deckCancel">Cancel</button><button id="deckApprove" class="primary">Approve</button></div></section></footer>`;
   document.body.append(panel);
   const bar = document.getElementById("planningBar")!;
   const barHome = document.createComment("Planning HUD");
@@ -71,25 +72,74 @@ export function stationDeck(
     affordable: boolean;
     availableCash: number;
     availableMaterials: number;
+    placements: Pick<Deck["rooms"][number], "hull" | "side" | "row" | "kind">[];
     forecast: Pick<
       Deck,
       "beds" | "air" | "water" | "power" | "free" | "capacity" | "limiting"
     >;
   };
   let review: { action: object; quote: Assessment } | undefined;
+  const district = get("deckDistrict");
+  get("deckDistrictToggle").onclick = () => {
+    district.hidden = !district.hidden;
+    get("deckDistrictToggle").setAttribute(
+      "aria-expanded",
+      String(!district.hidden),
+    );
+  };
+  get("deckBatch").onclick = () => {
+    const countField = get("deckCount") as HTMLInputElement;
+    if (!countField.reportValidity()) return;
+    void request({
+      type: "batch_install",
+      district: (get("deckDistrictArea") as HTMLSelectElement).selectedIndex,
+      count: countField.valueAsNumber,
+      kind: rooms.selectedIndex,
+    });
+  };
+
   function cancelReview() {
     review = undefined;
     get("deckReview").hidden = true;
     get("deckTools").hidden = false;
   }
+  get("deckLocate").onclick = () => {
+    const sites = review?.quote.placements ?? [];
+    const points = sites.flatMap((site) => {
+      const part = plan.hulls[site.hull];
+      if (!part) return [];
+      const [a, b, w, h] = part.rect(
+        part.bayOffset(site.side),
+        site.row,
+        2,
+        d!.catalog[site.kind][2],
+      );
+      return [
+        project(a, b),
+        project(a + w, b),
+        project(a, b + h),
+        project(a + w, b + h),
+      ];
+    });
+    if (!points.length) return;
+    const xs = points.map((p) => p[0]),
+      ys = points.map((p) => p[1]);
+    const minX = Math.min(...xs),
+      maxX = Math.max(...xs),
+      minY = Math.min(...ys),
+      maxY = Math.max(...ys);
+    zoom = Math.min(
+      2.3,
+      (innerWidth - 80) / (maxX - minX + 220),
+      (innerHeight - 260) / (maxY - minY + 160),
+    );
+    x = innerWidth / 2 - ((minX + maxX) * zoom) / 2;
+    y = innerHeight / 2 - 65 - ((minY + maxY) * zoom) / 2;
+    hover = undefined;
+  };
   get("deckCancel").onclick = cancelReview;
-  get("deckApprove").onclick = async () => {
-    const proposal = review;
-    if (!proposal) return;
-    while (waiting && review === proposal && panel.open)
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    if (review === proposal && panel.open)
-      void request(proposal.action, proposal.quote);
+  get("deckApprove").onclick = () => {
+    if (review) void request(review.action, review.quote);
   };
 
   get("deckOverview").onclick = () => {
@@ -177,6 +227,7 @@ export function stationDeck(
       x,
       y,
       zoom,
+      d.revision ? review?.quote.placements : undefined,
     );
     // Camera and crew animation run independently of the text and controls.
     const hud = [
@@ -302,6 +353,23 @@ export function stationDeck(
   }
   async function request(action?: object, approval?: Assessment) {
     if (!panel.open) return;
+    const requestEpoch = epoch;
+    if (action) {
+      const deadline = performance.now() + 2000;
+      while (
+        waiting &&
+        panel.open &&
+        epoch === requestEpoch &&
+        performance.now() < deadline
+      )
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      if (
+        !panel.open ||
+        epoch !== requestEpoch ||
+        (approval && review?.quote !== approval)
+      )
+        return;
+    }
     if (review && action && !approval)
       return status("Approve or cancel the current proposal");
     if (waiting) {
@@ -326,14 +394,34 @@ export function stationDeck(
         get("deckQuote").textContent =
           `${quote.payerName} · $${quote.cost.toLocaleString()} · ${quote.materials} materials · ${quote.duration / 10}s assembly. ${quote.affordable ? "" : "Insufficient available cash or materials."} Projected capacity ${quote.forecast.capacity} (limited by ${quote.forecast.limiting}), ${quote.forecast.free} open tiles.`;
         (get("deckApprove") as HTMLButtonElement).disabled = !quote.affordable;
+        district.hidden = true;
+        get("deckDistrictToggle").setAttribute("aria-expanded", "false");
         get("deckTools").hidden = true;
+        if (d!.revision && quote.placements.length > 1) {
+          const modules = new Set(quote.placements.map((p) => p.hull + 1));
+          get("deckQuote").textContent +=
+            ` ${quote.placements.length} facilities in ${modules.size} ${modules.size === 1 ? "module" : "modules"}.`;
+        }
+        get("deckLocate").hidden =
+          !d!.revision ||
+          !quote.placements.some((p) => p.hull < plan.hulls.length);
         get("deckReview").hidden = false;
         return;
       }
       const next = await command<Deck>({
         command: "station_deck",
         request: action
-          ? { revision: approval!.revision, payer: approval!.payer, action }
+          ? {
+              revision: approval!.revision,
+              payer: approval!.payer,
+              expected_placements: approval!.placements.map((p) => [
+                p.hull,
+                p.side,
+                p.row,
+                p.kind,
+              ]),
+              action,
+            }
           : null,
       });
       if (action) {
@@ -423,6 +511,7 @@ export function stationDeck(
       focus = -1;
       return;
     }
+    if (review) return;
     const target = bay(e);
     if (!target) return status("The aisle must stay clear · Use a side bay");
     const { hull, side, row, room } = target;
@@ -479,6 +568,8 @@ export function stationDeck(
   };
   panel.onclose = () => {
     cancelReview();
+    district.hidden = true;
+    get("deckDistrictToggle").setAttribute("aria-expanded", "false");
     get("deckOverviewPanel").hidden = true;
     get("deckOverview").setAttribute("aria-expanded", "false");
     barHome.after(bar);

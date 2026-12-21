@@ -244,6 +244,20 @@ try {
   }
   await deckReady();
   if (capture) await page.screenshot({ path: `${capture}/extensions.png` });
+  await page.click("#deckDistrictToggle");
+  await page.selectOption("#deckDistrictArea", { label: "Habitat ring" });
+  await page.fill("#deckCount", "6");
+  await page.click("#deckBatch");
+  await page.waitForFunction(() =>
+    document.querySelector("#deckQuote").textContent.includes("6 facilities"),
+  );
+  await page.click("#deckLocate");
+  await deckReady();
+  if (capture) await page.screenshot({ path: `${capture}/district-plan.png` });
+  await page.click("#deckApprove");
+  await page.waitForSelector(
+    '#stationDeck[data-revision="7"][data-ready="true"]',
+  );
   await toggleSimulation(page);
   await page.waitForFunction(
     () => document.querySelector("#planPause").dataset.rate === "0",

@@ -121,3 +121,7 @@
 #deckOverviewPanel[hidden] { display: none; }
 
 #stationDeck #cityResidents { display: none; }
+
+#deckDistrict:not([hidden]) { display: flex; flex-wrap: wrap; justify-content: center; align-items: end; gap: 8px; margin-top: 8px; }
+#deckCount { width: 64px; }
+#stationDeck:not([data-phase="active"]) #deckDistrict { display: none; }
