@@ -1,4 +1,5 @@
 import * as T from "three";
+import type { StationExterior } from "../campaign";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 // Atlas scale is deliberately exaggerated for visibility, but the structure
@@ -51,7 +52,11 @@ class OrbitalStation extends T.Mesh<T.BufferGeometry, T.MeshLambertMaterial> {
   }
 }
 
-export function orbitalStation(scale: number, center: T.Vector3) {
+export function orbitalStation(
+  scale: number,
+  center: T.Vector3,
+  layout?: StationExterior | null,
+) {
   const parts: T.BufferGeometry[] = [];
   const lampParts = new Map<
     string,
@@ -219,6 +224,330 @@ export function orbitalStation(scale: number, center: T.Vector3) {
     const top = along(0.12);
     top[1] += radius * 1.03;
     lamp(top, 0x64f4cf, 2, 0.065);
+  }
+
+  if (layout) {
+    // The exterior and build editor share deck cells and pressure-hull bounds.
+    // The atlas uses one fixed conversion for every deck and later extension.
+    const unit = 0.04;
+    const detail = scale >= 0.1;
+    const position = (x: number, z: number, y: number): Vec => [
+      x * unit,
+      y,
+      (z + 76) * unit,
+    ];
+    const solid = (
+      rect: [number, number, number, number],
+      y: number,
+      height: number,
+      tint: number,
+    ) => {
+      const [x, z, w, h] = rect;
+      box(
+        position(x + w / 2, z + h / 2, y),
+        [w * unit, height, h * unit],
+        tint,
+      );
+    };
+    for (const level of layout.levels) {
+      const y = level.index * 0.68;
+      // Merge overlapping passage footprints into non-overlapping rows,
+      // preserving vacuum in the ring's four openings.
+      const occupied = new Map<number, Set<number>>();
+      for (const rect of [[-8, -8, 16, 16], ...level.passages] as [
+        number,
+        number,
+        number,
+        number,
+      ][]) {
+        const [x, z, w, h] = rect;
+        for (let j = z; j < z + h; j++) {
+          let row = occupied.get(j);
+          if (!row) occupied.set(j, (row = new Set()));
+          for (let i = x; i < x + w; i++) row.add(i);
+        }
+      }
+      for (const h of level.hulls) {
+        const [x, z, w, d] = h.rect;
+        for (let j = z; j < z + d; j++)
+          for (let i = x; i < x + w; i++) occupied.get(j)?.delete(i);
+      }
+      // Fuse identical runs on adjacent rows into rectangular roof sections.
+      // This keeps the whole station cheap to render even at system scale.
+      const active = new Map<string, [number, number, number, number]>();
+      const finishRun = (rect: [number, number, number, number]) => {
+        solid(rect, y, 0.25, level.ready ? p.alloy : p.dark);
+        if (!detail || !level.ready) return;
+        const [x, z, w, h] = rect;
+        const horizontal = w >= h;
+        const longer = Math.max(w, h),
+          shorter = Math.min(w, h);
+        const along = (length: number, lateral: number, height: number) =>
+          horizontal
+            ? position(x + length, z + lateral, height)
+            : position(x + lateral, z + length, height);
+        if (shorter < 3 || longer < 3) return;
+        solid(
+          [x + 0.08, z + 0.08, w - 0.16, h - 0.16],
+          y + 0.133,
+          0.025,
+          level.safe ? p.white : p.copper,
+        );
+        for (const edge of [0.32, shorter - 0.32]) {
+          bar(
+            along(0.3, edge, y + 0.15),
+            along(longer - 0.3, edge, y + 0.15),
+            0.022,
+            p.dark,
+            true,
+          );
+          bar(
+            along(0.3, edge, y + 0.19),
+            along(longer - 0.3, edge, y + 0.19),
+            0.014,
+            p.copper,
+            true,
+          );
+        }
+        for (let i = 3; i < longer - 1; i += 6) {
+          box(
+            along(i, shorter / 2, y + 0.16),
+            horizontal
+              ? [0.033, 0.035, shorter * unit]
+              : [shorter * unit, 0.035, 0.033],
+            p.alloy,
+          );
+          box(
+            along(i, shorter / 2, y + 0.185),
+            [0.055, 0.027, 0.06],
+            level.safe ? p.teal : p.copper,
+          );
+        }
+      };
+      for (const z of [...occupied.keys()].sort((a, b) => a - b)) {
+        const sorted = [...occupied.get(z)!].sort((a, b) => a - b);
+        const present = new Set<string>();
+        for (let i = 0; i < sorted.length;) {
+          const start = sorted[i];
+          let end = start + 1;
+          i++;
+          while (i < sorted.length && sorted[i] === end) {
+            end++;
+            i++;
+          }
+          const key = `${start}/${end}`;
+          present.add(key);
+          const previous = active.get(key);
+          if (previous && previous[1] + previous[3] === z) previous[3]++;
+          else {
+            if (previous) finishRun(previous);
+            active.set(key, [start, z, end - start, 1]);
+          }
+        }
+        for (const [key, rect] of active)
+          if (!present.has(key)) {
+            finishRun(rect);
+            active.delete(key);
+          }
+      }
+      for (const rect of active.values()) finishRun(rect);
+      const structures: [
+        [number, number, number, number],
+        ...Array<[number, number, number, number]>,
+      ] = [
+        [-8, -8, 16, 16],
+        ...level.passages,
+        ...level.hulls.map((h) => h.rect),
+      ];
+      const intersects = (
+        a: [number, number, number, number],
+        b: [number, number, number, number],
+      ) =>
+        a[0] < b[0] + b[2] &&
+        b[0] < a[0] + a[2] &&
+        a[1] < b[1] + b[3] &&
+        b[1] < a[1] + a[3];
+      for (const hull of level.hulls) {
+        const [x, z, w, h] = hull.rect;
+        const xc = x + w / 2,
+          zc = z + h / 2;
+        const tint = hull.ready ? (level.safe ? p.white : p.copper) : p.dark;
+        solid(hull.rect, y, 0.34, tint);
+        const longitudinal = hull.axis === 0 ? w : h;
+        const width = hull.axis === 0 ? h : w;
+        const at = (along: number, across: number, height: number) =>
+          hull.axis === 0
+            ? position(x + along, z + across, height)
+            : position(x + across, z + along, height);
+        if (detail) {
+          solid(
+            [x + 0.45, z + 0.45, w - 0.9, h - 0.9],
+            y + 0.19,
+            0.055,
+            hull.ready ? p.alloy : p.shadow,
+          );
+          solid(
+            [x + 1.55, z + 1.55, w - 3.1, h - 3.1],
+            y + 0.24,
+            0.045,
+            hull.ready ? p.hull : p.dark,
+          );
+          const windowTint = hull.ready
+            ? level.safe
+              ? p.glass
+              : 0x9a4430
+            : p.shadow;
+          for (const edge of [0.22, width - 0.22]) {
+            box(
+              at(longitudinal / 2, edge, y + 0.025),
+              hull.axis === 0
+                ? [longitudinal * unit - 0.045, 0.12, 0.026]
+                : [0.026, 0.12, longitudinal * unit - 0.045],
+              p.dark,
+            );
+            for (let i = 2; i < longitudinal - 1; i += 3) {
+              box(
+                at(i, edge, y + 0.035),
+                hull.axis === 0 ? [0.075, 0.07, 0.033] : [0.033, 0.07, 0.075],
+                windowTint,
+              );
+              box(
+                at(i, edge, y + 0.095),
+                hull.axis === 0 ? [0.075, 0.018, 0.033] : [0.033, 0.018, 0.075],
+                p.copper,
+              );
+            }
+            bar(
+              at(0.8, edge, y + 0.205),
+              at(longitudinal - 0.8, edge, y + 0.205),
+              0.023,
+              p.alloy,
+              true,
+            );
+          }
+          for (let i = 1; i < longitudinal; i += 4) {
+            box(
+              at(i, width / 2, y + 0.265),
+              hull.axis === 0
+                ? [0.035, 0.055, (width - 2) * unit]
+                : [(width - 2) * unit, 0.055, 0.035],
+              hull.ready ? p.copper : p.gold,
+            );
+            box(at(i, width * 0.28, y + 0.293), [0.085, 0.035, 0.07], p.shadow);
+            box(
+              at(i, width * 0.72, y + 0.293),
+              [0.075, 0.04, 0.075],
+              hull.ready ? p.glass : p.shadow,
+            );
+          }
+          for (const edge of [width * 0.18, width * 0.82]) {
+            bar(
+              at(1, edge, y + 0.29),
+              at(longitudinal - 1, edge, y + 0.29),
+              0.017,
+              p.dark,
+              true,
+            );
+          }
+          lamp(
+            at(longitudinal / 2, width / 2, y + 0.335),
+            level.safe ? 0x65ffd6 : 0xff5539,
+            hull.id % 6,
+            0.035,
+          );
+        }
+        if (
+          hull.ready &&
+          level.index === 0 &&
+          (hull.kind === 3 ? hull.id % 3 === 0 : hull.id % 4 === 2)
+        ) {
+          const span = Math.min(longitudinal - 2, 14);
+          const along = (longitudinal - span) / 2;
+          for (const side of [1, -1]) {
+            const lateral = side > 0 ? width + 3 : -15;
+            const panelRect: [number, number, number, number] =
+              hull.axis === 0
+                ? [x + along, z + lateral, span, 12]
+                : [x + lateral, z + along, 12, span];
+            if (structures.some((rect) => intersects(panelRect, rect)))
+              continue;
+            structures.push(panelRect);
+            solid(panelRect, y + 0.015, 0.045, p.alloy);
+            solid(
+              [
+                panelRect[0] + 0.35,
+                panelRect[1] + 0.35,
+                panelRect[2] - 0.7,
+                panelRect[3] - 0.7,
+              ],
+              y + 0.045,
+              0.018,
+              p.solar,
+            );
+            const mid = longitudinal / 2;
+            bar(
+              at(mid, side > 0 ? width : 0, y),
+              at(mid, lateral + 6, y),
+              0.05,
+              p.alloy,
+            );
+            if (detail) {
+              bar(
+                at(mid - 2, side > 0 ? width : 0, y - 0.07),
+                at(mid, lateral + 6, y),
+                0.022,
+                p.shadow,
+              );
+              bar(
+                at(mid + 2, side > 0 ? width : 0, y - 0.07),
+                at(mid, lateral + 6, y),
+                0.022,
+                p.shadow,
+              );
+              for (let i = 1; i < span; i += 2)
+                for (let j = 1; j < 12; j += 2) {
+                  box(
+                    at(along + i, lateral + j, y + 0.062),
+                    [0.071, 0.016, 0.071],
+                    (i + j) % 4 === 0 ? p.solarLight : p.solar,
+                  );
+                }
+              lamp(
+                at(mid, lateral + 11, y + 0.09),
+                0x6bffcb,
+                hull.id % 6,
+                0.05,
+              );
+            }
+            break;
+          }
+        }
+        if (!hull.ready && detail) {
+          bar(
+            at(0, 0, y + 0.2),
+            at(longitudinal, width, y + 0.2),
+            0.018,
+            p.gold,
+          );
+          bar(
+            at(0, width, y + 0.2),
+            at(longitudinal, 0, y + 0.2),
+            0.018,
+            p.gold,
+          );
+        }
+        // The real hull bounds, not the authored preview's silhouette, set
+        // the ends of newly purchased wings.
+        if (hull.ready && detail)
+          box(position(xc, zc, y + 0.21), [0.13, 0.05, 0.13], p.shadow);
+      }
+      if (level.ready) {
+        box(position(4, 4, y + 0.3), [0.14, 0.32, 0.14], p.hull);
+        if (level.index > 0)
+          bar(position(4, 4, y - 0.65), position(4, 4, y + 0.3), 0.13, p.alloy);
+      }
+    }
+    return finish();
   }
 
   // At the system scale, retain the major silhouettes of the inspection model

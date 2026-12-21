@@ -229,6 +229,7 @@ export class UniversalMap {
   private readonly atlasPending = new Set<number>();
   private atlasRevision = 0;
   private campaign?: Campaign;
+  private stationKey="";
   private managed?: ManagedCity;
   private selected = "";
   private reports: Footprint[] = [];
@@ -413,6 +414,7 @@ export class UniversalMap {
     this.atlases.clear();
     this.atlasPending.clear();
     this.campaign = undefined;
+    this.stationKey="";
     this.managed = undefined;
     this.selected = "";
     for (const view of this.scenes.values()) {
@@ -440,6 +442,22 @@ export class UniversalMap {
       this.selected !== selected ||
       this.managed !== managed ||
       this.mapTime !== time;
+    const stationKey=JSON.stringify(campaign.station_exterior??null);
+    if(stationKey!==this.stationKey){
+      this.stationKey=stationKey;
+      for(const view of this.scenes.values()){
+        const prior=view.station;
+        if(!prior) continue;
+        const replacement=orbitalStation(prior.scale.x,prior.position,campaign.station_exterior);
+        replacement.quaternion.copy(prior.quaternion);
+        const parent=prior.parent??view.root;
+        parent.remove(prior);
+        dispose(prior);
+        parent.add(replacement);
+        view.station=replacement;
+      }
+      this.dirty=true;
+    }
     this.campaign = campaign;
     this.selected = selected;
     this.managed = managed;
@@ -712,7 +730,7 @@ export class UniversalMap {
     resolution: number,
   ) {
     if (id === "earth_orbit") {
-      view.station = orbitalStation(radius, center);
+      view.station = orbitalStation(radius, center,this.campaign?.station_exterior);
       view.root.add(view.station);
       return;
     }
@@ -1872,6 +1890,7 @@ export class UniversalMap {
     if (source !== target) this.configure(target, high, high);
     const meteorChanged = this.sky.meteor.update(dt, animateSky, active.camera.aspect);
     const stationChanged = low <= 2 && !!source.station?.updateLights(now, this.reducedMotion.matches);
+    if(source.station){this.canvas.dataset.stationModules=String(this.campaign?.station_exterior?.moduleCount??34);this.canvas.dataset.stationDecks=String(this.campaign?.station_exterior?.levels.length??1);}
     const draw =
       moving || this.dirty || skyChanged || meteorChanged || stationChanged ||
       (this.previewing && low <= 2 && !this.reducedMotion.matches);

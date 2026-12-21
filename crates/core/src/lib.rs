@@ -284,6 +284,7 @@ const FRONTIER_VERSION: u32 = 25;
 const STATION_VERSION: u32 = 26;
 const STATION_OPERATIONS_VERSION: u32 = 27;
 const STATION_DECKS_VERSION: u32 = 28;
+const STATION_SAFETY_VERSION:u32=29;
 const SNAPSHOT_LIMIT: u64 = 128 * 1024 * 1024;
 fn snapshot_options() -> impl Options {
     bincode::DefaultOptions::new()
@@ -301,6 +302,9 @@ pub extern "C" fn snapshot_save() -> usize {
                 let incidents = events::capture(active, campaign.as_ref());
                 let operations = specialized::capture(active, campaign.as_ref());
                 if let Some(region) = campaign.as_ref().filter(|c| c.station.started()) {
+                    if region.station.safety.started() {
+                        return snapshot_options().serialize(&(STATION_SAFETY_VERSION,active,campaign,urban,incidents,operations,&region.frontier,&region.station,&region.station.operations,&region.station.upper_decks,&region.station.safety)).unwrap();
+                    }
                     if !region.station.upper_decks.is_empty() {
                         return snapshot_options().serialize(&(STATION_DECKS_VERSION, active, campaign, urban, incidents, operations, &region.frontier, &region.station, &region.station.operations, &region.station.upper_decks)).unwrap();
                     }
@@ -386,6 +390,24 @@ fn install_snapshot(mut pop: Population, mut campaign: Option<campaign::Campaign
 
 #[no_mangle]
 pub extern "C" fn snapshot_load(size: usize, count: usize) -> bool {
+    if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&STATION_SAFETY_VERSION.to_le_bytes())) {
+        let Ok((STATION_SAFETY_VERSION,mut pop,Some(mut region),urban,incidents,specialized,frontier,mut deck,ops,upper_decks,safety))=
+            SNAPSHOT.with_borrow(|bytes|snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,
+                events::Snapshot,specialized::Snapshot,frontier::Frontier,station::Station,station::operations::Operations,Vec<station::Station>,station::safety::Safety)>(bytes))
+        else{return false;};
+        if !deck.valid(pop.clock()) || !ops.valid_or_default(pop.clock()) {return false;}
+        deck.operations=ops;
+        deck.upper_decks=upper_decks;
+        if !deck.valid_decks(pop.clock()) || !safety.valid(deck.upper_decks.len()+1,pop.clock()) {return false;}
+        deck.safety=safety;
+        region.frontier=frontier;
+        region.station=deck;
+        if !urban_geometry::restore(&mut pop,Some(&mut region),urban)
+          || !events::restore(&mut pop,Some(&mut region),incidents,false)
+          || !specialized::restore(&mut pop,Some(&mut region),specialized)
+          || !pop.matches(size,count) || !region.validate(&pop) {return false;}
+        return install_snapshot(pop,Some(region),STATION_SAFETY_VERSION);
+    }
     if SNAPSHOT.with_borrow(|bytes| bytes.starts_with(&STATION_DECKS_VERSION.to_le_bytes())) {
         let Ok((STATION_DECKS_VERSION, mut pop, Some(mut region), urban, incidents, specialized, frontier, mut deck, ops, upper_decks)) =
             SNAPSHOT.with_borrow(|bytes| snapshot_options().deserialize::<(

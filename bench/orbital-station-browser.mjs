@@ -353,6 +353,33 @@ try {
   if (capture)
     await page.screenshot({ path: `${capture}/operations-active.png` });
   await page.click("#deckLogistics");
+  await page.selectOption("#deckLevel", "1");
+  await page.waitForSelector('#stationDeck[data-deck="1"]');
+  await page.click("#deckSafety");
+  await page.click("#deckDrill");
+  await page.click("#deckApprove");
+  await page.waitForSelector('#stationDeck[data-revision="15"]');
+  await skip();
+  await page.waitForSelector('#stationDeck[data-isolated="true"]');
+  if (capture)
+    await page.screenshot({ path: `${capture}/pressure-isolation.png` });
+  await page.click("#deckRepair");
+  await page.click("#deckApprove");
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#deckPressureStatus")
+      .textContent.includes("Repair in progress"),
+  );
+  await skip();
+  await page.waitForFunction(
+    () => !document.querySelector("#deckReopen").disabled,
+  );
+  await page.click("#deckReopen");
+  await page.click("#deckApprove");
+  await page.waitForSelector('#stationDeck[data-isolated="false"]');
+  if (capture)
+    await page.screenshot({ path: `${capture}/pressure-restored.png` });
+  await page.click("#deckSafety");
 
   if ((await page.locator("#planPause").getAttribute("data-rate")) !== "0")
     await toggleSimulation(page);
@@ -363,6 +390,12 @@ try {
   await page.click("#leaveDeck");
   await page.click('#universalNavigation [data-map-level="planet"]');
   await ready("planet", "earth_orbit", "2.000");
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#regionalCanvas").dataset.stationDecks === "2" &&
+      document.querySelector("#regionalCanvas").dataset.stationModules === "41",
+  );
+  if (capture) await page.screenshot({ path: `${capture}/built-exterior.png` });
   await page.mouse.move(600, 450);
   await page.mouse.wheel(0, 210);
   await ready("system", "earth_orbit", "2.500");

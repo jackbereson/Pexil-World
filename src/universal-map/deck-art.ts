@@ -5,6 +5,14 @@ import { TileCache } from "../tiles";
 import { pitch, type Lot } from "../world";
 type CrewMember = {
   id: number;
+  deck: number;
+  homeDeck: number;
+  homeName: string;
+  workDeck: number;
+  workName: string;
+  targetDeck: number;
+  targetName: string;
+  liftTo: number | null;
   home: number;
   target: number;
   work: number;
@@ -51,13 +59,30 @@ export interface StationOperations {
   sourceFunding: number;
   sourceName: string;
 }
+export interface PressureZone {
+  deck: number;
+  pressure: number;
+  safe: boolean;
+  isolated: boolean;
+  leak: boolean;
+  repairTicks: number | null;
+  canReopen: boolean;
+}
 export interface Deck {
+  safety: {
+    current: PressureZone;
+    zones: PressureZone[];
+    incidents: number;
+    blockedBeds: number;
+  };
   deckIndex: number;
   deckCount: number;
   stationCrew: number;
+  assignedCrew: number;
   stationFree: number;
   operations: StationOperations;
   crew: CrewMember[];
+  crewLocations: { id: number; deck: number; liftTo: number | null }[];
   aisleWidth: number;
   sectorLength: number;
   positions: [number, number, number][];
@@ -163,7 +188,11 @@ function deckBackground(scene: T.Scene) {
   mask.minFilter = mask.magFilter = T.NearestFilter;
   mask.flipY = false;
   const material = new T.ShaderMaterial({
-    uniforms: { floorMask: { value: mask }, cells: { value: size } },
+    uniforms: {
+      floorMask: { value: mask },
+      cells: { value: size },
+      alert: { value: 0 },
+    },
     vertexShader: `
       varying vec2 deckUV;
       void main(){
@@ -173,6 +202,7 @@ function deckBackground(scene: T.Scene) {
     fragmentShader: `
       uniform sampler2D floorMask;
       uniform float cells;
+      uniform float alert;
       varying vec2 deckUV;
       void main(){
         vec2 p = deckUV * cells;
@@ -198,6 +228,7 @@ function deckBackground(scene: T.Scene) {
           float line = base.b>.72 ? f.x : f.y;
           if(line<.05) color = mix(color,vec3(.99,.56,.19),detail);
         }
+        color=mix(color,vec3(.69,.21,.16),alert);
         gl_FragColor = vec4(color,1.);
       }`,
   });
@@ -226,6 +257,11 @@ function deckBackground(scene: T.Scene) {
       clearWalls();
     },
     update(d: Deck, plan: Layout) {
+      material.uniforms.alert.value = d.safety.current.safe
+        ? d.safety.current.leak
+          ? 0.22
+          : 0
+        : 0.56;
       const key = d.hulls
         .map((h) => [h.arm, h.kind, +(h.ready <= d.tick)].join(":"))
         .join("/");
@@ -558,6 +594,8 @@ export function deckRenderer(canvas: HTMLCanvasElement) {
         d.deckIndex,
         d.deckCount,
         d.revision,
+        d.safety.current.safe,
+        d.safety.current.leak,
         ...d.hulls.map((h) => +(h.ready <= d.tick)),
         ...d.rooms.map((r) => +(r.ready <= d.tick)),
       ].join("/");

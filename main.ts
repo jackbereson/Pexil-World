@@ -3053,7 +3053,12 @@ const enterStation = stationDeck(
       if (city.id === managed?.id) { managed = city; refreshManagement(); }
     }).catch(error => notice(String(error)));
   },
-  updateLocationTitle,
+  () => {
+    updateLocationTitle();
+    if(!document.querySelector<HTMLDialogElement>("#stationDeck")?.open && campaign) {
+      void population.command<Campaign>({command:"campaign_state"}).then(next=>{campaign=next;renderRegion();}).catch(error=>notice(String(error)));
+    }
+  },
 );
 el("regionalCanvas").addEventListener("stationdeck", enterStation);
 const regionalMap = new UniversalMap(
@@ -3345,7 +3350,8 @@ function renderRegion() {
     el("universalLevel").textContent = "Station overview";
     el("regionContext").textContent = "ORBITAL STATION";
     el("regionTitle").textContent = "Earth orbit";
-    el("regionStatus").textContent = "Drag to orbit · Zoom in twice to build";
+    const structure=campaign.station_exterior;
+    el("regionStatus").textContent = structure ? `${structure.moduleCount} modules · ${structure.levels.length} decks · ${structure.levels.filter(d=>!d.safe).length} isolated` : "Drag to orbit · Zoom in twice to build";
   } else if (scale === "planet" && !observation && !uncharted) {
     el("regionContext").textContent = "PLANET";
     el("regionTitle").textContent = bodyInfo(body).name;

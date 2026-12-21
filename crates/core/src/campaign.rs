@@ -529,7 +529,7 @@ impl Campaign {
         .into_iter()
         .filter(|&world| self.check_destination(&active_city.id, world).is_ok())
         .collect();
-        json!({"frontier":self.frontier.view(self.atlas_seed(active)),"unlocked_worlds":unlocked_worlds,"active":active_city.id,"tick":active.clock(),"locations":self.locations,"cities":cities,"routes":self.routes,"deliveries":self.deliveries,"capital":self.capital,"material":self.material,"raw":self.raw,"goods":self.goods,"escrow":escrow,"funds":funds,"initial_funds":self.initial_funds,"programs":self.programs,"missions":self.missions,"surveyed":self.surveyed,"orbital_stock":self.orbital_stock,"orbital_support":self.orbital_support,"orbital_raw":self.orbital_raw,"payloads":self.payloads,"world_locations":self.world_locations,"colonies":self.colonies,"licenses":self.licenses,"diplomatic_funds":self.diplomatic_funds})
+        json!({"station_exterior":self.station.exterior(active.clock()),"frontier":self.frontier.view(self.atlas_seed(active)),"unlocked_worlds":unlocked_worlds,"active":active_city.id,"tick":active.clock(),"locations":self.locations,"cities":cities,"routes":self.routes,"deliveries":self.deliveries,"capital":self.capital,"material":self.material,"raw":self.raw,"goods":self.goods,"escrow":escrow,"funds":funds,"initial_funds":self.initial_funds,"programs":self.programs,"missions":self.missions,"surveyed":self.surveyed,"orbital_stock":self.orbital_stock,"orbital_support":self.orbital_support,"orbital_raw":self.orbital_raw,"payloads":self.payloads,"world_locations":self.world_locations,"colonies":self.colonies,"licenses":self.licenses,"diplomatic_funds":self.diplomatic_funds})
     }
     fn found(
         &mut self,
@@ -1320,7 +1320,7 @@ impl Campaign {
         if tick.is_multiple_of(60) {
             self.research(active, tick);
             self.colony_services(active, tick);
-            self.station.advance_operations(tick);
+            self.station.advance_operations(tick,self.atlas_seed(active));
         }
         if !self.missions.is_empty() && tick.is_multiple_of(60) {
             self.advance_missions(active, tick);

@@ -4,33 +4,68 @@ use super::{Station, HULLS, ROOMS};
 use std::collections::{BTreeMap, VecDeque};
 pub(super) const AISLE_WIDTH: i32 = 10;
 type Point = [i32; 2];
+struct Node {
+    point: Point,
+    adjacent: Vec<usize>,
+}
 pub(super) struct Floor {
     pub positions: Vec<[i32; 3]>,
     pub ports: [Point; 4],
     pub passages: Vec<[Point; 2]>,
-    graph: BTreeMap<Point, Vec<Point>>,
+    indices: BTreeMap<Point, usize>,
+    nodes: Vec<Node>,
+    routing: bool,
 }
 impl Floor {
+    fn node(&mut self, point: Point) -> usize {
+        if let Some(&id) = self.indices.get(&point) {
+            return id;
+        }
+        let id = self.nodes.len();
+        self.indices.insert(point, id);
+        self.nodes.push(Node {
+            point,
+            adjacent: Vec::new(),
+        });
+        id
+    }
     fn link(&mut self, mut a: Point, b: Point, visible: bool) {
         if visible {
             self.passages.push([a, b]);
+        }
+        if !self.routing {
+            return;
         }
         let step = [(b[0] - a[0]).signum(), (b[1] - a[1]).signum()];
         debug_assert!(step.contains(&0));
         while a != b {
             let next = [a[0] + step[0], a[1] + step[1]];
-            self.graph.entry(a).or_default().push(next);
-            self.graph.entry(next).or_default().push(a);
+            let from = self.node(a);
+            let to = self.node(next);
+            if !self.nodes[from].adjacent.contains(&to) {
+                self.nodes[from].adjacent.push(to);
+            }
+            if !self.nodes[to].adjacent.contains(&from) {
+                self.nodes[to].adjacent.push(from);
+            }
             a = next;
         }
     }
     pub fn new(station: &Station) -> Self {
+        Self::build(station, true)
+    }
+    pub fn outline(station: &Station) -> Self {
+        Self::build(station, false)
+    }
+    fn build(station: &Station, routing: bool) -> Self {
         let full = station.expanded();
         let mut floor = Self {
             positions: vec![],
             ports: [[0, 0]; 4],
             passages: vec![],
-            graph: BTreeMap::new(),
+            indices: BTreeMap::new(),
+            nodes: Vec::new(),
+            routing,
         };
         let mut ends = [8; 4];
         let mut modules = vec![];
@@ -55,6 +90,7 @@ impl Floor {
         for pair in plaza.windows(2) {
             floor.link(pair[0], pair[1], false);
         }
+        floor.link([2, 2], [3, 2], false);
         if full {
             // The ports sit beyond both the aisle and its two-cell service strip.
             let edge = AISLE_WIDTH / 2 + 2;
@@ -131,28 +167,37 @@ impl Floor {
         }
     }
     pub fn path(&self, from: Point, to: Point) -> Vec<Point> {
-        let mut previous = BTreeMap::from([(from, from)]);
-        let mut queue = VecDeque::from([from]);
+        if from == to {
+            return vec![from.map(|v| v * 2)];
+        }
+        let start = self.indices[&from];
+        let end = self.indices[&to];
+        // Integer adjacency and contiguous predecessor storage keep the
+        // ordered BFS deterministic without allocating a tree for each room trip.
+        let mut previous = vec![usize::MAX; self.nodes.len()];
+        previous[start] = start;
+        let mut queue = VecDeque::from([start]);
         while let Some(node) = queue.pop_front() {
-            if node == to {
+            if node == end {
                 break;
             }
-            for &next in &self.graph[&node] {
-                if let std::collections::btree_map::Entry::Vacant(entry) = previous.entry(next) {
-                    entry.insert(node);
+            for &next in &self.nodes[node].adjacent {
+                if previous[next] == usize::MAX {
+                    previous[next] = node;
                     queue.push_back(next);
                 }
             }
         }
         let mut route = vec![to];
-        let mut node = to;
-        while node != from {
-            let parent = previous[&node];
+        let mut node = end;
+        while node != start {
+            let parent = previous[node];
+            let point = self.nodes[parent].point;
             let n = route.len();
-            if n > 1 && (route[n - 2][0] == parent[0] || route[n - 2][1] == parent[1]) {
+            if n > 1 && (route[n - 2][0] == point[0] || route[n - 2][1] == point[1]) {
                 route.pop();
             }
-            route.push(parent);
+            route.push(point);
             node = parent;
         }
         route.reverse();

@@ -19,7 +19,7 @@ export function stationDeck(
   panel.id = "stationDeck";
   panel.innerHTML = `<canvas aria-label="Orbital construction deck"></canvas>
  <div class="deckHeader"><button id="leaveDeck">‹ Orbit</button><select id="deckLevel" aria-label="Station deck"><option value="0">Deck 01</option></select><button id="deckAdd">Add deck</button><span id="deckStats"></span>
- <button id="watchCrew" hidden>Shift</button><select id="deckArea" aria-label="Focus station area"><option>All modules</option><option>Command core</option><option>Habitat ring</option><option>Cargo terminal</option></select><button id="centerDeck">Fit</button><button id="deckOverview" aria-expanded="false">Overview</button><button id="deckLogistics" aria-expanded="false">Logistics</button></div>
+ <button id="watchCrew" hidden>Shift</button><select id="deckArea" aria-label="Focus station area"><option>All modules</option><option>Command core</option><option>Habitat ring</option><option>Cargo terminal</option></select><button id="centerDeck">Fit</button><button id="deckOverview" aria-expanded="false">Overview</button><button id="deckLogistics" aria-expanded="false">Logistics</button><button id="deckSafety" aria-expanded="false">Safety</button></div>
  <aside id="deckOverviewPanel" class="panel" hidden><h2>Station overview</h2><div id="deckOverviewMetrics"></div><h3>Assembly queue</h3><div id="deckQueue"></div></aside>
  <aside id="deckLogisticsPanel" class="panel" hidden>
  <h2>Station operations</h2><div id="deckAccounts" role="status"></div>
@@ -31,6 +31,7 @@ export function stationDeck(
  <h3>Staffing</h3><div class="stationOrder"><label>Crew target <input id="deckCrewTarget" type="number" min="0" max="64" value="12" required></label><button id="deckApplyCrew">Assess staffing</button></div>
  <h3>Research contracts</h3><div id="deckResearchInfo"></div><div class="stationOrder"><label>Data units <input id="deckDataQuantity" type="number" min="1" max="100" value="1" required></label><button id="deckExportData">Assess sale</button></div>
  </aside>
+ <aside id="deckSafetyPanel" class="panel" hidden><h2>Pressure control</h2><p id="deckPressureStatus" role="status"></p><div id="deckZones"></div><div class="stationOrder"><button id="deckDrill">Emergency drill</button><button id="deckIsolate">Isolate deck</button><button id="deckRepair">Repair seal</button><button id="deckReopen">Reopen deck</button></div><p>Bulkheads isolate each deck. Reopen a repaired deck only after pressure reaches 90 kPa.</p></aside>
  <footer><div id="deckHint" role="status"></div><div id="deckTools">
  <button id="deckLaunch" class="primary"></button>
  <label>Facility <select id="deckRooms"></select></label>
@@ -72,6 +73,7 @@ export function stationDeck(
     notice = "",
     expires = 0;
   let focus = -1;
+  let trackedCrew: number | undefined;
   let desiredDeck = 0;
   type Assessment = {
     revision: number;
@@ -154,33 +156,36 @@ export function stationDeck(
     if (review) void request(review.action, review.quote);
   };
 
-  function togglePanel(
-    button: string,
-    panelId: string,
-    otherButton: string,
-    otherPanel: string,
-  ) {
+  function togglePanel(button: string, panelId: string) {
     const target = get(panelId);
-    target.hidden = !target.hidden;
-    get(button).setAttribute("aria-expanded", String(!target.hidden));
-    get(otherPanel).hidden = true;
-    get(otherButton).setAttribute("aria-expanded", "false");
+    const show = target.hidden;
+    for (const [control, id] of [
+      ["deckOverview", "deckOverviewPanel"],
+      ["deckLogistics", "deckLogisticsPanel"],
+      ["deckSafety", "deckSafetyPanel"],
+    ]) {
+      get(id).hidden = id !== panelId || !show;
+      get(control).setAttribute(
+        "aria-expanded",
+        String(control === button && show),
+      );
+    }
     lastHud = "";
   }
   get("deckOverview").onclick = () =>
-    togglePanel(
-      "deckOverview",
-      "deckOverviewPanel",
-      "deckLogistics",
-      "deckLogisticsPanel",
-    );
+    togglePanel("deckOverview", "deckOverviewPanel");
   get("deckLogistics").onclick = () =>
-    togglePanel(
-      "deckLogistics",
-      "deckLogisticsPanel",
-      "deckOverview",
-      "deckOverviewPanel",
-    );
+    togglePanel("deckLogistics", "deckLogisticsPanel");
+  get("deckSafety").onclick = () =>
+    togglePanel("deckSafety", "deckSafetyPanel");
+  for (const [id, order] of [
+    ["deckDrill", "drill"],
+    ["deckIsolate", "isolate"],
+    ["deckRepair", "repair"],
+    ["deckReopen", "reopen"],
+  ]) {
+    get(id).onclick = () => void request({ type: "safety", order });
+  }
   get("deckFund").onclick = () => {
     const field = get("deckFundAmount") as HTMLInputElement;
     if (field.reportValidity())
@@ -226,6 +231,7 @@ export function stationDeck(
   watch.onclick = () => {
     if (!d) return;
     focus = focus + 1 >= d.crew.length ? -1 : focus + 1;
+    trackedCrew = d.crew[focus]?.id;
     hover = undefined;
   };
   let received = 0;
@@ -249,6 +255,7 @@ export function stationDeck(
     cancelReview();
     desiredDeck = index;
     focus = -1;
+    trackedCrew = undefined;
     hover = undefined;
     void request();
   }
@@ -370,17 +377,59 @@ export function stationDeck(
       button.style.top = y + v * zoom + "px";
       button.hidden =
         !d!.revision || d!.hulls.length >= (d!.expanded ? 62 : 32);
-      button.disabled = d!.hulls.some(
-        (h) => h.arm === arm && h.ready > d!.tick,
-      );
+      button.disabled =
+        !d!.safety.current.safe ||
+        d!.hulls.some((h) => h.arm === arm && h.ready > d!.tick);
     });
     get("deckStats").textContent =
       (d.revision ? "" : "Preview / ") +
       `${d.hulls.length} modules | ${d.crew.length} crew | ${d.free} open tiles` +
-      (d.deckCount > 1 ? ` | ${d.stationCrew} station crew` : "");
+      (d.deckCount > 1 ? ` | ${d.stationCrew} station crew` : "") +
+      (d.safety.current.safe && !d.safety.current.leak
+        ? ""
+        : ` | ${d.safety.current.isolated ? "ISOLATED" : "PRESSURE LOSS"} ${d.safety.current.pressure} kPa`);
     const ops = d.operations;
     const logisticsReady = !!d.revision && d.hulls[0].ready <= d.tick;
     get("deckLogistics").hidden = !logisticsReady;
+    const zone = d.safety.current;
+    rooms.disabled = !zone.safe;
+    hulls.disabled = !zone.safe;
+    (get("deckRemove") as HTMLButtonElement).disabled = !zone.safe;
+    (get("deckDistrictToggle") as HTMLButtonElement).disabled = !zone.safe;
+    get("deckSafety").hidden = !logisticsReady;
+    panel.dataset.pressure = String(zone.pressure);
+    panel.dataset.isolated = String(zone.isolated);
+    if (!get("deckSafetyPanel").hidden) {
+      get("deckPressureStatus").textContent =
+        zone.repairTicks !== null
+          ? `Repair in progress: ${Math.ceil(zone.repairTicks / 10)}s`
+          : zone.leak
+            ? "Pressure leak detected"
+            : zone.isolated
+              ? zone.canReopen
+                ? "Pressure test passed. Ready to reopen."
+                : "Waiting for repressurization"
+              : "Pressure stable.";
+      get("deckZones").replaceChildren(
+        ...d.safety.zones.map((z) => {
+          const row = document.createElement("div");
+          row.className = "stationMetric";
+          const label = document.createElement("span"),
+            value = document.createElement("b");
+          label.textContent = `Deck ${String(z.deck + 1).padStart(2, "0")}`;
+          value.textContent = `${z.pressure.toFixed(0)} kPa · ${z.isolated ? "Isolated" : z.leak ? "Leaking" : "Open"}`;
+          if (!z.safe) value.className = "pressureDanger";
+          row.append(label, value);
+          return row;
+        }),
+      );
+      (get("deckDrill") as HTMLButtonElement).disabled =
+        zone.leak || zone.isolated || zone.pressure !== 100;
+      (get("deckIsolate") as HTMLButtonElement).disabled = zone.isolated;
+      (get("deckRepair") as HTMLButtonElement).disabled =
+        !zone.isolated || !zone.leak || zone.repairTicks !== null;
+      (get("deckReopen") as HTMLButtonElement).disabled = !zone.canReopen;
+    }
     if (!get("deckLogisticsPanel").hidden) {
       const accounts = get("deckAccounts");
       if (ops.enabled) {
@@ -454,9 +503,11 @@ export function stationDeck(
     if (!get("deckOverviewPanel").hidden) {
       const metrics = [
         ["Modeled occupancy capacity", `${d.capacity} (${d.limiting})`],
-        ["Crew on this deck", d.crew.length],
+        ["Crew currently on this deck", d.crew.length],
+        ["Crew assigned to this deck", d.assignedCrew],
         ["Station crew", d.stationCrew],
         ["Station open tiles", d.stationFree],
+        ["Beds in isolated zones", d.safety.blockedBeds],
         ["Beds", d.beds],
         ["Oxygen capacity", d.air],
         ["Water capacity", d.water],
@@ -497,42 +548,34 @@ export function stationDeck(
     ]
       .filter(Boolean)
       .join(" · ");
-    const roomName = (index: number) => d!.catalog[d!.rooms[index].kind][0];
+    const deckName = (index: number) =>
+      "Deck " + String(index + 1).padStart(2, "0");
     get("deckHint").textContent =
       member && now >= expires
-        ? "Crew " +
-          (focus + 1) +
-          "   /   Home " +
-          roomName(member.home) +
-          "   /   Work " +
-          roomName(member.work) +
-          "   /   " +
-          (member.from.every((n, i) => member.to[i] === n)
-            ? "At "
-            : "Heading to ") +
-          roomName(member.target) +
-          "   /   Esc to exit shift view"
+        ? `Crew ${member.id + 1} / Home ${member.homeName} (${deckName(member.homeDeck)}) / Work ${member.workName} (${deckName(member.workDeck)}) / ${member.liftTo !== null ? `Lift to ${deckName(member.liftTo)}` : `${member.from.every((n, i) => member.to[i] === n) ? "At" : "Heading to"} ${member.targetName} (${deckName(member.targetDeck)})`} / Esc to exit shift view`
         : now < expires
           ? notice
-          : !d.revision
-            ? "Preview · 20 habitat sectors · 14 core, research and cargo modules · " +
-              d.rooms.length +
-              " facilities"
-            : pending
-              ? "Assembly · " +
-                Math.ceil(pending / 10) +
-                "s remaining" +
-                (paused() ? " · Resume to build" : "")
-              : remove
-                ? "Select a facility to dismantle · No refund"
-                : hover?.room !== undefined
-                  ? d.catalog[d.rooms[hover.room].kind][0] + " · Occupied"
-                  : w1 +
-                    "×" +
-                    l +
-                    "   " +
-                    details +
-                    "   ·   Place beside an aisle or use + to extend a wing";
+          : !zone.safe
+            ? "Deck isolated: repair the pressure seal and reopen through Safety."
+            : !d.revision
+              ? "Preview · 20 habitat sectors · 14 core, research and cargo modules · " +
+                d.rooms.length +
+                " facilities"
+              : pending
+                ? "Assembly · " +
+                  Math.ceil(pending / 10) +
+                  "s remaining" +
+                  (paused() ? " · Resume to build" : "")
+                : remove
+                  ? "Select a facility to dismantle · No refund"
+                  : hover?.room !== undefined
+                    ? d.catalog[d.rooms[hover.room].kind][0] + " · Occupied"
+                    : w1 +
+                      "×" +
+                      l +
+                      "   " +
+                      details +
+                      "   ·   Place beside an aisle or use + to extend a wing";
   }
   async function request(action?: object, approval?: Assessment) {
     if (!panel.open) return;
@@ -583,6 +626,9 @@ export function stationDeck(
           : "Review construction";
         get("deckQuote").textContent = quote.description
           ? `${quote.description} Cost $${quote.cost.toLocaleString()} from ${quote.payerName}.` +
+            (quote.materials
+              ? ` ${quote.materials} materials. ${quote.duration / 10}s repair.`
+              : "") +
             (quote.affordable ? "" : " Insufficient funds or cargo at source.")
           : `${quote.payerName} · $${quote.cost.toLocaleString()} · ${quote.materials} materials · ${quote.duration / 10}s assembly. ${quote.affordable ? "" : "Insufficient available cash or materials."} Projected capacity ${quote.forecast.capacity} (limited by ${quote.forecast.limiting}), ${quote.forecast.free} open tiles.`;
         (get("deckApprove") as HTMLButtonElement).disabled = !quote.affordable;
@@ -632,14 +678,21 @@ export function stationDeck(
         hover = undefined;
       }
       if (next.tick !== d?.tick) received = performance.now();
-      if (focus >= next.crew.length) focus = -1;
+      if (trackedCrew !== undefined) {
+        focus = next.crew.findIndex((c) => c.id === trackedCrew);
+        if (focus < 0) {
+          const location = next.crewLocations.find((c) => c.id === trackedCrew);
+          if (location) desiredDeck = location.deck;
+          else trackedCrew = undefined;
+        }
+      } else focus = -1;
       d = next;
       area.hidden = !d.expanded;
       get("deckConnect").hidden =
         d.deckIndex !== 0 || d.expanded || !d.revision;
       get("deckAdd").hidden = !d.revision || d.deckCount >= 3;
       (get("deckAdd") as HTMLButtonElement).disabled =
-        d.hulls[0].ready > d.tick;
+        d.hulls[0].ready > d.tick || d.safety.zones.some((z) => !z.safe);
       if (level.options.length !== d.deckCount)
         level.replaceChildren(
           ...Array.from(
@@ -648,6 +701,12 @@ export function stationDeck(
               new Option("Deck " + String(i + 1).padStart(2, "0"), String(i)),
           ),
         );
+      for (const z of d.safety.zones) {
+        level.options[z.deck].textContent =
+          "Deck " +
+          String(z.deck + 1).padStart(2, "0") +
+          (z.isolated ? " (isolated)" : "");
+      }
       level.value = String(d.deckIndex);
       panel.dataset.deck = String(d.deckIndex);
       panel.dataset.decks = String(d.deckCount);
@@ -685,6 +744,12 @@ export function stationDeck(
       panel.dataset.phase = d.revision ? "active" : "preview";
       panel.dataset.revision = String(d.revision);
       if (first || expanded || changedDeck) fit();
+      if (changedDeck && focus >= 0 && trackedCrew !== undefined) {
+        const member = next.crew[focus];
+        const [u, v] = project(member.from[0] / 2, member.from[1] / 2);
+        x = innerWidth / 2 - u * zoom;
+        y = innerHeight / 2 - v * zoom;
+      }
       if (action) expires = 0;
     } catch (error) {
       if (approval) cancelReview();
@@ -729,6 +794,7 @@ export function stationDeck(
     if (moved || !d?.revision || e.button !== 0) return;
     if (focus >= 0) {
       focus = -1;
+      trackedCrew = undefined;
       return;
     }
     if (review) return;
@@ -780,9 +846,10 @@ export function stationDeck(
     if (review && e.key === "Escape") {
       e.preventDefault();
       cancelReview();
-    } else if (focus >= 0 && e.key === "Escape") {
+    } else if (trackedCrew !== undefined && e.key === "Escape") {
       e.preventDefault();
       focus = -1;
+      trackedCrew = undefined;
     }
     e.stopPropagation();
   };
@@ -792,6 +859,8 @@ export function stationDeck(
     get("deckDistrictToggle").setAttribute("aria-expanded", "false");
     get("deckOverviewPanel").hidden = true;
     get("deckLogisticsPanel").hidden = true;
+    get("deckSafetyPanel").hidden = true;
+    get("deckSafety").setAttribute("aria-expanded", "false");
     get("deckLogistics").setAttribute("aria-expanded", "false");
     get("deckOverview").setAttribute("aria-expanded", "false");
     barHome.after(bar);
@@ -810,6 +879,7 @@ export function stationDeck(
     if (panel.open) return;
     desiredDeck = 0;
     focus = -1;
+    trackedCrew = undefined;
     display ??= deckRenderer(canvas);
     panel.prepend(bar);
     panel.showModal();

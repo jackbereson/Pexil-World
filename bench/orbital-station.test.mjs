@@ -31,3 +31,20 @@ test("orbital station is detailed at inspection scale and visible in the atlas",
   assert(!detail.updateLights(1680, true));
   assert.deepEqual(colors(), steady);
 });
+
+test("constructed station exterior follows hull rectangles and stacked deck bounds",()=>{
+  const base={index:0,ready:true,safe:true,hulls:[{id:0,kind:0,axis:0,rect:[8,-7,12,14],ready:true}],passages:[]};
+  const make=levels=>orbitalStation(1,new T.Vector3(),{moduleCount:levels.reduce((n,l)=>n+l.hulls.length,0),levels});
+  const initial=make([base]);
+  const firstBox=new T.Box3().setFromObject(initial);
+  const extension={id:1,kind:0,axis:0,rect:[20,-7,12,14],ready:true};
+  const expanded=make([{...base,hulls:[...base.hulls,extension]}]);
+  const secondBox=new T.Box3().setFromObject(expanded);
+  assert.ok(Math.abs((secondBox.max.x-firstBox.max.x)-.48)<.03);
+  const stacked=make([{...base,hulls:[...base.hulls,extension]},{...base,index:1}]);
+  const thirdBox=new T.Box3().setFromObject(stacked);
+  assert.ok(thirdBox.max.y>secondBox.max.y+.5);
+  assert(stacked.geometry.index.count/3<10000);
+  const isolated=make([{...base,safe:false}]);
+  assert.notDeepEqual(Array.from(isolated.geometry.attributes.color.array),Array.from(initial.geometry.attributes.color.array));
+});

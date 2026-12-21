@@ -108,7 +108,24 @@ export type Intelligence = {
   owner: Species | null;
   eta: [number | null, number | null];
 };
+export type StationExterior = {
+  moduleCount: number;
+  levels: {
+    index: number;
+    ready: boolean;
+    safe: boolean;
+    hulls: {
+      id: number;
+      kind: number;
+      axis: number;
+      rect: [number, number, number, number];
+      ready: boolean;
+    }[];
+    passages: [number, number, number, number][];
+  }[];
+};
 export type Campaign = {
+  station_exterior?: StationExterior | null;
   frontier: {
     sectors: Intelligence[];
     fleets: [Fleet, Fleet];
