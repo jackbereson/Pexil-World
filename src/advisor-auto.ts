@@ -100,7 +100,7 @@ export function automaticAction(city: ManagedCity, advice: Advice, preferred: Qu
   if ((!plan || (development?.priority === 5 && plan.priority !== 5) || plan.family === "streetscape" ||
       (plan.family === "residential" && development?.family === "employment") ||
       (development?.family === "waste" && plan.priority !== 5 && plan.family !== "waste") ||
-      (development?.service === "park" && plan.priority !== 5 && plan.family !== "waste") ||
+      (development?.service && ["park", "clinic", "school", "police"].includes(development.service) && plan.priority !== 5 && plan.family !== "waste") ||
       (preparingCapital&&adequateServices&&plan.family==="service"&&plan.priority!==5&&(development?.family==="residential"||development?.family==="employment")) ||
       (development?.family === "industry" && plan.priority !== 5 && plan.family !== "waste")) && development && available(development)) {
     plan = development;
@@ -165,9 +165,34 @@ export function automaticDevelopment(city: ManagedCity, available = (_plan: Quic
   const expansion=city.expansion;
   const goal = satisfactionGoal(city);
   if((!expansion || day.residents>=expansion.required_residents*(expansion.target===128?0.6:0.9)) && day.satisfaction<goal){
-    const park:QuickPlan={family:"service",service:"park",target:100,priority:4};
-    const underserved=city.sites.some((_,id)=>parkDemand(city, id, goal)>0);
-    if(underserved&&available(park))return park;
+    const localClinicNeed = city.services.fields.reduce((total, field, id) => total +
+      (!field.clinic_access ? city.residents_by_site[id] * Math.max(0, 85-field.health) / 85 : 0), 0);
+    const localSchoolNeed = city.services.fields.reduce((total, field) => total +
+      (!field.school_access ? field.students : 0), 0);
+    if (localClinicNeed >= 24 && city.services.patients > city.services.clinic_bookings) {
+      const clinic: QuickPlan = { family: "service", service: "clinic", target: Math.min(100, Math.ceil(localClinicNeed)), priority: 4 };
+      if (available(clinic)) return clinic;
+    }
+    if (localSchoolNeed >= 24 && city.services.students > city.services.school_bookings) {
+      const school: QuickPlan = { family: "service", service: "school", target: Math.min(100, localSchoolNeed), priority: 4 };
+      if (available(school)) return school;
+    }
+    const park: QuickPlan = { family: "service", service: "park", target: 100, priority: 4 };
+    const amenityPotential = city.sites.reduce((total, _, id) => total + parkDemand(city, id, goal), 0) /
+      Math.max(1, day.residents * 3);
+    if (amenityPotential >= 1 && available(park)) return park;
+    // If neighborhood amenity is largely saturated, further parks have little
+    // measurable benefit. Provide real safety coverage where residents lack it,
+    // while retaining the long-run operating budget for the additional staff.
+    const safetyPotential = city.services.fields.reduce((total, field, id) => total +
+      city.residents_by_site[id] * Math.max(0, Math.min(40-field.safety, (goal-field.satisfaction)*5)), 0) /
+      Math.max(1, day.residents * 5);
+    const police: QuickPlan = { family: "service", service: "police", target: 24, priority: 4 };
+    const recent = city.strategy.history.slice(-365);
+    const deficit = Math.max(0, recent.reduce((total, sample) => total + sample.expenses - sample.income, 0));
+    const payroll = 12 * 120 * 365;
+    if (safetyPotential >= 1 && (recent.length < 365 || (deficit + payroll) * 100 < constructionFunds(city)) &&
+        available(police)) return police;
   }
   const minimumHousing = { settlement: 32, town: 100, city: 375, metropolis: 1250, megacity:3000, capital:0 }[city.strategy.stage];
   if ((day.employed < day.residents * 0.45 ||
@@ -223,7 +248,8 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
   const required = perPlot ? Math.ceil(target / perPlot) : 1;
   const edge = (1 - size / 2) * pitch;
   if (plan.family === "waste" || plan.family === "service" &&
-      (plan.service === "park" || plan.service === "school" || plan.service === "clinic")) {
+      (plan.service === "park" || plan.service === "school" || plan.service === "clinic" ||
+        plan.service === "police" && plan.priority !== 5)) {
     const waste = plan.family === "waste";
     const service = waste ? "waste" : plan.service!;
     const goal = satisfactionGoal(city);
@@ -234,7 +260,8 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
       switch (service) {
         case "waste": return city.utilities.waste.stored[id];
         case "school": return field.students * (field.school_access ? 1 : 2);
-        case "clinic": return city.residents_by_site[id] * Math.max(0, 85 - field.health) * (field.clinic_access ? 1 : 2);
+        case "clinic": return city.residents_by_site[id] * Math.max(0, 85 - field.health) * (field.clinic_access ? 1 : 3);
+        case "police": return city.residents_by_site[id] * Math.max(0, Math.min(40-field.safety, (goal-field.satisfaction)*5));
         default: return parkDemand(city, id, goal);
       }
     });
@@ -265,7 +292,7 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
       const left=Math.max(0,x-2),top=Math.max(0,z-2),right=Math.min(size,x+3),bottom=Math.min(size,z+3);
       return {area:{id:`auto-${service}-${size}-${best}`,name:waste ? "Neighborhood waste collection" : `Neighborhood ${service}`,polygon:rectangle(edge+left*pitch,edge+top*pitch,edge+right*pitch,edge+bottom*pitch)},target};
     }
-    if (service === "park") return;
+    if (service === "park" || service === "police") return;
   }
   // Funding assessment may consume another eligible parcel for utilities.
   // Prefer a district with room for that infrastructure before using up its

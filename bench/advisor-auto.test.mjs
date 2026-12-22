@@ -227,3 +227,18 @@ test("Auto surveys clinical care near actual occupied homes with poor health", (
   assert(selection);
   assert(areaLots(selection.area, size).includes(home));
 });
+
+test("Auto addresses local safety when useful park amenity is already saturated", () => {
+  const { run } = cityWithFunds(2_000_000);
+  const city = run.command({ command: "ui_state" });
+  city.size = 96;
+  city.strategy.stage = "megacity";
+  city.expansion = { target: 128, required_residents: 6000, required_satisfaction: 65 };
+  city.strategy.history.push({ residents: 6400, employed: 3200, housing: 3500, occupied: 3200, satisfaction: 60, expenses: 100, income: 100 });
+  city.residents_by_site[0] = 6400;
+  Object.assign(city.services.fields[0], { amenity: 100, safety: 0, satisfaction: 60, health: 90, clinic_access: true, school_access: true });
+  city.utilities.waste.facilities[1] = { site: 1, capacity: 10000, stock: 0, processed: 0 };
+  const plan = automaticDevelopment(city);
+  assert.equal(plan?.service, "police");
+  assert.equal(plan?.target, 24);
+});

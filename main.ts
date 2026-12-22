@@ -4561,7 +4561,7 @@ function prepareQuickPlan(plan: QuickPlan) {
   if (automatic) {
     advisorAutoRetries = 0;
     advisorAutoSurveyedIntent = undefined;
-    if (!plan.areaId && plan.service !== "fire" && plan.service !== "police" &&
+    if (!plan.areaId && !(plan.priority === 5 && (plan.service === "fire" || plan.service === "police")) &&
         ["residential", "employment", "industry", "logistics", "service", "waste", "utility"].includes(plan.family)) {
       const target = plan.target ?? buildSpec(plan.family, plan.service ?? "school", plan.utility ?? "both").presets[1];
       const candidates = [areaState(), ...state.planning.areas].filter((area): area is NonNullable<typeof area> => !!area);

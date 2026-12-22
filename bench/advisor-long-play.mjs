@@ -147,7 +147,7 @@ async function planProject(city, plan, day, starter = false) {
     target = repair.target;
   } else if (plan.family === "recovery" && !plan.areaId) {
     area = city.world_events?.events.find(event => event.kind === "flood" && event.area)?.area ?? entireCity;
-  } else if (plan.service === "fire" || plan.service === "police") {
+  } else if (plan.priority === 5 && (plan.service === "fire" || plan.service === "police")) {
     const incident = city.services.incidents.find(item => item.status === "waiting" && item.kind === (plan.service === "fire" ? "fire" : "safety"));
     if (incident) area = areas.find(a => areaLots(a, size).includes(incident.site)) ?? entireCity;
   } else if (!starter && !plan.areaId && ["residential", "employment", "industry", "logistics", "service", "waste", "utility"].includes(plan.family)) {
