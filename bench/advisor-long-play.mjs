@@ -299,7 +299,7 @@ async function result(day, city, householdFunds, accounts) {
     monthlyIncome: finances.income, monthlyExpenses: finances.expenses,
     shipmentRecords: accounts.shipment_records, ledgerRecords: accounts.ledger_records,
     activeCargo: accounts.active_cargo, delayedCargo: accounts.delayed_cargo?.slice(0, 3), tripSlots: accounts.trip_slots,
-    householdRecords: accounts.household_records,
+    householdRecords: accounts.household_records, householdBudget: accounts.household_budget,
     daysSinceApproval: day - lastApprovalDay, longestIdle: Math.max(longestIdle, day - lastApprovalDay),
     cashFailures, earlyFailures, blockers: { ...blockers }, stalls: { ...stalls }, idleReasons: { ...idleReasons },
     waitingIncidents: city.services.incidents.filter(incident => incident.status === "waiting" || incident.status === "responding").length,

@@ -550,6 +550,21 @@ impl Population {
         if let Command::CancelTerritory { id } = &command { return self.cancel_territory(*id); }
         if matches!(&command, Command::AuditState) {
             let city = self.management.as_ref().ok_or("City not initialized")?;
+            let mut unpaid_households = 0;
+            let mut unpaid_with_employment = 0;
+            let mut households_without_employment = 0;
+            let mut households_below_rent_reserve = 0;
+            let mut retired_residents = 0;
+            for household in city.households.iter().filter(|household| household.active) {
+                let employed = household.members.iter().any(|&id| self.employed[id]);
+                let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
+                let rent = u64::from(city.services.fields[household.home].rent.max(10));
+                unpaid_households += usize::from(household.unpaid_days > 0);
+                unpaid_with_employment += usize::from(household.unpaid_days > 0 && employed);
+                households_without_employment += usize::from(!employed);
+                households_below_rent_reserve += usize::from(savings < rent * 3);
+                retired_residents += household.members.iter().filter(|&&id| self.people[id].age >= 65).count();
+            }
             let mut cargo = std::collections::BTreeMap::<String, (usize, u64, u32)>::new();
             for &index in &city.logistics.active_shipments {
                 let shipment = &city.logistics.shipments[index];
@@ -589,6 +604,11 @@ impl Population {
                 "shops": city.economy.shops, "contractors": city.economy.contractors,
                 "departed": city.economy.departed, "ledger_records": city.economy.ledger.len(),
                 "shipment_records": city.logistics.shipments.len(), "household_records": city.households.len(),
+                "household_budget": { "unpaid_households": unpaid_households,
+                    "unpaid_with_employment": unpaid_with_employment,
+                    "households_without_employment": households_without_employment,
+                    "households_below_rent_reserve": households_below_rent_reserve,
+                    "retired_residents": retired_residents },
                 "active_cargo": cargo, "trip_slots": self.trips.len()
             }));
         }
@@ -1816,6 +1836,9 @@ impl Population {
                 continue;
             }
             let due = u64::from(city.services.fields[household.home].rent.max(10));
+            // Households can weather the same three-day period used by rent
+            // arrears enforcement before making non-housing purchases.
+            let rent_reserve = due * 3;
             let rent = household_payment(&mut self.balance, &household.members, due);
             city.economy.cash_feedback.record(self.tick, household.home, CashKind::Received, rent);
             if let Some(owner) = city.sites[household.home]
@@ -1855,7 +1878,8 @@ impl Population {
                 let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
                 // Each household member has ordinary consumer demand.
                 // Purchases remain limited by actual inventory and savings.
-                let quantity = (household.members.len() as u64).min(market.goods).min(savings / price);
+                let quantity = (household.members.len() as u64).min(market.goods)
+                    .min(savings.saturating_sub(rent_reserve) / price);
                 if quantity > 0 {
                     let payment = household_payment(&mut self.balance, &household.members, quantity * price);
                     debug_assert_eq!(payment, quantity * price);
@@ -1871,7 +1895,9 @@ impl Population {
                 .values()
                 .all(|b| b.kind != crate::logistics::BusinessKind::Market || city.specializations.facilities.get(&b.site).is_some_and(|f|!crate::specialized::consumer_market(&f.operation)))
             {
-                let purchase = household_payment(&mut self.balance, &household.members, 15);
+                let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
+                let purchase = household_payment(&mut self.balance, &household.members,
+                    15.min(savings.saturating_sub(rent_reserve)));
                 city.economy.shops += purchase;
                 sales += purchase;
             }
@@ -1884,8 +1910,8 @@ impl Population {
             if let Some((&site, capacity)) = service {
                 let price = crate::logistics::COMMERCIAL_SERVICE_PRICE;
                 let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
-                // Essential rent is paid first and households retain another
-                // day's rent before purchasing ordinary commercial services.
+                // Essential rent is paid first and households retain their
+                // housing reserve before purchasing ordinary services.
                 let ordinary_demand = household.members.len() as u64 * 2;
                 let discretionary_savings = savings.saturating_sub(due * 30);
                 // Affluent households can also purchase discretionary services.
@@ -1893,7 +1919,7 @@ impl Population {
                 // month's rent, and total demand to twice the ordinary amount.
                 let extra = (discretionary_savings / 100 / price).min(ordinary_demand);
                 let quantity = (ordinary_demand + extra)
-                    .min(*capacity).min(savings.saturating_sub(due) / price);
+                    .min(*capacity).min(savings.saturating_sub(rent_reserve) / price);
                 if quantity > 0 {
                     let payment = household_payment(&mut self.balance, &household.members, quantity * price);
                     debug_assert_eq!(payment, quantity * price);
@@ -3606,6 +3632,29 @@ mod tests {
         assert_eq!(population.management.as_ref().unwrap().utilities.waste.stored[0], 32);
         population.update_wellbeing(&uncollected);
         assert_eq!(population.management.as_ref().unwrap().services.fields[0].pollution, 7);
+    }
+
+    #[test]
+    fn households_keep_their_rent_reserve_before_consumer_purchases() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "household-rent-reserve".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = population.management.as_mut().unwrap();
+        city.services.fields[0].rent = 20;
+        city.treasury -= 80;
+        population.balance.fill(40);
+        city.logistics.businesses.get_mut(&8).unwrap().goods = 10;
+        let total = population.total_funds();
+        population.settle_day();
+        let city = population.management.as_ref().unwrap();
+        assert_eq!(city.logistics.goods_sold, 0);
+        assert_eq!(population.balance.iter().sum::<i64>(), 60);
+        assert_eq!(population.total_funds(), total);
     }
 
     #[test]

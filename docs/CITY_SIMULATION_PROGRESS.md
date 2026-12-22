@@ -302,3 +302,5 @@ The monthly persistence retention pass now compacts older inactive households wh
 PEXI now reviews tax relief monthly when measured annual operations and the conservative post-cut fiscal reserve support a one-point reduction. It uses the authoritative policy command within the existing tax limits.
 
 Daily job matching lets residents at home in an underfunded private assignment accept available funded employment with actual return-route reachability. Existing civic staff, active appointments and funded jobs retain their prior rules.
+
+A household reserves three days of actual rent before non-housing purchases, consistent with the arrears window. The headless audit reports household liquidity, unpaid rent, employment and retirement measures, permitting direct comparison of housing stability and funded payroll.
