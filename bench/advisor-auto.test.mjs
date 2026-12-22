@@ -156,6 +156,19 @@ test("Auto reviews tax relief monthly after sustained affordable operations", ()
   assert.equal(automaticDevelopmentPolicy(city)?.tax_rate, 30);
 });
 
+test("Auto responds to an emerging quarterly deficit before the annual history turns negative", () => {
+  const { run } = cityWithFunds(2_000_000);
+  const city = run.command({ command: "ui_state" });
+  city.strategy.policy.tax_rate = 20;
+  city.strategy.forecast_30_days = 1_900_000;
+  city.strategy.history = Array.from({ length: 365 }, (_, i) => ({ tick: (i + 26) * 3600,
+    residents: 96, housing: 48, occupied: 48, employed: 48, satisfaction: 80,
+    service_percent: 100, debt: 0, income: 1000, expenses: i < 275 ? 600 : 1500 }));
+  assert.equal(automaticDevelopmentPolicy(city)?.tax_rate, 21);
+  city.strategy.history.at(-1).tick += 3600;
+  assert.notEqual(automaticDevelopmentPolicy(city)?.tax_rate, 21);
+});
+
 test("Auto surveys a different district when the selected area cannot fit building and utility work", () => {
   const { run } = cityWithFunds(2_000_000);
   const city = run.command({ command: "ui_state" }), size = 32, edge = (1 - size / 2) * pitch;

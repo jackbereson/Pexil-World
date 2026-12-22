@@ -304,3 +304,5 @@ PEXI now reviews tax relief monthly when measured annual operations and the cons
 Daily job matching lets residents at home in an underfunded private assignment accept available funded employment with actual return-route reachability. Existing civic staff, active appointments and funded jobs retain their prior rules.
 
 A household reserves three days of actual rent before non-housing purchases, consistent with the arrears window. The headless audit reports household liquidity, unpaid rent, employment and retirement measures, permitting direct comparison of housing stability and funded payroll.
+
+Monthly fiscal policy also reviews an annualized 90-day deficit to respond to sustained emerging operating losses before a trailing annual average reaches the reserve threshold. The policy command retains the existing legal rate limits.

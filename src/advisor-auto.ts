@@ -397,16 +397,26 @@ export function automaticDevelopmentPolicy(city: ManagedCity): Policy | undefine
   const recentDays = city.strategy.history.slice(-365);
   const annualDeficit = recentDays.length >= 365
     ? recentDays.reduce((sum, sample) => sum + sample.expenses - sample.income, 0) : 0;
+  const taxReviewDue = day.tick % (3600 * 30) === 0;
   let tax_rate = city.strategy.history.length >= 3 && (city.strategy.forecast_30_days < 0 ||
     annualDeficit * 100 > constructionFunds(city))
     ? Math.max(current.tax_rate, Math.min(30, current.tax_rate + 2))
     : current.tax_rate;
+  // An emerging sustained deficit can be hidden by an older annual surplus.
+  // Review a complete quarter at the monthly boundary before changing the
+  // rate by one point, using the same long-run reserve as the annual check.
+  if (tax_rate === current.tax_rate && taxReviewDue && recentDays.length >= 90) {
+    const quarter = recentDays.slice(-90);
+    const quarterDeficit = quarter.reduce((sum, sample) => sum + sample.expenses - sample.income, 0);
+    if (quarterDeficit * 365 / 90 * 100 > constructionFunds(city))
+      tax_rate = Math.min(30, current.tax_rate + 1);
+  }
   // Revisit the maximum tax rate once a year of actual operations is funded.
   // Review at most monthly so the next decision can observe a full month of
   // receipts at the new rate. Estimate conservatively as if all income were
   // wage tax and retain a year's expenses plus the existing 100-year runway.
   if (tax_rate === current.tax_rate && current.tax_rate > 10 && recentDays.length === 365 &&
-      annualDeficit <= 0 && day.tick % (3600 * 30) === 0 && day.service_percent >= 97 &&
+      annualDeficit <= 0 && taxReviewDue && day.service_percent >= 97 &&
       day.satisfaction >= 65 && day.debt === 0 && !emergency) {
     const month = recentDays.slice(-30);
     const income = month.reduce((sum, sample) => sum + sample.income, 0);
