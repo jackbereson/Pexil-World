@@ -376,6 +376,19 @@ impl City {
         if tick.is_multiple_of(3600 * 30) {
             let cutoff = tick.saturating_sub(3600 * 365);
             self.economy.ledger.retain(|transaction| transaction.tick >= cutoff);
+            // Retired households no longer participate in residency or
+            // accounting. Keep active identities and a bounded recent history
+            // without renumbering the surviving records or their members.
+            const RECENT_HOUSEHOLDS: usize = 4096;
+            if self.households.len().saturating_sub(occupied as usize) > RECENT_HOUSEHOLDS * 2 {
+                let keep_from = self.households.len() - RECENT_HOUSEHOLDS;
+                let mut index = 0;
+                self.households.retain(|household| {
+                    let keep = household.active || index >= keep_from;
+                    index += 1;
+                    keep
+                });
+            }
         }
         let days = self.strategy.history.iter().rev().take(30);
         let (balance, count) = days.fold((0i64, 0i64), |(sum, count), day| {

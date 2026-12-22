@@ -1043,7 +1043,7 @@ impl Population {
             }
             let city = self.management.as_mut().unwrap();
             city.households.push(Household {
-                id: city.households.len(),
+                id: city.households.last().map_or(0, |household| household.id + 1),
                 home,
                 members,
                 active: true,
@@ -3743,6 +3743,37 @@ mod tests {
         assert_eq!(population.plots.len(), 2);
         assert!(population.matches(12, 0));
     }
+    #[test]
+    fn retired_household_history_is_bounded_and_active_ids_survive() {
+        use crate::management::Household;
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "retired-household-history".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = population.management.as_mut().unwrap();
+        let original = city.households[0].members.clone();
+        for id in 1..=9000 {
+            city.households.push(Household {
+                id, home: 0, members: vec![], active: false, unpaid_days: 3,
+            });
+        }
+        city.record_day(3600 * 30, 2, 1, 70);
+        assert_eq!(city.households.len(), 4097);
+        assert_eq!(city.households[0].id, 0);
+        assert_eq!(city.households[0].members, original);
+        assert_eq!(city.households.last().unwrap().id, 9000);
+        let total = population.total_funds();
+        population.migrate(100000);
+        let city = population.management.as_ref().unwrap();
+        assert!(city.households.last().unwrap().id > 9000);
+        assert_eq!(population.total_funds(), total);
+        assert_eq!(city.households[0].members, original);
+    }
+
     #[test]
     fn long_running_city_can_replace_retired_residents_at_the_slot_limit() {
         use crate::logistics::FREIGHT_BASE;
