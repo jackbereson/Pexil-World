@@ -1926,32 +1926,35 @@ impl Population {
                 city.economy.shops += purchase;
                 sales += purchase;
             }
-            let service = commercial_capacity.iter_mut()
-                .filter(|(_, capacity)| **capacity > 0)
-                .min_by_key(|(site, _)| {
-                    (**site / self.size).abs_diff(home / self.size)
-                        + (**site % self.size).abs_diff(home % self.size)
-                });
-            if let Some((&site, capacity)) = service {
-                let price = crate::logistics::COMMERCIAL_SERVICE_PRICE;
+        }
+        // Every household gets an opportunity to buy ordinary services before
+        // discretionary demand competes for the remaining attended capacity.
+        // Additional purchases use at most one percent of savings above a
+        // month's rent, with capacity and actual household cash as the limits.
+        let price = crate::logistics::COMMERCIAL_SERVICE_PRICE;
+        for discretionary in [false, true] {
+            for household in city.households.iter().filter(|household| household.active) {
+                let home = household.home;
+                let due = u64::from(city.services.fields[home].rent.max(10));
                 let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
-                // Essential rent is paid first and households retain their
-                // housing reserve before purchasing ordinary services.
-                let ordinary_demand = household.members.len() as u64 * 2;
-                let discretionary_savings = savings.saturating_sub(due * 30);
-                // Affluent households can also purchase discretionary services.
-                // Limit the extra spending to one percent of savings above a
-                // month's rent, and total demand to twice the ordinary amount.
-                let extra = (discretionary_savings / 100 / price).min(ordinary_demand);
-                let quantity = (ordinary_demand + extra)
-                    .min(*capacity).min(savings.saturating_sub(rent_reserve) / price);
-                if quantity > 0 {
-                    let payment = household_payment(&mut self.balance, &household.members, quantity * price);
-                    debug_assert_eq!(payment, quantity * price);
-                    *capacity -= quantity;
-                    city.logistics.businesses.get_mut(&site).unwrap().balance += payment;
-                    *service_sales.entry(site).or_default() += payment;
-                }
+                let demand = if discretionary {
+                    savings.saturating_sub(due * 30) / 100 / price
+                } else { household.members.len() as u64 * 2 };
+                let affordable = demand.min(savings.saturating_sub(due * 3) / price);
+                if affordable == 0 { continue; }
+                let service = commercial_capacity.iter_mut()
+                    .filter(|(_, capacity)| **capacity > 0)
+                    .min_by_key(|(site, _)| {
+                        (**site / self.size).abs_diff(home / self.size)
+                            + (**site % self.size).abs_diff(home % self.size)
+                    });
+                let Some((&site, capacity)) = service else { break; };
+                let quantity = affordable.min(*capacity);
+                let payment = household_payment(&mut self.balance, &household.members, quantity * price);
+                debug_assert_eq!(payment, quantity * price);
+                *capacity -= quantity;
+                city.logistics.businesses.get_mut(&site).unwrap().balance += payment;
+                *service_sales.entry(site).or_default() += payment;
             }
         }
         for (site, amount) in firm_wages {
@@ -3729,7 +3732,37 @@ mod tests {
         assert_eq!(city.logistics.goods_sold, 0);
         assert_eq!(population.total_funds(), total);
         assert!(city.economy.ledger.iter().any(|entry| entry.from == "households/commercial services"
+            && entry.to == "business/8" && entry.amount == 225));
+    }
+
+    #[test]
+    fn ordinary_commercial_demand_precedes_discretionary_purchases() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        let mut population = Population::new(4, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "commercial-priority".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = population.management.as_mut().unwrap();
+        assert_eq!(city.households.len(), 2);
+        let wealthy = city.households[0].members.clone();
+        let ordinary = city.households[1].members.clone();
+        city.services.fields[0].rent = 20;
+        for &id in &wealthy { population.balance[id] = 10_000; }
+        for &id in &ordinary { population.balance[id] = 100; }
+        city.treasury -= 20_200;
+        population.attendance[wealthy[0]] = 960;
+        city.logistics.businesses.get_mut(&8).unwrap().goods = 0;
+        city.logistics.external_goods = 0;
+        let total = population.total_funds();
+        population.settle_day();
+        let city = population.management.as_ref().unwrap();
+        assert_eq!(ordinary.iter().map(|&id| population.balance[id]).sum::<i64>(), 120);
+        assert!(city.economy.ledger.iter().any(|entry| entry.from == "households/commercial services"
             && entry.to == "business/8" && entry.amount == 120));
+        assert_eq!(population.total_funds(), total);
     }
 
     #[test]
