@@ -284,3 +284,5 @@ Extended playtest fixes additionally reserve recycled workshop input stock befor
 Private investment now includes ordinary firm surplus above the operating buffer. New hires require fundable daily payroll, and neighborhood employment and civic surveys use actual resident and service demand. Cargo orders preserve temporary reservations and reassess sustained route loss through real directed connectivity. Legacy native and Wasm route sentinels are normalized in snapshot loading.
 
 Ordinary supplied commercial workplaces now earn service revenue from actual household payments and staff attendance when physical goods are scarce. Auto waits for payroll funding of existing private employment capacity before commissioning another workplace batch. The seven-day Coastal checkpoint replay and conservation results are recorded in the territory plan.
+
+Household discretionary commercial spending is bounded by attended capacity, actual savings beyond a month's rent and a daily demand limit. It recirculates genuine private funds, with no changes to expansion criteria. See the territory plan for the matched Coastal checkpoint replay.

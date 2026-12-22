@@ -1883,7 +1883,13 @@ impl Population {
                 let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
                 // Essential rent is paid first and households retain another
                 // day's rent before purchasing ordinary commercial services.
-                let quantity = (household.members.len() as u64 * 2)
+                let ordinary_demand = household.members.len() as u64 * 2;
+                let discretionary_savings = savings.saturating_sub(due * 30);
+                // Affluent households can also purchase discretionary services.
+                // Limit the extra spending to one percent of savings above a
+                // month's rent, and total demand to twice the ordinary amount.
+                let extra = (discretionary_savings / 100 / price).min(ordinary_demand);
+                let quantity = (ordinary_demand + extra)
                     .min(*capacity).min(savings.saturating_sub(due) / price);
                 if quantity > 0 {
                     let payment = household_payment(&mut self.balance, &household.members, quantity * price);
@@ -3601,6 +3607,31 @@ mod tests {
         assert_eq!(population.total_funds(), total);
         assert!(city.economy.ledger.iter().any(|entry| entry.from == "households/commercial services"
             && entry.to == "business/8" && entry.amount == 60));
+    }
+
+    #[test]
+    fn discretionary_commercial_services_use_savings_above_housing_reserve() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "commercial-discretionary".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = population.management.as_mut().unwrap();
+        city.treasury -= 20_000;
+        population.balance.fill(10_000);
+        population.attendance[0] = 1800;
+        city.logistics.businesses.get_mut(&8).unwrap().goods = 0;
+        city.logistics.external_goods = 0;
+        let total = population.total_funds();
+        population.settle_day();
+        let city = population.management.as_ref().unwrap();
+        assert_eq!(city.logistics.goods_sold, 0);
+        assert_eq!(population.total_funds(), total);
+        assert!(city.economy.ledger.iter().any(|entry| entry.from == "households/commercial services"
+            && entry.to == "business/8" && entry.amount == 120));
     }
 
     #[test]
