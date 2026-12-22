@@ -1,7 +1,9 @@
 import type { residents, Census, MotionReport, View } from "./residents";
+import type { BackgroundAdvisor } from "./background-advisor";
 
 let view: View = [44, 44, 240, 145];
 const module = import("./residents");
+const advisorModule = import("./background-advisor");
 let periodMs = 100;
 let heat = false;
 let warmup = 0;
@@ -20,6 +22,7 @@ let fastForward = false;
 let criticalPause = false;
 let criticalRevision = 0;
 let revision = 0;
+let backgroundAdvisor:BackgroundAdvisor|undefined,backgroundDay=-1;
 let last = 0,
   due = 0,
   elapsed = 0,
@@ -42,6 +45,10 @@ function publish(advance: boolean, ticks = 1) {
       : run.advance(view, heat, ticks, criticalPause ? checkCritical : undefined)
     : run.inspect(view, heat);
   if (advance && (ticks === 1 || !criticalPause)) checkCritical();
+  if(advance && Math.floor(report.tick/3600)>backgroundDay){
+    backgroundDay=Math.floor(report.tick/3600);
+    if(backgroundDay>0)backgroundAdvisor?.advance(command=>simulation.command(command),backgroundDay);
+  }
   if (criticalEvent) paused = true;
   const end = performance.now();
   let motion: MotionReport | null | undefined;
@@ -156,6 +163,8 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
       motionRun = undefined;
       motionLayout = undefined;
       revision = 0;
+      const {BackgroundAdvisor}=await advisorModule;
+      backgroundAdvisor=new BackgroundAdvisor();backgroundDay=-1;
       tickMs = 1;
       warmup =
         !data.snapshot &&
@@ -204,7 +213,7 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
       return;
     } else if ("management" in data) {
       if (!run) throw Error("Simulation not initialized");
-      const value = run.command(data.management);
+      const value = run.command({ ...data.management, view_only: true });
       criticalRevision = run.eventAlertRevision();
       const command = data.management as {
         command?: string;
@@ -212,13 +221,20 @@ self.onmessage = async ({ data }: MessageEvent<Command>) => {
       };
       if (
         command.command === "campaign_switch" ||
+        command.command === "approve_territory" ||
+        command.command === "commission_territory" ||
+        command.command === "campaign_found_at" ||
         (command.command === "sandbox_layout" && command.candidate)
       ) {
+        if (census && census.size !== run.size()) {
+          census = { ...census, size: run.size(), kinds: new Int8Array(run.size() * run.size()).fill(-1) };
+          revision++;
+        }
         motionRun = undefined;
         motionLayout = undefined;
         publish(false);
       }
-      self.postMessage({ id: data.id, value });
+      self.postMessage({ id: data.id, value, size:run.size(), revision });
       return;
     } else if ("snapshot" in data) {
       if (!run) throw Error("Simulation not initialized");

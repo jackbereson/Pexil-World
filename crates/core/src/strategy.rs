@@ -10,6 +10,8 @@ pub enum Stage {
     Town,
     City,
     Metropolis,
+    Megacity,
+    Capital,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
@@ -213,7 +215,8 @@ impl City {
         self.strategy.principal -= amount - interest;
         self.treasury -= amount;
         self.strategy.bank += amount;
-        self.economy.post(tick, "treasury", "regional bank", amount);
+        self.economy.post(tick, "treasury", "regional bank/interest", interest);
+        self.economy.post(tick, "treasury", "regional bank/principal", amount - interest);
         self.revision += 1;
         Ok(())
     }
@@ -241,6 +244,7 @@ impl City {
         if !self.founded {
             return;
         }
+        self.record_waste_day(tick);
         let housing = self.sites.iter().map(|s| s.housing()).sum();
         let occupied = self.households.iter().filter(|h| h.active).count() as u32;
         let ratio = |delivered: u32, demand: u32| {
@@ -277,9 +281,17 @@ impl City {
             self.strategy.interest_due -= paid;
             self.treasury -= paid;
             self.strategy.bank += paid;
-            self.economy.post(tick, "treasury", "regional bank", paid);
+            self.economy.post(tick, "treasury", "regional bank/interest", paid);
         }
-        let target = if residents >= 750
+        let target = if residents >= 6000 && occupied >= 3000 && employed >= 2700
+            && service_percent >= 97 && satisfaction >= 65
+            && self.services.school_visits > 0 && self.services.clinic_visits > 0 {
+            Stage::Capital
+        } else if residents >= 2500 && occupied >= 1250 && employed >= 1125
+            && service_percent >= 95 && satisfaction >= 60
+            && self.services.school_visits > 0 && self.services.clinic_visits > 0 {
+            Stage::Megacity
+        } else if residents >= 750
             && occupied >= 375
             && employed >= 375
             && service_percent >= 95
@@ -299,7 +311,7 @@ impl City {
         } else {
             Stage::Settlement
         };
-        for stage in [Stage::Town, Stage::City, Stage::Metropolis] {
+        for stage in [Stage::Town, Stage::City, Stage::Metropolis, Stage::Megacity, Stage::Capital] {
             if stage > self.strategy.stage && stage <= target {
                 let grant = self
                     .strategy
@@ -308,6 +320,8 @@ impl City {
                         Stage::Town => 25000,
                         Stage::City => 50000,
                         Stage::Metropolis => 75000,
+                        Stage::Megacity => 100000,
+                        Stage::Capital => 150000,
                         _ => 0,
                     }));
                 self.strategy.grant_fund -= grant;
@@ -354,6 +368,14 @@ impl City {
         });
         if self.strategy.history.len() > 3650 {
             self.strategy.history.remove(0);
+        }
+        // Daily totals retain a decade. Detailed transactions retain a year,
+        // including the complete 30-day treasury reporting window. This frees
+        // retired freight and payroll history in long-running saved cities.
+        // Account balances and transaction IDs remain cumulative.
+        if tick.is_multiple_of(3600 * 30) {
+            let cutoff = tick.saturating_sub(3600 * 365);
+            self.economy.ledger.retain(|transaction| transaction.tick >= cutoff);
         }
         let days = self.strategy.history.iter().rev().take(30);
         let (balance, count) = days.fold((0i64, 0i64), |(sum, count), day| {

@@ -1027,15 +1027,7 @@ fn assess(
         }
     }
     let cost = projects.iter().map(|p| p.cost).sum();
-    if cost > directive.budget {
-        blockers.push("Estimated cost exceeds directive budget ceiling".into());
-    }
-    if cost > city.treasury.saturating_sub(city.committed) {
-        blockers.push("Insufficient uncommitted treasury".into());
-    }
-    if cost > city.strategy.allocation_remaining(directive.family) {
-        blockers.push("Citywide allocation for this investment category is exhausted".into());
-    }
+    city.check_project_funding(&directive, cost, &mut blockers);
     Proposal {
         revision: city.revision,
         tick,
@@ -1349,12 +1341,7 @@ fn existing_candidate(
         blockers.push("Reinforce power and water before approving this development".into());
     }
     let cost = projects.iter().map(|p| p.cost).sum();
-    if cost > directive.budget || cost > city.treasury.saturating_sub(city.committed) {
-        blockers.push("Estimated cost exceeds available project funds".into());
-    }
-    if cost > city.strategy.allocation_remaining(directive.family) {
-        blockers.push("Citywide allocation for this investment category is exhausted".into());
-    }
+    city.check_project_funding(&directive, cost, &mut blockers);
     directive.zone = allocated.clone();
     directive.roads.clear();
     directive.reserve_service = false;
@@ -1452,12 +1439,7 @@ fn demolition_candidate(
         ));
     }
     let cost = projects.iter().map(|p| p.cost).sum();
-    if cost > directive.budget
-        || cost > city.treasury.saturating_sub(city.committed)
-        || cost > city.strategy.allocation_remaining(directive.family)
-    {
-        blockers.push("Estimated cost exceeds available project funds".into());
-    }
+    city.check_project_funding(&directive, cost, &mut blockers);
     directive.zone = projects.iter().filter_map(|p| p.site).collect();
     directive.private_growth = false;
     directive.roads.clear();
@@ -1536,12 +1518,7 @@ fn road_upgrade_candidate(
         ));
     }
     let cost = projects.iter().map(|p| p.cost).sum();
-    if cost > directive.budget || cost > city.treasury.saturating_sub(city.committed) {
-        blockers.push("Estimated cost exceeds available project funds".into());
-    }
-    if cost > city.strategy.allocation_remaining(directive.family) {
-        blockers.push("Citywide allocation for this investment category is exhausted".into());
-    }
+    city.check_project_funding(&directive, cost, &mut blockers);
     directive.roads.clear();
     directive.zone.clear();
     let capacity = projects.len() as u32;
@@ -1741,12 +1718,7 @@ pub(crate) fn utility_proposal(city: &City, directive: &Directive, tick: u32) ->
         0
     };
     let mut blockers = vec![];
-    if cost > directive.budget || cost > city.treasury.saturating_sub(city.committed) {
-        blockers.push("Estimated cost exceeds available project funds".into());
-    }
-    if cost > city.strategy.allocation_remaining(directive.family) {
-        blockers.push("Citywide allocation for this investment category is exhausted".into());
-    }
+    city.check_project_funding(directive, cost, &mut blockers);
     Some(Proposal {
         revision: city.revision,
         tick,

@@ -111,7 +111,7 @@ function renderRequirementsMatrix(designs: Architecture[], city?: ManagedCity) {
   });
   body.replaceChildren(...rows);
 }
-const stages: CityStage[] = ["settlement", "town", "city", "metropolis"];
+const stages: CityStage[] = ["settlement", "town", "city", "metropolis", "megacity", "capital"];
 export const architectureEra = (design: Architecture) =>
   design.era ?? (design.landmark ? "Metropolis" : "Legacy");
 export const architectureStyle = (design: Architecture) =>

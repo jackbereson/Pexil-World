@@ -285,6 +285,22 @@ pub struct Specializations {
     pub mobility: crate::specialized_mobility::Mobility,
     pub civic: crate::specialized_civic::Civic,
 }
+impl Specializations {
+    pub(crate) fn resize_territory(&mut self,map:&crate::territory::ResizeMap) {
+        self.facilities=std::mem::take(&mut self.facilities).into_iter().map(|(id,mut facility)| {
+            for site in &mut facility.covered{*site=map.site(*site);}
+            (map.site(id),facility)
+        }).collect();
+        for delivery in &mut self.deliveries {
+            delivery.from=map.site(delivery.from);delivery.to=map.site(delivery.to);
+            if let Some(key)=&mut delivery.route{key.resize_territory(map);}
+        }
+        self.mobility.resize_territory(map);
+        for case in &mut self.civic.cases{case.home=map.site(case.home);}
+        for (_,site) in &mut self.civic.policy_reviews{*site=map.site(*site);}
+        self.civic.business_loans=std::mem::take(&mut self.civic.business_loans).into_iter().map(|(id,mut loan)|{loan.creditor=map.site(loan.creditor);(map.site(id),loan)}).collect();
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub struct LegacySpecializations {
     facilities: BTreeMap<usize, Facility>,
@@ -766,8 +782,9 @@ impl City {
                     .post(tick, "households", &format!("business/{site}"), spec.fee);
             } else {
                 self.treasury += spec.fee;
-                self.economy.post(tick, "households", "treasury", spec.fee);
+                self.economy.post(tick, "households/public service fees", "treasury", spec.fee);
             }
+            self.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Received, spec.fee);
             f.fees += spec.fee;
         }
         if f.operation == "library" {

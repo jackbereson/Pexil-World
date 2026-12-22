@@ -163,6 +163,11 @@ test("M8: independent city plans on a single clock, timed regional trade, conser
   assert.equal(campaign.deliveries[0].delivered, true);
   assert.equal(campaign.escrow, 0);
   assert.equal(campaign.funds, initial);
+  assert.equal(run.command({ command: "treasury_report", days: 7 }).income["Regional exports"], 2700);
+  assert.deepEqual(restored.command({ command: "treasury_report", days: 7 }), run.command({ command: "treasury_report", days: 7 }));
+  run.command({ command: "campaign_switch", city: other });
+  assert.equal(run.command({ command: "treasury_report", days: 7 }).expenses["Regional imports"], 2700);
+  run.command({ command: "campaign_switch", city: "neon" });
   assert.equal(
     campaign.cities.find((c) => c.id === other).materials,
     target.materials + 60,

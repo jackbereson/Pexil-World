@@ -2,6 +2,12 @@
 
 Implementation plan [36 urban layouts and city expansion](URBAN_LAYOUT_AND_EXPANSION_IMPLEMENTATION_PLAN.md).
 
+The [dynamic city territory and planetary settlement implementation](DYNAMIC_CITY_TERRITORY_AND_EXPANSION_PLAN.md) introduces freely placed 12 × 12 settlements, centered funded ring expansion, mixed-size campaigns and automatic PEXI growth. Existing founded settlement positions are migrated into territorial records. The legacy fixed-location commands remain available for compatibility fixtures.
+
+The browser workflow has verified arbitrary first and second city placement, PEXI-funded 12 → 24 expansion, and a 24 → 12 → 24 round trip with full-state backup import. Core growth and preservation are exercised through `bench/advisor-long-play.mjs` and `bench/territory.test.mjs`.
+
+Territorial ring construction now supports a separately reserved fee and starter-work commitment, with commission and cancellation commands and a persisted seven-day waste-readiness window. The extended native test scenarios select viable starting parcels from the authoritative terrain survey and continue after reaching the maximum ring.
+
 ## U0–U7 implementation
 
 | Milestone | Delivered |

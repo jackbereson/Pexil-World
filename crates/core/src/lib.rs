@@ -4,6 +4,7 @@ mod architecture;
 mod buildings;
 mod bus;
 mod campaign;
+mod cash_feedback;
 mod complex;
 mod events;
 mod deck_voxel;
@@ -23,8 +24,10 @@ mod station;
 mod specialized_civic;
 mod specialized_mobility;
 mod strategy;
+mod treasury;
 mod streetscape;
 mod terrain;
+mod territory;
 mod universe;
 mod traffic;
 mod urban_architecture;
@@ -285,6 +288,9 @@ const STATION_VERSION: u32 = 26;
 const STATION_OPERATIONS_VERSION: u32 = 27;
 const STATION_DECKS_VERSION: u32 = 28;
 const STATION_SAFETY_VERSION:u32=29;
+const TERRITORY_VERSION:u32=30;
+const TERRITORY_PROGRESS_VERSION:u32=31;
+const FREIGHT_SLOTS_VERSION:u32=32;
 const SNAPSHOT_LIMIT: u64 = 128 * 1024 * 1024;
 fn snapshot_options() -> impl Options {
     bincode::DefaultOptions::new()
@@ -301,6 +307,18 @@ pub extern "C" fn snapshot_save() -> usize {
                 let urban = urban_geometry::capture(active, campaign.as_ref());
                 let incidents = events::capture(active, campaign.as_ref());
                 let operations = specialized::capture(active, campaign.as_ref());
+                let territories=territory::capture(active,campaign.as_ref());
+                let progress=territory::capture_progress(active,campaign.as_ref());
+                let freight = std::iter::once(active).chain(campaign.iter().flat_map(|c| c.offscreen.values()))
+                    .any(|p| p.management.as_ref().is_some_and(|city| !city.logistics.shipments.is_empty()));
+                if !progress.is_empty() || freight {
+                    let strategic=campaign.as_ref().map(|r|(&r.frontier,&r.station,&r.station.operations,&r.station.upper_decks,&r.station.safety));
+                    return snapshot_options().serialize(&(FREIGHT_SLOTS_VERSION,active,campaign,urban,incidents,operations,territories,strategic,progress)).unwrap();
+                }
+                if !territories.is_empty(){
+                    let strategic=campaign.as_ref().map(|r|(&r.frontier,&r.station,&r.station.operations,&r.station.upper_decks,&r.station.safety));
+                    return snapshot_options().serialize(&(TERRITORY_VERSION,active,campaign,urban,incidents,operations,territories,strategic)).unwrap();
+                }
                 if let Some(region) = campaign.as_ref().filter(|c| c.station.started()) {
                     if region.station.safety.started() {
                         return snapshot_options().serialize(&(STATION_SAFETY_VERSION,active,campaign,urban,incidents,operations,&region.frontier,&region.station,&region.station.operations,&region.station.upper_decks,&region.station.safety)).unwrap();
@@ -331,6 +349,14 @@ pub extern "C" fn snapshot_save() -> usize {
 pub extern "C" fn motion_snapshot_save() -> usize {
     PEOPLE.with_borrow(|p| {
         SNAPSHOT.with_borrow_mut(|bytes| {
+            let active = p.as_ref().unwrap();
+            if active.management.as_ref().is_some_and(|city| !city.logistics.shipments.is_empty()) {
+                type Strategic = (frontier::Frontier, station::Station, station::operations::Operations, Vec<station::Station>, station::safety::Safety);
+                *bytes = snapshot_options().serialize(&(FREIGHT_SLOTS_VERSION, active, None::<campaign::Campaign>,
+                    urban_geometry::capture(active, None), events::capture(active, None), specialized::capture(active, None),
+                    territory::capture(active, None), None::<Strategic>, territory::capture_progress(active, None))).unwrap();
+                return bytes.len();
+            }
             *bytes = snapshot_options()
                 .serialize(&(
                     SNAPSHOT_VERSION,
@@ -354,6 +380,9 @@ pub extern "C" fn snapshot_ptr(length: usize) -> *mut u8 {
     })
 }
 fn install_snapshot(mut pop: Population, mut campaign: Option<campaign::Campaign>, version: u32) -> bool {
+    for population in std::iter::once(&mut pop).chain(campaign.iter_mut().flat_map(|c| c.offscreen.values_mut())) {
+        if !population.migrate_freight_slots(version < FREIGHT_SLOTS_VERSION) { return false; }
+    }
     // Only credit validated, founded cities. Publish nothing if any ledger would overflow.
     if version < 24 {
         const GRANT: i64 = 1_000_000_000_000;
@@ -390,6 +419,28 @@ fn install_snapshot(mut pop: Population, mut campaign: Option<campaign::Campaign
 
 #[no_mangle]
 pub extern "C" fn snapshot_load(size: usize, count: usize) -> bool {
+    if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&TERRITORY_PROGRESS_VERSION.to_le_bytes()) || bytes.starts_with(&FREIGHT_SLOTS_VERSION.to_le_bytes())) {
+        type Strategic=(frontier::Frontier,station::Station,station::operations::Operations,Vec<station::Station>,station::safety::Safety);
+        let Ok((version,mut pop,mut region,urban,incidents,operations,territories,strategic,progress))=SNAPSHOT.with_borrow(|bytes|snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>,territory::ProgressSnapshot)>(bytes)) else {return false;};
+        if let Some((frontier,mut deck,ops,decks,safety))=strategic {
+            let Some(c)=region.as_mut() else {return false;};
+            if deck.started()&&(!deck.valid(pop.clock())||!ops.valid_or_default(pop.clock())){return false;}
+            deck.operations=ops;deck.upper_decks=decks;deck.safety=safety;c.frontier=frontier;c.station=deck;
+        }
+        if !urban_geometry::restore(&mut pop,region.as_mut(),urban)||!events::restore(&mut pop,region.as_mut(),incidents,false)||!specialized::restore(&mut pop,region.as_mut(),operations)||!territory::restore(&mut pop,region.as_mut(),territories)||!territory::restore_progress(&mut pop,region.as_mut(),progress)||!pop.matches(size,count)||!region.as_ref().is_none_or(|c|c.validate(&pop)){return false;}
+        return install_snapshot(pop,region,version);
+    }
+    if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&TERRITORY_VERSION.to_le_bytes())) {
+        type Strategic=(frontier::Frontier,station::Station,station::operations::Operations,Vec<station::Station>,station::safety::Safety);
+        let Ok((TERRITORY_VERSION,mut pop,mut region,urban,incidents,operations,territories,strategic))=SNAPSHOT.with_borrow(|bytes|snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>)>(bytes)) else {return false;};
+        if let Some((frontier,mut deck,ops,decks,safety))=strategic {
+            let Some(c)=region.as_mut() else {return false;};
+            if deck.started()&&(!deck.valid(pop.clock())||!ops.valid_or_default(pop.clock())){return false;}
+            deck.operations=ops;deck.upper_decks=decks;deck.safety=safety;c.frontier=frontier;c.station=deck;
+        }
+        if !urban_geometry::restore(&mut pop,region.as_mut(),urban)||!events::restore(&mut pop,region.as_mut(),incidents,false)||!specialized::restore(&mut pop,region.as_mut(),operations)||!territory::restore(&mut pop,region.as_mut(),territories)||!pop.matches(size,count)||!region.as_ref().is_none_or(|c|c.validate(&pop)){return false;}
+        return install_snapshot(pop,region,TERRITORY_VERSION);
+    }
     if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&STATION_SAFETY_VERSION.to_le_bytes())) {
         let Ok((STATION_SAFETY_VERSION,mut pop,Some(mut region),urban,incidents,specialized,frontier,mut deck,ops,upper_decks,safety))=
             SNAPSHOT.with_borrow(|bytes|snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,
@@ -595,28 +646,54 @@ pub extern "C" fn management_command() -> usize {
             PEOPLE.with_borrow_mut(|slot| {
                 CAMPAIGN.with_borrow_mut(|campaign| {
                     if campaign.is_none() {
+                        if matches!(&command,campaign::RegionalCommand::AutoStates { .. }){return Ok(serde_json::json!([]));}
                         *campaign = Some(campaign::Campaign::new(slot.as_ref().unwrap())?);
                     }
                     campaign.as_mut().unwrap().command(slot, command)
                 })
             })
         } else {
+            let view_only = serde_json::from_slice::<serde_json::Value>(data).ok()
+                .and_then(|command| command.get("view_only").and_then(serde_json::Value::as_bool))
+                .unwrap_or(false);
             serde_json::from_slice(data)
                 .map_err(|e| e.to_string())
                 .and_then(|command| {
-                    PEOPLE.with_borrow_mut(|p| p.as_mut().unwrap().management_command(command))
+                    PEOPLE.with_borrow_mut(|p| {
+                        let pop = p.as_mut().unwrap();
+                        if let management::Command::TreasuryReport { days, before } = command {
+                            CAMPAIGN.with_borrow(|campaign| {
+                                let city = pop.management.as_ref().ok_or("City not initialized")?;
+                                city.treasury_report(pop.clock(), days, before,
+                                    campaign.as_ref().map_or(&[], |c| c.deliveries.as_slice()))
+                            })
+                        } else {
+                            let expanding=matches!(&command,management::Command::ApproveTerritory{..}|management::Command::CommissionTerritory{..});
+                            let old=pop.world_size();
+                            let value=pop.management_command_with_view(command,view_only)?;
+                            if expanding && old!=pop.world_size(){if let Some(id)=pop.management.as_ref().map(|city|city.id.as_str()) {CAMPAIGN.with_borrow_mut(|c|{if let Some(c)=c{c.remap_delivery_sites(id,old,pop.world_size());}});}}
+                            Ok(value)
+                        }
+                    })
                 })
         };
         *data = match result {
             Ok(value) => serde_json::to_vec(&serde_json::json!({"value":value})).unwrap(),
             Err(error) => serde_json::to_vec(&serde_json::json!({"error":error})).unwrap(),
         };
+        if data.len() > 32 * 1024 * 1024 {
+            *data = serde_json::to_vec(&serde_json::json!({"error":"Diagnostic response exceeds the command buffer limit; request ui_state or a paginated report"})).unwrap();
+        }
         data.len()
     })
 }
 #[no_mangle]
 pub extern "C" fn population_report() -> *const f64 {
     PEOPLE.with_borrow(|p| p.as_ref().unwrap().report().as_ptr())
+}
+#[no_mangle]
+pub extern "C" fn population_size() -> usize {
+    PEOPLE.with_borrow(|p|p.as_ref().unwrap().world_size())
 }
 #[no_mangle]
 pub extern "C" fn event_alert_revision() -> u32 {

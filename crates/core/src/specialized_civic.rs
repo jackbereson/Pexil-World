@@ -151,6 +151,7 @@ impl City {
                 case.resolved = Some(tick);
                 self.economy
                     .post(tick, "treasury", "households/civic relief", award);
+                self.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Spent, award);
                 self.specializations
                     .facilities
                     .get_mut(&site)
@@ -282,6 +283,7 @@ impl City {
                 &format!("business/{site}/loan repayment"),
                 payment,
             );
+            self.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Received, payment);
         } else if owed == 0
             && *balance < 30
             && f.deposits.get(&resident).copied().unwrap_or(0) == 0
@@ -300,6 +302,7 @@ impl City {
                     "households",
                     amount,
                 );
+                self.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Spent, amount);
             }
         }
     }
@@ -352,6 +355,8 @@ impl City {
                     &format!("business/{creditor}/credit repayment"),
                     payment,
                 );
+                self.economy.cash_feedback.record(tick, borrower, crate::cash_feedback::CashKind::Spent, payment);
+                self.economy.cash_feedback.record(tick, creditor, crate::cash_feedback::CashKind::Received, payment);
             }
         }
         let lenders: Vec<_> = self
@@ -419,6 +424,8 @@ impl City {
                     &format!("business/{borrower}"),
                     50,
                 );
+                self.economy.cash_feedback.record(tick, creditor, crate::cash_feedback::CashKind::Spent, 50);
+                self.economy.cash_feedback.record(tick, borrower, crate::cash_feedback::CashKind::Received, 50);
             }
         }
     }

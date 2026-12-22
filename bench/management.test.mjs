@@ -96,7 +96,7 @@ for (const size of [12, 32]) {
       command: "assess",
       directive: directive(area, { budget: 1 }),
     });
-    assert(blocked.blockers.some((b) => b.includes("budget")));
+    assert(blocked.blockers.some((b) => b.includes(`${blocked.cost} required, 1 limit`)));
     assert.throws(() => run.command({ command: "approve", proposal: blocked }));
     const second = run.command({
       command: "assess",
@@ -132,6 +132,24 @@ for (const size of [12, 32]) {
     assert.deepEqual(restored.command({ command: "state" }), approved);
   });
 }
+test("funding diagnostics distinguish available cash from the requested project ceiling", () => {
+  const { run, area } = setup(32);
+  const initial = run.command({ command: "state" });
+  const starter = run.command({ command: "assess", directive: directive(area, { target: 48 }) });
+  assert.deepEqual(starter.blockers, []);
+  run.command({ command: "approve", proposal: starter });
+  const city = run.command({ command: "state" });
+  assert.equal(city.treasury, initial.treasury);
+  assert.equal(city.committed, starter.cost);
+  const large = run.command({ command: "assess", directive: directive({
+    id: "large", name: "Large district", polygon: rectangle(-600, -600, 600, 600),
+  }, { target: 600, levels: 1, budget: 2_000_000, reserve_service: false }) });
+  assert(large.cost > city.treasury - city.committed);
+  assert(large.blockers.some(reason => reason.includes(`${large.cost} required, ${city.treasury - city.committed} available, ${city.committed} committed`)));
+  assert(!large.blockers.some(reason => reason.includes("budget ceiling")));
+  assert.throws(() => run.command({ command: "approve", proposal: large }), /Insufficient uncommitted treasury/);
+  assert.deepEqual(run.command({ command: "state" }), city);
+});
 test("M1: reject protected zones, illegal corridors and stale approvals", () => {
   const { run, area } = setup(12, true);
   const all = {
@@ -249,7 +267,7 @@ test("M2: construction, actual residents and jobs, treasury conservation and exa
   );
   assert(
     city.economy.ledger.some(
-      (tx) => tx.from === "households" && tx.to === "treasury" && tx.amount > 0,
+      (tx) => tx.from === "households/income tax" && tx.to === "treasury" && tx.amount > 0,
     ),
   );
   const late = residents({ ...census, count: report.count }, run.snapshot());

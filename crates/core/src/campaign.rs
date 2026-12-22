@@ -269,6 +269,18 @@ pub enum RegionalCommand {
         #[serde(default)]
         species: Species,
     },
+    #[serde(rename = "campaign_found_at")]
+    FoundAt { body: String, position: [f32; 2], name: String, budget: u64, #[serde(default)] species: Species },
+    #[serde(rename = "campaign_founding_preview")]
+    FoundingPreview { body:String, position:[f32;2], budget:u64 },
+    #[serde(rename = "campaign_auto_territory")]
+    AutoTerritory { city: String, enabled: bool },
+    #[serde(rename = "campaign_migrate_territories")]
+    MigrateTerritories,
+    #[serde(rename = "campaign_auto_states")]
+    AutoStates { #[serde(default)] offset: usize },
+    #[serde(rename = "campaign_manage_city")]
+    ManageCity { city: String, action: Box<Command> },
     #[serde(rename = "campaign_switch")]
     Switch { city: String },
     #[serde(rename = "campaign_connect")]
@@ -355,11 +367,12 @@ impl Campaign {
             station: Default::default(),
         };
         for world in campaign.surveyed.clone() {
-            campaign.discover(world);
+            campaign.discover(world,false);
         }
         campaign
     }
-    fn discover(&mut self, world: World) {
+    fn discover(&mut self, world: World, dynamic:bool) {
+        if dynamic {return;}
         let (id, name, position, specialization) = match world {
             World::EarthOrbit => return,
             World::Moon => (
@@ -408,10 +421,9 @@ impl Campaign {
         let city = active
             .management
             .as_ref()
-            .filter(|c| c.founded)
-            .ok_or("Establish a settlement to begin regional planning")?;
+            .ok_or("Initialize a city to begin regional planning")?;
         Ok(Self {
-            locations: vec![
+            locations: if !city.founded {vec![]} else if let Some(t)=&city.territory {vec![Location{id:city.id.clone(),name:city.name.clone(),position:t.position,specialization:"City territory".into(),city:Some(city.id.clone())}]} else {vec![
                 Location {
                     id: "neon-bay".into(),
                     name: city.name.clone(),
@@ -440,7 +452,7 @@ impl Campaign {
                     specialization: "Research and solar energy".into(),
                     city: None,
                 },
-            ],
+            ]},
             offscreen: BTreeMap::new(),
             routes: vec![],
             deliveries: vec![],
@@ -491,10 +503,10 @@ impl Campaign {
     }
     pub fn view(&self, active: &Population) -> Value {
         let active_city = active.management.as_ref().unwrap();
-        let cities:Vec<_>=std::iter::once(active).chain(self.offscreen.values()).map(|pop|{
+        let cities:Vec<_>=std::iter::once(active).chain(self.offscreen.values()).filter(|pop|pop.management.as_ref().is_some_and(|city|city.founded)).map(|pop|{
             let c=pop.management.as_ref().unwrap();
             let projects=c.plans.iter().flat_map(|p|&p.projects);
-            json!({"id":c.id,"name":c.name,"tick":pop.clock(),"seed":pop.world_seed(),"size":pop.world_size(),"residents":pop.resident_count(),"treasury":c.treasury,"committed":c.committed,
+            json!({"id":c.id,"name":c.name,"tick":pop.clock(),"seed":pop.world_seed(),"size":pop.world_size(),"territory":c.territory,"residents":pop.resident_count(),"treasury":c.treasury,"committed":c.committed,
                 "housing":c.sites.iter().map(|s|s.housing()).sum::<u32>(),"jobs":c.sites.iter().enumerate().map(|(id,_)|c.job_capacity(id)).sum::<u32>(),
                 "materials":c.economy.materials,"goods":c.logistics.external_goods,"raw":c.logistics.raw,"production":c.logistics.material_produced,
                 "revision":c.revision,"built":c.sites.iter().filter(|s|s.building.is_some() && s.levels>0).count(),
@@ -538,14 +550,15 @@ impl Campaign {
         name: String,
         budget: u64,
         species: Species,
+        dynamic: bool,
     ) -> Result<(), String> {
         let index = self
             .locations
             .iter()
             .position(|l| l.id == location && l.city.is_none())
             .ok_or("Choose an unclaimed settlement site")?;
-        if !(150_000..=500_000).contains(&budget) {
-            return Err("Settlement budget must be between 150,000 and 500,000".into());
+        if !(150_000..=if dynamic{10_000_000_000}else{500_000}).contains(&budget) {
+            return Err("Choose a valid settlement budget".into());
         }
         let world = self.world_locations.get(location).copied();
         if world.is_none() && species != Species::Human {
@@ -574,9 +587,9 @@ impl Campaign {
             return Err("Insufficient uncommitted capital in the founding city".into());
         }
         let id = format!("{}/{}", self.locations[0].city.as_ref().unwrap(), location);
-        let size = active.world_size();
+        let size = if dynamic{12}else{active.world_size()};
         let base_seed = if world.is_none() { self.atlas_seed(active) } else { active.world_seed() };
-        let seed = base_seed.wrapping_add(index as u32 * 104729);
+        let seed = if dynamic {base_seed ^ self.locations[index].position[0].to_bits().rotate_left(11) ^ self.locations[index].position[1].to_bits().rotate_right(7)} else {base_seed.wrapping_add(index as u32 * 104729)};
         let tick = active.clock();
         let mut pop = Population::new(0, seed, size, &vec![-1; size * size]);
         pop.align_clock(tick);
@@ -588,22 +601,28 @@ impl Campaign {
             view_only: true,
         })?;
         pop.management.as_mut().unwrap().event_world = world;
+        if dynamic {
+            let territory=crate::territory::Territory{body:world.map_or("terra".to_string(),|w|serde_json::to_value(w).unwrap().as_str().unwrap().to_string()),position:self.locations[index].position,owner:id.clone(),auto:false,revision:0,surface_seed:Some(self.atlas_seed(active))};
+            let terrain=crate::territory::survey_surface(size,&territory)?;
+            pop.management.as_mut().unwrap().territory=Some(territory);pop.install_planet_survey(terrain);
+        }
         let organic = world.is_none() && self.atlas_home(active).management.as_ref().unwrap().terrain.is_some();
-        if organic || matches!(world,Some(World::Moon|World::Mars)) {
+        if !dynamic && (organic || matches!(world,Some(World::Moon|World::Mars))) {
             let kind=if matches!(world,Some(World::Moon|World::Mars)){crate::terrain::SurveyKind::Crater}else{crate::terrain::SurveyKind::River};
             pop.management_command(Command::SurveyTerrain { seed, kind })?;
         }
         let area = Area {
             id: "startup".into(),
             name: "Starter district".into(),
-            polygon: vec![[-100., -100.], [200., -100.], [200., 200.], [-100., 200.]],
+            polygon: if dynamic{vec![[-250.,-250.],[350.,-250.],[350.,350.],[-250.,350.]]}else{vec![[-100., -100.], [200., -100.], [200., 200.], [-100., 200.]]},
         };
         pop.management_command(Command::Found {
             name,
             budget,
             area: area.clone(),
         })?;
-        let directive=serde_json::from_value(json!({"area":area,"family":"residential","target":12,"starter_jobs":16,"levels":1,"budget":150000,"priority":3,"reserve_service":false,"zone":[],"roads":[],"road_mode":0})).map_err(|e|e.to_string())?;
+        let starter_budget=if dynamic{budget}else{150_000};
+        let directive=serde_json::from_value(json!({"area":area,"family":"residential","target":12,"starter_jobs":16,"levels":1,"budget":starter_budget,"priority":3,"reserve_service":false,"zone":[],"roads":[],"road_mode":0})).map_err(|e|e.to_string())?;
         let proposal = pop
             .management
             .as_ref()
@@ -616,7 +635,7 @@ impl Campaign {
             ));
         }
         pop.management_command(Command::Approve { proposal })?;
-        let specialized = match location {
+        let specialized = match if dynamic{""}else{location} {
             "prism-coast" => Some(("logistics", 24)),
             "iron-ridge" => Some(("industry", 24)),
             "sunreach" => Some(("utility", 200)),
@@ -700,6 +719,95 @@ impl Campaign {
         self.locations[index].name = new_city.name.clone();
         self.offscreen.insert(id, pop);
         Ok(())
+    }
+    fn found_at(&mut self,active:&mut Population,body:String,position:[f32;2],name:String,budget:u64,species:Species)->Result<(),String>{
+        use crate::territory::{Territory,overlaps,valid_position};
+        if name.trim().is_empty()||name.len()>100||!(100_000..=10_000_000_000).contains(&budget){return Err("Choose a valid name and founding budget".into());}
+        if !valid_position(position){return Err("Choose a valid surface coordinate".into());}
+        let preview=self.founding_preview(active,&body,position,budget);
+        if let Some(blocker)=preview["blockers"].as_array().and_then(|a|a.first()).and_then(Value::as_str){return Err(blocker.into());}
+        let world=match body.as_str(){"terra"=>None,"moon"=>Some(World::Moon),"mars"=>Some(World::Mars),"tide_garden"=>Some(World::TideGarden),"stone_ring"=>Some(World::StoneRing),_=>return Err("This body cannot host a surface city".into())};
+        for location in self.locations.iter().filter(|loc|loc.city.is_some()){
+            if self.world_locations.get(&location.id).copied()==world && overlaps(position,location.position){return Err(format!("The proposed maximum territory overlaps {}",location.name));}
+        }
+        if !active.management.as_ref().is_some_and(|c|c.founded){
+            if world.is_some()||species!=Species::Human||active.world_size()!=12{return Err("Start the first 12 × 12 city on Terra".into());}
+            let before=active.total_funds();
+            let id=active.management.as_ref().unwrap().id.clone();
+            let territory=Territory{body,position,owner:id.clone(),auto:false,revision:0,surface_seed:Some(self.atlas_seed(active))};
+            let terrain=crate::territory::survey_surface(12,&territory)?;
+            if terrain.cells.iter().filter(|c|!c.protected).count()<48{return Err("Choose a site with sufficient developable land for a starting city".into());}
+            active.install_planet_survey(terrain);
+            let area=Area{id:"startup".into(),name:"Starter district".into(),polygon:vec![[-250.,-250.],[350.,-250.],[350.,350.],[-250.,350.]]};
+            active.management_command(Command::Found{name:name.clone(),budget,area})?;
+            let city=active.management.as_mut().unwrap();
+            city.territory=Some(territory);
+            let id=city.id.clone();self.locations.clear();self.locations.push(Location{id:id.clone(),name,position,specialization:"City territory".into(),city:Some(id)});
+            self.initial_funds+=active.total_funds()-before;
+            return Ok(());
+        }
+        let id=format!("settlement-{}",self.next);
+        self.locations.push(Location{id:id.clone(),name:name.clone(),position,specialization:"City territory".into(),city:None});
+        if let Some(world)=world {self.world_locations.insert(id.clone(),world);}
+        if let Err(error)=self.found(active,&id,name,budget,species,true){self.locations.pop();self.world_locations.remove(&id);return Err(error);}
+        self.next+=1;
+        // Empty legacy markers cannot reserve territory or constrain subsequent free placement.
+        self.migrate_territories(active);
+        Ok(())
+    }
+    fn migrate_territories(&mut self,active:&mut Population) {
+        for loc in self.locations.iter().filter(|l|l.city.is_some()) {
+            let Some(city_id)=loc.city.as_ref() else {continue;};
+            let city=if active.management.as_ref().is_some_and(|c|c.id==*city_id){active.management.as_mut()}else{self.offscreen.get_mut(city_id).and_then(|p|p.management.as_mut())};
+            if let Some(city)=city.filter(|c|c.territory.is_none()){
+                let body=self.world_locations.get(&loc.id).map_or("terra".into(),|w|serde_json::to_value(w).unwrap().as_str().unwrap().into());
+                city.territory=Some(crate::territory::Territory{body,position:loc.position,owner:city.id.clone(),auto:false,revision:0,surface_seed:None});
+            }
+        }
+        self.locations.retain(|l|l.city.is_some());
+    }
+    fn founding_preview(&self,active:&Population,body:&str,position:[f32;2],budget:u64)->Value {
+        let mut blockers=Vec::new();
+        let world=match body{"terra"=>None,"moon"=>Some(World::Moon),"mars"=>Some(World::Mars),"tide_garden"=>Some(World::TideGarden),"stone_ring"=>Some(World::StoneRing),_=>{blockers.push("This body cannot host a surface city".into());None}};
+        if !crate::territory::valid_position(position){blockers.push("Choose a valid planetary coordinate".into());}
+        else {for location in self.locations.iter().filter(|l|l.city.is_some()) {if self.world_locations.get(&location.id).copied()==world&&crate::territory::overlaps(position,location.position){blockers.push(format!("Reserved territory overlaps {}",location.name));}}}
+        let city=active.management.as_ref().unwrap();
+        if !city.founded && world.is_some(){blockers.push("Establish the first city on Terra".into());}
+        if !(100_000..=10_000_000_000).contains(&budget){blockers.push("Choose a valid founding budget".into());}
+        if city.founded && (budget<150_000||budget>city.treasury.saturating_sub(city.committed)){blockers.push("Insufficient uncommitted founding capital".into());}
+        if let Some(world)=world{
+            if !self.surveyed.contains(&world)||self.orbital_stock.get(&world).copied().unwrap_or(0)<100||self.orbital_support.get(&world).copied().unwrap_or(0)<40{blockers.push("Survey and deliver the required landing supplies".into());}
+            if matches!(world,World::TideGarden|World::StoneRing)&&!self.licenses.contains(&world){blockers.push("Settlement license required".into());}
+        }
+        let mut buildable=0;
+        let mut starter_cost=0;
+        let mut water=0;
+        let mut floodplain=0;
+        let mut elevation_range=0;
+        if blockers.is_empty(){
+            let territory=crate::territory::Territory{body:body.into(),position,owner:String::new(),auto:false,revision:0,surface_seed:Some(self.atlas_seed(active))};
+            if let Ok(terrain)=crate::territory::survey_surface(12,&territory){
+                buildable=terrain.cells.iter().filter(|c|!c.protected).count();
+                water=terrain.cells.iter().filter(|c|c.water).count();
+                floodplain=terrain.cells.iter().filter(|c|c.floodplain).count();
+                let elevations=terrain.cells.iter().filter(|c|!c.water).map(|c|c.elevation);
+                if let (Some(low),Some(high))=(elevations.clone().min(),elevations.max()){elevation_range=high-low;}
+                if buildable<48{blockers.push("Select a starting area with at least 48 developable plots".into());}
+                else {
+                    let result=(||->Result<crate::management::Proposal,String>{
+                        let mut survey=Population::new(0,self.atlas_seed(active),12,&[-1;144]);
+                        survey.management_command(Command::Initialize{id:"founding-preview".into(),founded:false,levels:vec![1;144],locks:vec![false;144],view_only:true})?;
+                        survey.install_planet_survey(terrain);
+                        let area=Area{id:"startup".into(),name:"Starter district".into(),polygon:vec![[-250.,-250.],[350.,-250.],[350.,350.],[-250.,350.]]};
+                        survey.management_command(Command::Found{name:"Founding survey".into(),budget,area:area.clone()})?;
+                        let directive=serde_json::from_value(json!({"area":area,"family":"residential","target":12,"starter_jobs":16,"levels":1,"budget":budget,"priority":3,"reserve_service":false,"zone":[],"roads":[],"road_mode":0})).map_err(|error|error.to_string())?;
+                        survey.management.as_ref().unwrap().assess(directive,12,0)
+                    })();
+                    match result{Ok(proposal)=>{starter_cost=proposal.cost;blockers.extend(proposal.blockers);},Err(error)=>blockers.push(error)}
+                }
+            }else{blockers.push("The surface survey is unavailable".into());}
+        }
+        json!({"position":position,"size":12,"maximum":128,"budget":budget,"buildable":buildable,"water":water,"floodplain":floodplain,"elevation_range":elevation_range,"starter_cost":starter_cost,"blockers":blockers})
     }
     fn connect(&mut self, active: &mut Population, target: &str) -> Result<(), String> {
         let tick = active.clock();
@@ -1028,7 +1136,7 @@ impl Campaign {
             } else if mission.arrival.is_some_and(|t| t <= tick) {
                 self.missions[index].status = MissionStatus::Delivered;
                 self.surveyed.insert(mission.target);
-                self.discover(mission.target);
+                self.discover(mission.target,active.management.as_ref().is_some_and(|city|city.territory.is_some()));
                 let target = self
                     .colonies
                     .iter()
@@ -1281,7 +1389,28 @@ impl Campaign {
                 name,
                 budget,
                 species,
-            } => self.found(slot.as_mut().unwrap(), &location, name, budget, species)?,
+            } => self.found(slot.as_mut().unwrap(), &location, name, budget, species, false)?,
+            RegionalCommand::FoundAt {body,position,name,budget,species}=>self.found_at(slot.as_mut().unwrap(),body,position,name,budget,species)?,
+            RegionalCommand::FoundingPreview{body,position,budget}=>return Ok(self.founding_preview(slot.as_ref().unwrap(),&body,position,budget)),
+            RegionalCommand::AutoTerritory{city,enabled}=>{
+                let target=self.city_mut(slot.as_mut().unwrap(),&city);
+                let territory=target.territory.as_mut().ok_or("Found a territorial city first")?;
+                territory.auto=enabled;target.revision+=1;
+            }
+            RegionalCommand::MigrateTerritories=>self.migrate_territories(slot.as_mut().unwrap()),
+            RegionalCommand::AutoStates { offset } => {
+                let cities: Vec<_> = self.offscreen.values().filter_map(|p| p.management.as_ref())
+                    .filter(|city| city.territory.as_ref().is_some_and(|t| t.auto)).collect();
+                if cities.is_empty() { return Ok(json!([])); }
+                let start = offset % cities.len();
+                return Ok(json!((0..cities.len().min(2)).map(|index| cities[(start + index) % cities.len()].ui_state()).collect::<Vec<_>>()));
+            }
+            RegionalCommand::ManageCity{city,action}=>{
+                if !matches!(&*action,Command::Assess{..}|Command::Approve{..}|Command::Policy{..}|Command::Prioritize{..}){return Err("Unsupported offscreen development action".into());}
+                let population=self.offscreen.get_mut(&city).ok_or("Choose an offscreen city")?;
+                if !population.management.as_ref().and_then(|c|c.territory.as_ref()).is_some_and(|t|t.auto){return Err("Auto Play is disabled for this settlement".into());}
+                return population.management_command_with_view(*action,true);
+            }
             RegionalCommand::Connect { city } => self.connect(slot.as_mut().unwrap(), &city)?,
             RegionalCommand::Trade {
                 from,
@@ -1310,13 +1439,27 @@ impl Campaign {
         if self.frontier.due(tick) {
             self.frontier.advance(self.atlas_seed(active), tick);
         }
+        let mut expanded=Vec::new();
         for (id, population) in &mut self.offscreen {
             let (cap, operational) = self
                 .colonies
                 .get(id)
                 .map_or((100_000, true), |c| (c.migration_cap(), c.operating));
             population.step_with_habitat([0., 0., 0., 0.], cap, operational);
+            if tick.is_multiple_of(3600) {
+                let city=population.management.as_ref().unwrap();
+                let pending=city.plans.iter().flat_map(|plan|&plan.projects).any(|project|!matches!(project.status,crate::management::Status::Complete|crate::management::Status::Cancelled));
+                if !pending&&city.territory.as_ref().is_some_and(|t|t.auto) {
+                    let old=population.world_size();
+                    if let Some(reservation)=city.territory_progress.pending.clone() {
+                        if population.commission_territory(reservation.id).is_ok(){expanded.push((id.clone(),old,population.world_size()));}
+                    } else if let Some(quote)=crate::territory::assessment(city,old).filter(|q|q.land_pressure&&q.blockers.is_empty()) {
+                        if population.expand_territory(quote.revision,quote.target).is_ok(){expanded.push((id.clone(),old,quote.target));}
+                    }
+                }
+            }
         }
+        for (id,old,new) in expanded {self.remap_delivery_sites(&id,old,new);}
         if tick.is_multiple_of(60) {
             self.research(active, tick);
             self.colony_services(active, tick);
@@ -1351,20 +1494,24 @@ impl Campaign {
             .collect();
         for (index, delivery) in arrivals {
             let source = self.city_mut(active, &delivery.from);
-            if let Some(site) = delivery.seller {
+            let recipient = if let Some(site) = delivery.seller {
                 if let Some(firm) = source.logistics.businesses.get_mut(&site) {
                     firm.balance += delivery.payment;
+                    source.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Received, delivery.payment);
+                    format!("business/{site}")
                 } else {
                     source.treasury += delivery.payment;
+                    "treasury".into()
                 }
             } else {
                 source.treasury += delivery.payment;
-            }
+                "treasury".into()
+            };
             source.economy.initial_total += delivery.payment as i64;
             source.economy.post(
                 tick,
                 "regional trade escrow",
-                "regional exporter",
+                &recipient,
                 delivery.payment,
             );
             if let Some(site)=delivery.seller {
@@ -1390,6 +1537,7 @@ impl Campaign {
         let Some(city) = active.management.as_ref() else {
             return false;
         };
+        if !city.founded {return self.locations.is_empty()&&self.offscreen.is_empty()&&self.routes.is_empty()&&self.deliveries.is_empty()&&self.missions.is_empty();}
         let ids: BTreeSet<_> = self
             .locations
             .iter()
@@ -1401,7 +1549,6 @@ impl Campaign {
             && self.offscreen.iter().all(|(id, p)| {
                 ids.contains(id.as_str())
                     && p.clock() == active.clock()
-                    && p.world_size() == active.world_size()
                     && p.matches(p.world_size(), p.resident_count())
                     && p.management.as_ref().is_some_and(|c| c.id == *id)
             })
@@ -1437,6 +1584,9 @@ impl Campaign {
                         .find(|l| l.city.as_ref() == Some(id))
                         .is_some_and(|l| self.world_locations.get(&l.id) == Some(&colony.world))
             })
+    }
+    pub(crate) fn remap_delivery_sites(&mut self,id:&str,old:usize,new:usize){
+        if let Ok(map)=crate::territory::ResizeMap::new(old,new){for delivery in self.deliveries.iter_mut().filter(|d|d.from==id){map.site_opt(&mut delivery.seller);}}
     }
 }
 

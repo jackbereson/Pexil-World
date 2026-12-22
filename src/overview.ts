@@ -10,6 +10,7 @@ export type QuickPlan = {
   service?: ServiceKind;
   utility?: "both" | "power" | "water";
   target?: number;
+  levels?: number;
 };
 
 export type CityNeed = {
@@ -48,6 +49,27 @@ export function recommendedUtility(city: ManagedCity): QuickPlan {
       power && water ? "both" : power ? "power" : water ? "water" : "both",
     target: Math.max(100, Math.ceil(Math.max(power, water))),
   };
+}
+
+export function recommendedWaste(city: ManagedCity): QuickPlan | undefined {
+  const day = city.strategy.history.at(-1);
+  // Size treatment for households that can move into commissioned housing,
+  // rather than waiting for a full district to overwhelm collection.
+  const demand = Math.max(day?.residents ?? 0, (day?.housing ?? 0) * 2) +
+    Object.values(city.logistics.businesses).reduce((sum, business) => sum + Math.floor(business.workers / 4), 0);
+  const required = Math.ceil(demand * 1.15);
+  const capacity = Object.values(city.utilities.waste.facilities).reduce((sum, facility) => {
+    const service = city.utilities.coverage[facility.site];
+    return sum + (service && service.power >= service.power_demand && service.water >= service.water_demand ? facility.capacity : 0);
+  }, 0);
+  const backlog = city.utilities.waste.stored.reduce((sum, amount) => sum + amount, 0);
+  const history = city.territory_progress?.waste;
+  const oldest = history?.[0], newest = history?.at(-1);
+  const growingBacklog = history?.length === 7 && oldest && newest &&
+    newest.backlog > oldest.backlog + Math.ceil((newest.generated - oldest.generated) / 6);
+  if (capacity >= required && capacity > 0 && !growingBacklog) return;
+  if (!demand && !backlog) return;
+  return { family: "waste", target: Math.min(500, Math.max(48, required - capacity + Math.ceil(Math.min(120, backlog / 8)))) };
 }
 
 export function recommendedRepairDistrict(
@@ -92,6 +114,8 @@ export function planForAdvice(
       return { family: "residential" };
     case "buildJobs":
       return { family: "employment" };
+    case "buildIndustry":
+      return { family: "industry" };
     case "paletteClinic":
       return {
         family: "service",
@@ -105,18 +129,19 @@ export function planForAdvice(
         target: Math.max(24, city.services.students - staffed(city, "school")),
       };
     case "paletteFire":
-      return { family: "service", service: "fire", target: 12 };
+      return { family: "service", service: "fire", target: 12, priority: 5 };
     case "palettePolice":
-      return { family: "service", service: "police", target: 12 };
+      return { family: "service", service: "police", target: 12, priority: 5 };
     case "paletteWaste":
-      return { family: "waste" };
+      return recommendedWaste(city);
     case "paletteRepair":
       return {
         family: "repair",
         target: city.sites.filter((site) => site.kind >= 0 && site.condition < 80).length,
+        priority: 5,
       };
     case "paletteRecovery":
-      return { family: "recovery" };
+      return { family: "recovery", priority: 5 };
     case "paletteStreetscape":
       return { family: "streetscape", target: Math.min(36, streetscapeDemand(city)) };
     case "utilityDirective":

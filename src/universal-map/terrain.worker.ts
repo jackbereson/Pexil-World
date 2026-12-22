@@ -35,7 +35,8 @@ function prepare(site: SurfaceSite) {
     right,
     up,
     flooded: new Set(report?.flooded),
-    scale: siteWidth / (50 * site.size),
+    scale: siteWidth / (50 * 32),
+    width: siteWidth*site.size/32,
   };
 }
 let sites: ReturnType<typeof prepare>[] = [];
@@ -54,23 +55,23 @@ function sample(dir: T.Vector3, cell: number, core: NonNullable<Awaited<typeof e
     dry = biome >= 11 ? 1 : 0;
   for (const site of sites) {
     const dot = dir.dot(site.normal);
-    if (dot < 0.985) continue;
+    if (dot < 0.94) continue;
     const d = padRadius / dot;
     const x = dir.dot(site.right) * d,
       z = -dir.dot(site.up) * d;
     const limit = Math.pow(x ** 8 + z ** 8, 1 / 8);
-    if (limit > 0.92) continue;
+    if (limit > site.width*1.42) continue;
     // The interior stays flat on classic maps. Only the surrounding relief bends.
     const t =
       1 -
       smoothstep(
         limit,
-        siteWidth * 0.68,
-        0.72 + 0.07 * Math.sin(21 * x + 12 * z),
+        site.width * 0.68,
+        site.width*1.1 + 0.07 * Math.sin(21 * x + 12 * z),
       );
     localMix = t;
-    const u = x / siteWidth + 0.5,
-      v = z / siteWidth + 0.5;
+    const u = x / site.width + 0.5,
+      v = z / site.width + 0.5;
     px = x / site.scale + 50;
     py = z / site.scale + 50;
     const r = site.report;

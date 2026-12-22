@@ -1,6 +1,8 @@
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { residents } from "../src/residents.ts";
 import { areaLots, rectangle } from "../src/planning.ts";
 
@@ -10,18 +12,11 @@ const east = { id: "east", name: "East", polygon: rectangle(100, -150, 350, 200)
 const kinds = new Int8Array(size * size).fill(-1);
 kinds[areaLots(west, size)[0]] = 12;
 for (const id of areaLots(east, size).slice(0, 10)) kinds[id] = 12;
-const run = residents({ size, count: 0, seed: 1842, kinds });
-run.command({
-  command: "initialize",
-  id: "repair-browser",
-  founded: true,
-  levels: Array(size * size).fill(1),
-  locks: Array(size * size).fill(false),
-});
-for (let day = 0; day < 24; day++) run.advance([44, 44, 900, 900], true, 3600);
+// Legacy city saved before millennium-scale aging (24 days of wear).
+const snapshot = gunzipSync(readFileSync(new URL("./fixtures/worn-city-v24.bin.gz", import.meta.url)));
+const run = residents({ size, count: 0, seed: 1842, kinds }, snapshot);
 assert.equal(run.command({ command: "state" }).sites.filter((site) =>
   site.kind >= 0 && site.condition < 80).length, 11);
-const snapshot = Buffer.from(run.snapshot());
 const fixture = Buffer.from(JSON.stringify({
   version: 2, mode: "planning", speed: 1, paused: true,
   roads: [], seed: 1842, density: 86, limit: 5, zoom: 3, x: 12, y: 12, time: 0, seconds: 0,

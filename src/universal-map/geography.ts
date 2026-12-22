@@ -32,20 +32,20 @@ export function basis(normal: T.Vector3) {
 export function localPoint(
   direction: T.Vector3,
   normal: T.Vector3,
-  size: number,
+  _size: number,
 ) {
   const { right, up } = basis(normal);
-  const k = (padRadius * size * 50) / (siteWidth * direction.dot(normal));
+  const k = (padRadius * 32 * 50) / (siteWidth * direction.dot(normal));
   return { x: 50 + direction.dot(right) * k, y: 50 - direction.dot(up) * k };
 }
 export function surfacePoint(
   normal: T.Vector3,
-  size: number,
+  _size: number,
   x: number,
   y: number,
 ) {
   const { right, up } = basis(normal),
-    k = siteWidth / (size * 50);
+    k = siteWidth / (32 * 50);
   return normal
     .clone()
     .multiplyScalar(padRadius)

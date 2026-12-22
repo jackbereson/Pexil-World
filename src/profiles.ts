@@ -9,43 +9,43 @@ export const worlds = [
   ],
   [
     "Neon Bay",
-    "32 × 32 · River valley",
+    "12 × 12 · River valley preference",
     "?mode=planning&map=organic&size=32",
     "organic",
   ],
   [
     "Canal Basin",
-    "32 × 32 · Waterways",
+    "12 × 12 · Waterway preference",
     "?mode=planning&map=canals&size=32",
     "canal_city",
   ],
   [
     "Archipelago",
-    "32 × 32 · Islands",
+    "12 × 12 · Island preference",
     "?mode=planning&map=archipelago&size=32",
     "archipelago",
   ],
   [
     "Terrace Hills",
-    "32 × 32 · Hillside",
+    "12 × 12 · Hillside preference",
     "?mode=planning&map=hillside&size=32",
     "hillside_terraces",
   ],
   [
     "Canyon",
-    "32 × 32 · Cross-bank",
+    "12 × 12 · Canyon preference",
     "?mode=planning&map=canyon&size=32",
     "canyon",
   ],
   [
     "Crater Basin",
-    "32 × 32 · Enclosed terrain",
+    "12 × 12 · Crater preference",
     "?mode=planning&map=crater&size=32",
     "crater_habitat",
   ],
   [
     "Demo city",
-    "12 × 12 · Populated city",
+    "12 × 12 · Waterfront preference",
     "?mode=planning&scenario=city&size=12",
     "waterfront",
   ],
@@ -224,7 +224,7 @@ export async function adoptSession(params: URLSearchParams) {
 }
 
 /** A profile's metadata and complete project are committed together. */
-export async function storeProfileProject(project: string, summary?: ProfileSummary, rules?: ProfileRules) {
+export async function storeProfileProject(project: string, summary?: ProfileSummary, rules?: ProfileRules, mapSize?: number) {
   if (!activeProfile) return;
   const session = activeProfile;
   const transaction = (await db()).transaction(
@@ -245,6 +245,7 @@ export async function storeProfileProject(project: string, summary?: ProfileSumm
     }
     updated = {
       ...current,
+      query: mapSize ? (()=>{const params=new URLSearchParams(current.query);params.set("size",String(mapSize));return "?"+params.toString();})() : current.query,
       revision: current.revision + 1,
       updatedAt: Date.now(),
       rules: normalizeRules(rules ?? session.profile.rules),

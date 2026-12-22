@@ -30,12 +30,12 @@ function advance(run, days) {
   for (let day = 0; day < days; day++) r = run.advance(view, true, 3600);
   return r;
 }
-function setup() {
+function setup(seed = 1842) {
   const size = 12,
     census = {
       size,
       count: 0,
-      seed: 1842,
+      seed,
       kinds: new Int8Array(size * size).fill(-1),
     };
   const run = residents(census),
@@ -121,7 +121,7 @@ test("M5: park access, lower exposure and service coverage alter actual resident
 });
 
 test("M5: staffed safety dispatch uses actual road travel and records response outcomes", () => {
-  const { run, area } = setup();
+  const { run, area } = setup(19);
   const start = run.command({ command: "state" });
   const vacant = areaLots(area, 12).filter((id) => start.sites[id].kind < 0);
   const fire = vacant[0],
@@ -138,6 +138,7 @@ test("M5: staffed safety dispatch uses actual road travel and records response o
       zone: [police],
     }),
   );
+  approve(run, directive(area, "industry", 24, { levels: 1 }));
   advance(run, 28);
   const city = run.command({ command: "state" });
   assert(

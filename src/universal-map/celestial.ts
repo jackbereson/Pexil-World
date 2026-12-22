@@ -209,7 +209,7 @@ export class CelestialModel {
     };
     if (family === "Belts") {
       this.pivot.rotation.x = small ? 0 : 0.46;
-      this.speed = 0.145;
+      this.speed = 0;
       debris(
         small && v !== 0 ? 800 : 1320,
         v === 0 ? outerBelt.inner / outerBelt.scale : v === 1 ? 0.52 : 0.65,

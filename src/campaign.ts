@@ -13,6 +13,7 @@ export function development(city?: RegionalCity) {
   return city.built ? "Developed" : "Founded · vacant";
 }
 export type RegionalCity = {
+  territory?: import("./management").Territory | null;
   revision: number;
   built: number;
   building: number;

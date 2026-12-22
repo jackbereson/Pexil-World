@@ -131,6 +131,19 @@ pub struct UrbanState {
 }
 
 impl UrbanState {
+    pub(crate) fn resize_territory(&mut self, map: &crate::territory::ResizeMap) {
+        let remap_street=|street:&mut Street| { street.id=map.road(street.id); street.endpoints=street.endpoints.map(|node|map.node(node)); };
+        for street in &mut self.streets {remap_street(street);}
+        self.closed=map.roads_set(&self.closed);
+        self.parcels=std::mem::take(&mut self.parcels).into_iter().map(|(id,mut parcel)|{
+            parcel.site=map.site(parcel.site); parcel.frontage=map.road(parcel.frontage); parcel.entrance=map.node(parcel.entrance); (map.site(id),parcel)
+        }).collect();
+        for block in &mut self.blocks {for id in &mut block.streets{*id=map.road(*id);}}
+        for district in &mut self.districts {for id in &mut district.reserved{*id=map.site(*id);}for id in &mut district.parcels{*id=map.site(*id);}}
+        for future in &mut self.future {for id in &mut future.roads{*id=map.road(*id);}for street in &mut future.streets{remap_street(street);}for id in &mut future.reserved{*id=map.site(*id);}}
+        for work in self.access_work.values_mut().chain(self.utility_work.values_mut()){for id in work{*id=map.road(*id);}}
+        self.revision+=1;
+    }
     pub fn site_node(&self, site: usize, size: usize) -> usize {
         self.parcels
             .get(&site)

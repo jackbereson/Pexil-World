@@ -10,6 +10,7 @@ type Response = {
   count?: number;
   management?: unknown;
   tick?: number;
+  size?: number;
 };
 
 export class Population {
@@ -142,7 +143,10 @@ export class Population {
   }
   async command<T>(management: object): Promise<T> {
     await this.ready;
-    return (await this.send({ management })).value as T;
+    const result=await this.send({ management });
+    if(result.size!==undefined)this.size=result.size;
+    if(result.revision!==undefined)this.revision=result.revision;
+    return result.value as T;
   }
   async setBuildingDamage(enabled: boolean) {
     await this.ready;

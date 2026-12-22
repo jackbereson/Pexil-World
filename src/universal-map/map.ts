@@ -28,6 +28,7 @@ import type { StationFocus } from "./catalog";
 
 type Query = <R>(command: object) => Promise<R>;
 type Target = {
+  surface?: [number,number];
   object?:string;
   terrain?: boolean;
   location?: string;
@@ -91,7 +92,7 @@ const clamp = T.MathUtils.clamp;
 const smoothstep = T.MathUtils.smoothstep;
 
 function markerPoint(location: Location, body: BodyId) {
-  return body === "terra"
+  return body === "terra" || location.id.startsWith("settlement-")
     ? point(geographicAnchor(location.position))
     : home.clone();
 }
@@ -233,6 +234,22 @@ export class UniversalMap {
   private stationKey="";
   private managed?: ManagedCity;
   private selected = "";
+  private foundingMode=false;
+  private foundingPoint?:{body:BodyId;normal:T.Vector3};
+  beginFounding(){this.foundingMode=true;this.foundingPoint=undefined;this.dirty=true;}
+  cancelFounding(){this.foundingMode=false;this.foundingPoint=undefined;for(const view of this.scenes.values())view.revision="";this.dirty=true;}
+  private pickFounding(x:number,y:number){
+    const view=this.previousScene;
+    if(!view||this.context.object||!["terra","moon","mars","tide_garden","stone_ring"].includes(this.context.body)||!['region','planet'].includes(this.level))return;
+    const rect=this.canvas.getBoundingClientRect(),ray=new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(2*(x-rect.left)/rect.width-1,1-2*(y-rect.top)/rect.height),view.camera);
+    const hit=view.terrain?.hit(ray)?.normalize()??ray.ray.intersectSphere(new T.Sphere(new T.Vector3(),padRadius),new T.Vector3())?.normalize();
+    if(!hit)return;
+    this.foundingPoint={body:this.context.body,normal:hit};
+    const position:[number,number]=[0.5+Math.atan2(hit.x,hit.z)/0.65,0.5-Math.asin(clamp(hit.y,-1,1))/0.65];
+    view.revision="";this.dirty=true;
+    this.hooks.select({surface:position,body:this.context.body,terrain:true});
+  }
   private reports: Footprint[] = [];
   private reportKey = "";
   private loadingReports = false;
@@ -656,7 +673,7 @@ export class UniversalMap {
 
   // Borrow only the active terrain leaves while the map renderer is suspended.
   // The map retains ownership of all buffers and materials.
-  citySurroundings(id: string, size: number) {
+  citySurroundings(id: string, _size: number) {
     const site = this.campaign?.locations.find((l) => l.city === id);
     const terrain = this.previousScene?.terrain;
     if (
@@ -673,7 +690,7 @@ export class UniversalMap {
     if (this.focus.angleTo(normal) > 0.07) return;
     const { right, up } = basis(normal);
     const local = new T.Group();
-    const scale = siteWidth / (size * 50);
+    const scale = siteWidth / (32 * 50);
     const frame = new T.Matrix4()
       .makeBasis(right, normal, up.negate())
       .scale(new T.Vector3(scale, scale, scale));
@@ -842,7 +859,7 @@ export class UniversalMap {
     patch.quaternion.setFromRotationMatrix(
       new T.Matrix4().makeBasis(right, normal, up.clone().negate()),
     );
-    patch.scale.setScalar(siteWidth / (city.size * 50));
+    patch.scale.setScalar(siteWidth / (32 * 50));
     group.add(patch);
     this.models.populate(
       patch,
@@ -857,13 +874,13 @@ export class UniversalMap {
 
   private updateLocalLand(view: ViewScene, campaign: Campaign, body: BodyId) {
     const active = this.reports.find((r) => r.id === campaign.active);
-    const size = campaign.cities[0].size;
     view.nature ??= new Map();
     for (const location of campaign.locations) {
       if ((campaign.world_locations[location.id] ?? "terra") !== body) continue;
       const report = this.reports.find((r) => r.id === location.city);
       const preview = active?.previews?.[location.id];
       const city = campaign.cities.find((c) => c.id === location.city);
+      const size=city?.size??12;
       const seed = city?.seed ?? preview?.seed;
       if (seed === undefined) continue;
       let layer = view.nature.get(location.id);
@@ -875,7 +892,7 @@ export class UniversalMap {
         patch.quaternion.setFromRotationMatrix(
           new T.Matrix4().makeBasis(right, normal, up.negate()),
         );
-        patch.scale.setScalar(siteWidth / (size * 50));
+        patch.scale.setScalar(siteWidth / (32 * 50));
         layer = new NaturalLand(() => {
           this.dirty = true;
         });
@@ -980,7 +997,7 @@ export class UniversalMap {
           seed: campaign.cities.find((c) => c.id === l.city)?.seed,
           size:
             campaign.cities.find((c) => c.id === l.city)?.size ??
-            campaign.cities[0].size,
+            12,
           report: this.reports.find((r) => r.id === l.city),
         }));
       view.terrain?.updateSites(sites);
@@ -1001,11 +1018,23 @@ export class UniversalMap {
     const palette = themePalette();
     const position = (location: Location) =>
       markerPoint(location, body).multiplyScalar(padRadius + 0.1);
+    const outline=(normal:T.Vector3,plots:number,color:number)=>{
+      const half=plots*25;
+      const corners=[[-half,-half],[half,-half],[half,half],[-half,half],[-half,-half]];
+      const points=corners.flatMap(([x,z],i)=>i===4?[]:Array.from({length:12},(_,step)=>{
+        const [nx,nz]=corners[i+1],t=step/12;
+        return surfacePoint(normal,plots,50+x+(nx-x)*t,50+z+(nz-z)*t).normalize().multiplyScalar(padRadius+0.08);
+      }));
+      points.push(points[0].clone());
+      view.overlay.add(new T.Line(new T.BufferGeometry().setFromPoints(points),new T.LineBasicMaterial({color,transparent:true,opacity:0.8})));
+    };
+    if(this.foundingPoint?.body===body){outline(this.foundingPoint.normal,128,0xffba55);outline(this.foundingPoint.normal,12,0x7fe9c8);}
     for (const location of places) {
       const p = position(location),
         city = campaign.cities.find(
           (candidate) => candidate.id === location.city,
         );
+      if(city){outline(markerPoint(location,body),128,0x6a8cab);outline(markerPoint(location,body),city.size,0x65cdbb);}
       const selected = this.selected === location.id;
       const pin = new T.Mesh(
         new T.OctahedronGeometry(selected ? 0.12 : 0.09),
@@ -1442,7 +1471,7 @@ export class UniversalMap {
           !!this.reports.find((r) => r.id === city.id)?.surveyed,
         );
         const start = eye.length() * Math.tan(Math.PI / 9);
-        const end = (height * siteWidth) / (2 * unit * city.size * 50);
+        const end = (height * siteWidth) / (2 * unit * 32 * 50);
         const halfHeight = start * Math.pow(end / start, t);
         const depth = eye.length() * Math.pow(140 / eye.length(), t);
         eye
@@ -2462,7 +2491,8 @@ export class UniversalMap {
         !this.drag.moved && !this.pinching && this.pointerMap.size===1 &&
         Math.hypot(event.clientX-this.drag.x,event.clientY-this.drag.y)<6){
         const star=this.starAt(event.clientX,event.clientY);
-        if(star)this.selectTarget(star.target,true);
+        if(this.foundingMode)this.pickFounding(event.clientX,event.clientY);
+        else if(star)this.selectTarget(star.target,true);
       }
       this.pointerMap.delete(event.pointerId);
       if (!this.pointerMap.size) {

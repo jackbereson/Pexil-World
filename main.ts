@@ -2,10 +2,13 @@ import { stationDeck } from "./src/universal-map/station-deck";
 import type { StationFocus } from "./src/universal-map/catalog";
 import { celestial, objectById } from "./src/universal-map/catalog";
 import { cityAdvice, missingEmergencyService, type Advice } from "./src/advisor.ts";
+import { automaticAction, automaticDevelopmentPolicy, automaticDistrict, automaticFundingPolicy, automaticPlacementState, automaticTerritory, canAutoApprove, constructionFunds, noAutomaticPlacement } from "./src/advisor-auto.ts";
 import { BuildQueue, projectLabel } from "./src/build-queue";
 import { connectGameMenu } from "./src/game-menu";
-import { activeProfile, storeProfileProject } from "./src/profiles";
+import { activeProfile, profileUrl, storeProfileProject } from "./src/profiles";
 import { formatMoney } from "./src/money";
+import { TreasuryPanel, type TreasuryReport } from "./src/treasury-panel";
+import { BuildingCashEffects, type SiteCashflow } from "./src/building-cash-effects";
 import { normalizeRules, simulationRules } from "./src/profile-rules";
 import { themePalette } from "./src/theme";
 import {
@@ -1242,6 +1245,73 @@ async function captureProject(paused = state.paused) {
     },
   };
 }
+/** Recreate size-dependent render resources from the already committed worker state. */
+async function reopenSizedCity(city:ManagedCity,seed:number, previous?:CityView) {
+  const nextSize=city.size??Math.sqrt(city.sites.length);
+  if(nextSize===size)return false;
+  if(!activeProfile)throw Error("A city profile is required to reopen a resized settlement");
+  const snapshot=await population.snapshot();
+  const oldLots=previous?.lots??(state.planning.cityId===city.id?state.lots:[]);
+  const oldSize=Math.sqrt(oldLots.length);
+  const shift=(nextSize-oldSize)/2;
+  const lots=city.sites.map((site,id)=>{
+    const x=id%nextSize-shift,z=Math.floor(id/nextSize)-shift;
+    const prior=Number.isInteger(oldSize)&&x>=0&&z>=0&&x<oldSize&&z<oldSize?oldLots[z*oldSize+x]:undefined;
+    const lot:Lot={...prior,kind:site.kind,levels:site.levels,locked:site.locked,variant:prior?.variant??0};
+    if(prior?.campusAnchor!==undefined){lot.campusAnchor=(Math.floor(prior.campusAnchor/oldSize)+shift)*nextSize+prior.campusAnchor%oldSize+shift;}
+    return lot;
+  });
+  const oldPlanning=previous?.planning??(state.planning.cityId===city.id?state.planning:undefined);
+  const areas=[...city.areas];
+  for(const area of oldPlanning?.areas??[])if(!areas.some(a=>a.id===area.id))areas.push(area);
+  const planning:PlanningState={...(oldPlanning??{cityId:city.id,selected:null,areas:[],undeveloped:city.greenfield}),cityId:city.id,areas,undeveloped:city.greenfield};
+  planning.selected=areas.some(area=>area.id===planning.selected)?planning.selected:areas[0]?.id??null;
+  const sameCity=state.planning.cityId===city.id;
+  const nextBounds=cameraBounds(nextSize);
+  const camera={x:T.MathUtils.clamp(previous?.x??(sameCity?state.x:44),nextBounds.min,nextBounds.max),y:T.MathUtils.clamp(previous?.y??(sameCity?state.y:44),nextBounds.min,nextBounds.max),zoom:previous?.zoom??state.zoom,time:previous?.time??state.time};
+  const campaignViews={...state.campaignViews,[city.id]:{planning,lots,seed,...camera}};
+  const rules=normalizeRules(activeProfile.profile.rules);
+  const project=JSON.stringify({...structuredClone(state),...camera,version:2,mode:"planning",size:nextSize,seed,lots,roads:city.road_modes,planning,campaignViews,mapScale:"city",speed:gameSpeed,profileRules:rules,
+    simulation:{count:snapshot.count,data:encodeSnapshot(snapshot.bytes),hash:await hashSnapshot(snapshot.bytes)}});
+  try{
+    await storeProfileProject(project,{city:city.name,residents:snapshot.count,treasury:city.treasury,stage:city.strategy.stage,tick:snapshot.tick},rules,nextSize);
+  }catch(error){
+    const url=URL.createObjectURL(new Blob([project],{type:"application/json"}));download(url,"json");setTimeout(()=>URL.revokeObjectURL(url),1000);throw error;
+  }
+  location.replace(profileUrl(activeProfile.profile));
+  return true;
+}
+async function expandTerritory(automatic=false){
+  if(busy||!managed?.founded)return;
+  if(!activeProfile){notice("Open a saved city profile before expanding territory.");return;}
+  busy=true;
+  try{
+    const pending=managed.territory_progress?.pending;
+    if(pending){
+      const city=await population.command<ManagedCity>({command:"commission_territory",id:pending.id});
+      if(!await reopenSizedCity(city,state.seed))throw Error("The expansion did not change the playable area");
+    }else{
+      const quote=await population.command<import("./src/management").TerritoryExpansion|null>({command:"assess_territory"});
+      if(!quote||quote.blockers.length)throw Error(quote?.blockers.join(" · ")||"Maximum city territory reached");
+      const city=await population.command<ManagedCity>({command:automatic?"approve_territory":"reserve_territory",revision:quote.revision,target:quote.target});
+      if(automatic){if(!await reopenSizedCity(city,state.seed))throw Error("The expansion did not change the playable area");}
+      else{managed=city;busy=false;refreshManagement();}
+    }
+  }catch(error){
+    notice(String(error));
+    try{managed=await population.command<ManagedCity>({command:"ui_state"});}catch{ /* Keep the latest acknowledged state if the worker is unavailable. */ }
+    busy=false;finishAdvisorAutoAction();refreshManagement();
+  }
+}
+el("territoryExpand").onclick=()=>void expandTerritory();
+el("territoryCancel").onclick=async()=>{
+  const pending=managed?.territory_progress?.pending;
+  if(!pending||busy)return;
+  busy=true;
+  try{managed=await population.command<ManagedCity>({command:"cancel_territory",id:pending.id});}
+  catch(error){notice(String(error));}
+  finally{busy=false;refreshManagement();}
+};
 async function saveProject() {
   if (savingProfile) await savingProfile;
   if (busy) return;
@@ -1304,6 +1374,11 @@ async function restoreProject(project: string, importing = false) {
     }
   };
   if (Array.isArray(next.lots)) migrateWarehouseKinds(next.lots);
+  const projectSize=Math.sqrt(Array.isArray(next.lots)?next.lots.length:0);
+  if(!sizes.some(side=>side===projectSize))throw Error("Unsupported project dimensions");
+  const differentSize=projectSize!==size;
+  if(differentSize&&(!importing||!activeProfile||next.version!==2||next.mode!=="planning"))throw Error("Open the matching map dimensions before importing this layout");
+  const projectBounds=cameraBounds(projectSize);
   next.campaignViews ??= {};
   if (
     typeof next.campaignViews !== "object" ||
@@ -1312,18 +1387,19 @@ async function restoreProject(project: string, importing = false) {
     throw Error("Invalid campaign views");
   for (const [id, view] of Object.entries(next.campaignViews)) {
     if (view && Array.isArray(view.lots)) migrateWarehouseKinds(view.lots);
+    const viewSize=Math.sqrt(view?.lots?.length??0),viewBounds=cameraBounds(viewSize||size);
     if (
       !view ||
       view.planning?.cityId !== id ||
-      !validPlanning(view.planning, size) ||
+      !sizes.some(side=>side===viewSize) || !validPlanning(view.planning, viewSize) ||
       !Array.isArray(view.lots) ||
-      view.lots.length !== size * size ||
-      view.lots.some((lot, id) => !lot || !validArchitectureSelection(lot.kind, lot.design) || !validCampusSelection(lot, id, size)) ||
+      view.lots.length !== viewSize * viewSize ||
+      view.lots.some((lot, id) => !lot || !validArchitectureSelection(lot.kind, lot.design) || !validCampusSelection(lot, id, viewSize)) ||
       !Number.isInteger(view.zoom) ||
       view.zoom < 0 ||
       view.zoom > 6 ||
       ![view.x, view.y].every(
-        (v) => Number.isFinite(v) && v >= bounds.min && v <= bounds.max,
+        (v) => Number.isFinite(v) && v >= viewBounds.min && v <= viewBounds.max,
       )
     )
       throw Error("Invalid campaign city view");
@@ -1343,14 +1419,14 @@ async function restoreProject(project: string, importing = false) {
     !num(next.density, 20, 100) ||
     !num(next.limit, 1, 7) ||
     ![next.x, next.y].every(
-      (v) => Number.isFinite(v) && v >= bounds.min && v <= bounds.max,
+      (v) => Number.isFinite(v) && v >= projectBounds.min && v <= projectBounds.max,
     ) ||
-    next.lots.length !== size * size ||
+    next.lots.length !== projectSize * projectSize ||
     !next.lots.every(
       (l, id) =>
         num(l.kind, -1, 29) &&
         validArchitectureSelection(l.kind, l.design) &&
-        validCampusSelection(l, id, size) &&
+        validCampusSelection(l, id, projectSize) &&
         num(l.levels, 1, 7) &&
         num(l.variant, 0, 1e8) &&
         typeof l.locked === "boolean" &&
@@ -1361,7 +1437,7 @@ async function restoreProject(project: string, importing = false) {
         (l.visualDestruction === undefined || (Number.isInteger(l.visualDestruction) && num(l.visualDestruction, 0, 3))) &&
         (l.finish === undefined || num(l.finish, 0, 3)) &&
         (l.visualVacant === undefined || typeof l.visualVacant === "boolean") &&
-        (l.campusAnchor === undefined || num(l.campusAnchor, 0, size * size - 1)) &&
+        (l.campusAnchor === undefined || num(l.campusAnchor, 0, projectSize * projectSize - 1)) &&
         (l.campusPart === undefined || l.design !== undefined && num(l.campusPart, 0, architectureParcelCount(architectures[l.design])-1)) &&
         ((l.campusPart === undefined) === (l.campusAnchor === undefined)) &&
         (l.visualBuilding === undefined || typeof l.visualBuilding === "string" && l.visualBuilding.length <= 256),
@@ -1370,9 +1446,9 @@ async function restoreProject(project: string, importing = false) {
       (next.mode !== "sandbox" ||
         !layoutStyles.some(([style]) => style === next.sandboxPreset))) ||
     (next.sandboxEra !== undefined && !eras.includes(next.sandboxEra)) ||
-    !roadTool.valid(next.roads) ||
-    !intact(next.lots, size) ||
-    (next.mode !== "planning" && !intactCampusGroups(next.lots, size))
+    (!differentSize ? !roadTool.valid(next.roads) : !Array.isArray(next.roads)|| (next.roads.length!==0&&next.roads.length!==projectSize*(projectSize/2-1)) || !next.roads.every(mode=>num(mode,0,5))) ||
+    !intact(next.lots, projectSize) ||
+    (next.mode !== "planning" && !intactCampusGroups(next.lots, projectSize))
   )
     throw Error("Layout validation failed");
   let bytes: Uint8Array | undefined;
@@ -1381,7 +1457,7 @@ async function restoreProject(project: string, importing = false) {
     if (
       !next.simulation ||
       !num(next.simulation.count, 0, 100000) ||
-      !validPlanning(next.planning, size)
+      !validPlanning(next.planning, projectSize)
     )
       throw Error("Invalid managed city");
     bytes = decodeSnapshot(next.simulation.data);
@@ -1391,6 +1467,19 @@ async function restoreProject(project: string, importing = false) {
   } else next.planning = initialPlanning(size, false);
   const importedRules = importing && activeProfile && next.profileRules !== undefined
     ? normalizeRules(next.profileRules) : undefined;
+  if(differentSize&&activeProfile&&bytes){
+    // Validate the authoritative snapshot at its own dimensions before writing
+    // the profile. The renderer can then recreate its size-dependent resources.
+    const {residents}=await import("./src/residents");
+    const run=residents({size:projectSize,count:loadedCount,seed:next.seed,kinds:Int8Array.from(next.lots,lot=>lot.kind)},bytes);
+    const city=run.command({command:"ui_state"}) as ManagedCity;
+    if(city.id!==next.planning.cityId||city.size!==projectSize)throw Error("Snapshot does not match its saved city dimensions");
+    const report=run.inspect([44,44,1,1],false);
+    const rules=importedRules??normalizeRules(activeProfile.profile.rules);
+    await storeProfileProject(JSON.stringify(next),{city:city.name,residents:loadedCount,treasury:city.treasury,stage:city.strategy.stage,tick:report.tick},rules,projectSize);
+    location.replace(profileUrl(activeProfile.profile));
+    return true;
+  }
   await population.reset(
     next.lots,
     next.seed,
@@ -1424,6 +1513,7 @@ async function restoreProject(project: string, importing = false) {
   close();
   syncPlanningMode();
   await initializeManagement(Boolean(bytes));
+  if(importing && planningMode)setAdvisorAuto(!!managed?.territory?.auto);
   if (state.mapScale !== "city") await openRegion(state.mapScale, true);
   else syncRegion();
   updateAreas();
@@ -1435,7 +1525,7 @@ el("file").onchange = async () => {
   if (!file || busy) return;
   busy = true;
   try {
-    await restoreProject(await file.text(), true);
+    if(await restoreProject(await file.text(), true))return;
     menuPausedSimulation = false;
     (document.getElementById("gameMenu") as HTMLDialogElement).close();
   } catch (error) {
@@ -1475,6 +1565,43 @@ const constructionOverlay = new ConstructionOverlay(
   size,
   projectOverlay.streets,
 );
+const cashEffects = new BuildingCashEffects((sites) =>
+  population.command<{ city_id: string; effects: SiteCashflow[] }>({ command: "building_cashflows", sites }),
+);
+const cashProjection = new T.Vector3();
+let cashLeftEdge = 24;
+function cashPosition(site: number) {
+  if (!managed || site < 0 || site >= managed.sites.length) return;
+  const [a, b] = coords(site, size);
+  const mesh = tiles.active.get(site);
+  let height = (managed.terrain?.cells[site]?.elevation ?? 0) * 0.8 + 6;
+  if (mesh) {
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    height = (mesh.geometry.boundingBox?.max.y ?? 5) + 7;
+  }
+  cashProjection.set((a + 0.5) * pitch, height, (b + 0.5) * pitch).project(cam);
+  const x = (cashProjection.x + 1) * innerWidth / 2;
+  const y = (1 - cashProjection.y) * innerHeight / 2;
+  if (x >= cashLeftEdge && x < innerWidth - 30 && y > 85 && y < innerHeight - 70) return { x, y };
+}
+function visibleCashSites() {
+  cashLeftEdge = innerWidth > 760 && !panelCollapsed && !el("planningPanel").hidden
+    ? el("planningPanel").offsetWidth + 25 : 24;
+  const selected = new Set<number>();
+  for (const plan of managed?.plans ?? []) {
+    for (const project of plan.projects) {
+      if (project.site !== null && project.status !== "complete" && project.status !== "cancelled" && cashPosition(project.site)) {
+        selected.add(project.site);
+        if (selected.size >= 1024) return [...selected];
+      }
+    }
+  }
+  for (const site of tiles.active.keys()) {
+    if (cashPosition(site)) selected.add(site);
+    if (selected.size >= 1024) break;
+  }
+  return [...selected];
+}
 const terrainOverlay = new TerrainOverlay(scene, size);
 let natureFrame = 0;
 const naturalLand = new NaturalLand(() => {
@@ -1642,9 +1769,19 @@ const metricOverlay = new MetricOverlay(scene, size);
 const utilityOverlay = new UtilityOverlay(scene, size, projectOverlay.streets);
 const serviceOverlay = new ServiceOverlay(scene, size);
 let managed: ManagedCity | undefined;
+const treasuryPanel = new TreasuryPanel(
+  (days, before) => population.command<TreasuryReport>({ command: "treasury_report", days, before }),
+  () => {
+    financeTab = "budget";
+    if (!financeOpen) el("financeTool").click();
+    else renderFinance();
+  },
+);
 let hasManagedBuildings = false;
 let managedReady: Promise<void> = Promise.resolve();
 let proposal: Proposal | undefined;
+let proposalError: string | undefined;
+let directiveBudgetLimit: number | undefined;
 let layoutCandidates: LayoutCandidate[] = [];
 let selectedLayout = 0;
 let layoutRequest:
@@ -1712,6 +1849,8 @@ let lastManagementPoll = 0;
 let querying = false;
 let criticalRefresh = false;
 async function initializeManagement(restore = false) {
+  treasuryPanel.update();
+  cashEffects.reset();
   buildQueue.clear();
   emergencyPaused = false;
   panelView = "district";
@@ -1736,6 +1875,8 @@ async function initializeManagement(restore = false) {
   lastManagementTick = -60;
   lastManagementPoll = 0;
   proposal = undefined;
+  proposalError = undefined;
+  directiveBudgetLimit = undefined;
   layoutCandidates = [];
   selectedLayout = 0;
   layoutRequest = undefined;
@@ -1906,7 +2047,24 @@ function currentSurface() {
   return { body: location ? campaign?.world_locations[location.id] ?? "terra" : "terra", site: location?.id ?? "neon-bay", seed: state.seed, finish: !planningMode && state.sandboxEra ? eras.indexOf(state.sandboxEra) : undefined };
 }
 
+function availableFunds(city = managed) {
+  return city ? constructionFunds(city) : 0;
+}
+function refreshDirectiveBudget() {
+  const budget = el("directiveBudget");
+  const available = availableFunds();
+  setSliderBounds(budget, 1, available);
+  const limit = Math.min(directiveBudgetLimit ?? available, available);
+  if (budget.valueAsNumber !== limit) setSliderValue(budget, limit);
+  el("assessDirective").disabled = budget.disabled;
+}
+el("directiveBudget").addEventListener("input", () => {
+  const budget = el("directiveBudget");
+  directiveBudgetLimit = budget.value === budget.max ? undefined : budget.valueAsNumber;
+});
+
 function refreshManagement() {
+  treasuryPanel.update(planningMode && managed?.founded ? managed.id : undefined);
   const profileKey = managed && `${managed.id}/${managed.founded}/${managed.revision}`;
   if (profileKey && profileKey !== profileRevisionKey) {
     profileRevisionKey = profileKey;
@@ -1915,6 +2073,19 @@ function refreshManagement() {
   applyGameSpeed();
   eventCenter.update(managed, areaState(), population.latest?.tick ?? 0, planningMode && state.mapScale === "city", activeProfile?.profile.rules?.events.disasters !== false);
   if (!planningMode) return;
+  const expansion=managed?.expansion;
+  const territoryDay=managed?.strategy.history.at(-1);
+  el("territoryPanel").hidden=!managed?.founded;
+  el("territoryStatus").textContent=expansion
+    ? `${expansion.current} × ${expansion.current} / 128 × 128 · Next ${expansion.target} × ${expansion.target}\n`+
+      `${territoryDay?.residents??0}/${expansion.required_residents} residents · ${territoryDay?.occupied??0}/${expansion.required_occupied} occupied homes · ${territoryDay?.employed??0}/${expansion.required_employed} employed · ${territoryDay?.service_percent??0}/${expansion.required_service}% utility delivery · ${territoryDay?.satisfaction??0}/${expansion.required_satisfaction} satisfaction · ${expansion.stable_days}/${expansion.required_days} stable days\n`+
+      `${expansion.blockers.join(" · ") || "Ready to expand"} · ${formatMoney(expansion.available)} available / ${formatMoney(expansion.fee+expansion.reserve+expansion.starter_budget)} required including reserve · ${expansion.starter_assessed?"Assessed starter works":"Initial infrastructure allowance"} ${formatMoney(expansion.starter_budget)}`
+    : `${managed?.size ?? size} × ${managed?.size ?? size} / 128 × 128 · ${managed?.founded ? "Maximum territory reached" : ""}`;
+  const pending=managed?.territory_progress?.pending;
+  if(pending)el("territoryStatus").textContent+=`\nReserved ${formatMoney(pending.fee+pending.starter_budget)} · Commission or cancel the reservation.`;
+  el("territoryExpand").disabled=!pending&&(!expansion||expansion.blockers.length>0);
+  el("territoryExpand").textContent=pending?`Commission ${pending.target} × ${pending.target}`:expansion?`Reserve expansion to ${expansion.target} × ${expansion.target} · ${formatMoney(expansion.fee+expansion.starter_budget)}`:"Maximum territory reached";
+  el("territoryCancel").hidden=!pending;
   el("paletteRepair").hidden = !buildingDamageEnabled();
   el("repairDirective").hidden = !buildingDamageEnabled();
   const reporting =
@@ -1985,21 +2156,18 @@ function refreshManagement() {
     state.planning.undeveloped && !managed?.serviced.length;
   el("planRoads").disabled = !managed?.founded;
   if (managed?.founded) {
-    setSliderBounds(
-      el("directiveBudget"),
-      1,
-      managed.treasury - managed.committed,
-    );
-    el("assessDirective").disabled = el("directiveBudget").disabled;
+    refreshDirectiveBudget();
   }
   el("denseOption").disabled =
     !managed || managed.strategy.stage === "settlement";
   el("towerOption").disabled =
     !managed || ["settlement", "town"].includes(managed.strategy.stage);
   const treasury = managed?.treasury ?? 0;
-  el("cityTreasuryText").textContent = formatMoney(treasury);
-  el("cityTreasuryText").title = treasury.toLocaleString();
-  el("foundingForm").hidden = !managed || managed.founded || !areaState();
+  const available = availableFunds();
+  el("cityTreasuryText").textContent = formatMoney(available);
+  el("cityTreasuryText").title = `${available.toLocaleString()} available · ${treasury.toLocaleString()} treasury · ${(managed?.committed ?? 0).toLocaleString()} committed`;
+  if (proposal) renderProposalStatus();
+  el("foundingForm").hidden = !managed || managed.founded || (!activeProfile && !areaState());
   el("directiveForm").hidden =
     !building ||
     (!areaState() && !directBuilding && !freeRoadDraft) ||
@@ -2143,7 +2311,7 @@ function refreshManagement() {
   el("terrainTool").hidden = !managed?.terrain;
   el("paletteGrade").hidden = el("paletteRecovery").hidden =
     !managed?.terrain || !managed.founded;
-  el("regionTool").hidden = !managed?.founded;
+  el("regionTool").hidden = !managed?.founded && !activeProfile;
   el("lifeSupportOption").hidden = !campaign?.colonies[managed?.id ?? ""];
   el("researchOption").hidden = el("spaceportOption").hidden =
     !managed?.founded || managed.strategy.stage === "settlement";
@@ -2420,6 +2588,10 @@ let advisorAutoDispatching = false;
 let advisorAutoManualSpeed = false;
 let emergencyPaused = false;
 let advisorAutoProposal: Proposal | undefined;
+let advisorAutoRetries = 0;
+const advisorAutoFailures = new Map<string, number>();
+const advisorAutoPlacementFailures = new Map<string, string>();
+const advisorAutoPolicyDay = new Map<string, number>();
 let advisorAutoLastAction = "";
 let advisorAutoNextAction = 0;
 let advisorAutoAim: {
@@ -2476,15 +2648,35 @@ function finishAdvisorAutoAction() {
 }
 
 function setAdvisorAuto(enabled: boolean) {
-  if (advisorAutoEnabled !== enabled) advisorAutoLastAction = "";
+  if (advisorAutoEnabled !== enabled) {
+    advisorAutoLastAction = "";
+    if (enabled) {
+      advisorAutoManualSpeed = false;
+      advisorAutoProposal = proposal;
+      advisorAutoRetries = 0;
+      advisorAutoPlacementFailures.clear();
+    }
+  }
   advisorAutoEnabled = enabled;
+  if(managed?.territory && managed.territory.auto!==enabled) void population.command<ManagedCity>({command:"territory_auto",enabled}).then(city=>{if(managed?.id===city.id)managed=city;}).catch(error=>notice(String(error)));
   if (!enabled) hideAdvisorAutoCursor();
   el("pexiAutoPlay").setAttribute("aria-pressed", String(enabled));
   el("pexiAutoPause").setAttribute("aria-pressed", String(!enabled));
   updateAdvisor(true);
 }
 
-function runAdvisorAuto(next: Advice, quickPlan: QuickPlan | undefined, now: number) {
+function autoIntent(city: ManagedCity, plan: { family: Family; service?: ServiceKind; utility?: string | null }) {
+  return [city.id, plan.family, plan.family === "service" ? plan.service ?? "" : "", plan.family === "utility" ? plan.utility ?? "both" : ""].join("/");
+}
+function autoPlanAvailable(plan: QuickPlan) {
+  if (!managed) return false;
+  const intent = autoIntent(managed, plan);
+  if ((advisorAutoFailures.get(intent) ?? 0) > (population.latest?.tick ?? 0)) return false;
+  const failedPlacement = advisorAutoPlacementFailures.get(intent);
+  return failedPlacement === undefined || failedPlacement !== automaticPlacementState(managed);
+}
+
+function runAdvisorAuto(next: Advice, quickPlan: QuickPlan | undefined, policy: Policy | undefined, now: number) {
   if (!advisorAutoEnabled || !managed || (activeProfile && !profileReady) ||
       document.querySelector("#gameMenu[open]") || state.mapScale !== "city" ||
       quickZone || directBuilding || freeRoadDraft || activeDraftTool || drawing) {
@@ -2500,28 +2692,42 @@ function runAdvisorAuto(next: Advice, quickPlan: QuickPlan | undefined, now: num
   let control: HTMLElement | undefined;
   let key = next.target ?? "";
   if (proposal) {
-    if (proposal === advisorAutoProposal && !proposal.blockers.length && !el("approveProposal").disabled) {
+    if (proposal === advisorAutoProposal && (proposal.blockers.length || el("approveProposal").disabled || proposal.cost > availableFunds())) {
+      key = `resolve:${proposal.revision}/${proposal.directive.target}/${advisorAutoRetries}`;
+      control = advisorVisible("refreshProposal") ?? advisorVisible("useAvailableBudget") ?? advisorVisible("reviseProposal");
+      action = () => resolveAutoProposal();
+    } else if (!proposal.blockers.length && !el("approveProposal").disabled && proposal.cost <= availableFunds()) {
       key = "approveProposal";
       control = advisorVisible("approveProposal");
-      action = () => el("approveProposal").click();
+      action = () => {
+        if (advisorAutoProposal !== proposal) advisorAutoRetries = 0;
+        advisorAutoProposal = proposal;
+        el("approveProposal").click();
+      };
     }
+  } else if ((automaticTerritory(managed)||managed.territory_progress?.pending) && !emergencyPaused && next.target==="territoryExpand") {
+    key="expand:"+(managed.territory_progress?.pending?.target??managed.expansion!.target);
+    control=advisorVisible("pexiAction"); action=()=>void expandTerritory(true);
+  } else if (policy) {
+    key = "policy:" + JSON.stringify(policy);
+    control = advisorVisible("pexiAction");
+    action = () => el("pexiAction").click();
   } else if (next.promote !== undefined) {
     key = "prioritize:" + next.promote;
     control = advisorVisible("pexiAction");
     action = () => el("pexiAction").click();
-  } else if (quickPlan && (areaState() || quickPlan.areaId ||
-      ((quickPlan.family === "repair" || quickPlan.service === "fire" || quickPlan.service === "police") && state.planning.areas.length)) &&
-      managed.treasury > managed.committed) {
+  } else if (quickPlan && managed.founded && availableFunds() > 0 && autoPlanAvailable(quickPlan)) {
     key = "plan:" + quickPlan.family + ":" + (quickPlan.service ?? quickPlan.utility ?? "");
     control = advisorVisible("pexiAction");
     action = () => el("pexiAction").click();
   } else if (next.target === "foundSettlement" || next.target === "guideStarter") {
     const button = el(next.target);
-    if (areaState() && !button.disabled) {
+    if (areaState() && !button.disabled && (next.target !== "guideStarter" || autoPlanAvailable({ family: "residential" }))) {
       control = advisorVisible(button.id) ?? advisorVisible("pexiAction");
       action = () => control?.click();
     }
-  } else if ((!advisorAutoManualSpeed || emergencyPaused) && next.target === "planPause" && state.paused) {
+  } else if ((!advisorAutoManualSpeed || emergencyPaused) && state.paused && managed.founded && !proposal) {
+    key = "resume";
     control = advisorVisible("planPause");
     action = () => setSimulationRate(emergencyPaused ? gameSpeed : 1, true);
   } else if (!advisorAutoManualSpeed && gameSpeed < 4 && !state.paused && (
@@ -2767,6 +2973,27 @@ function positionProjectPin() {
   pin.style.top = (1 - pos.y) * 50 + "%";
 }
 
+async function applyAdvisorPolicy() {
+  if (!managed || busy || proposal) return;
+  busy = true;
+  try {
+    managed = await population.command<ManagedCity>({ command: "ui_state" });
+    const policy = automaticDevelopmentPolicy(managed);
+    advisorAutoPolicyDay.set(managed.id, Math.floor((population.latest?.tick ?? 0) / 3600));
+    if (policy) {
+      managed = await population.command<ManagedCity>({ command: "policy", revision: managed.revision, policy });
+      refreshManagement();
+      draw();
+      notice("PEXI updated city development priorities and budget policy.");
+    }
+  } catch (error) {
+    notice(String(error));
+  } finally {
+    busy = false;
+    finishAdvisorAutoAction();
+  }
+}
+
 function updateAdvisor(force = false) {
   const now = performance.now();
   if (!force && now - lastAdvisorUpdate < 200) return;
@@ -2783,7 +3010,7 @@ function updateAdvisor(force = false) {
   updateCompactPanelSpace();
   buildQueue.update(managed, population.latest?.tick ?? 0);
   if (state.mapScale !== "city") el("projectPin").hidden = true;
-  const next = cityAdvice({
+  let next = cityAdvice({
     city: managed,
     residents: population.latest?.count ?? population.count,
     paused: state.paused,
@@ -2823,6 +3050,24 @@ function updateAdvisor(force = false) {
     location: state.regionSite,
     urban: urbanAdvisorContext(),
   });
+  const autoPlanning = advisorAutoEnabled && managed.founded && state.mapScale === "city" && !proposal &&
+    !quickZone && !directBuilding && !freeRoadDraft && !activeDraftTool && !drawing && !advisorVisible("assessDirective");
+  let quickPlan = state.mapScale === "city" && !proposal &&
+    !quickZone && !directBuilding && !activeDraftTool && !drawing
+    ? planForAdvice(next, managed) : undefined;
+  let policy: Policy | undefined;
+  if (autoPlanning && next.target !== "guideStarter") {
+    const day = Math.floor((population.latest?.tick ?? 0) / 3600);
+    const decision = automaticAction(managed, next, quickPlan, autoPlanAvailable,
+      !emergencyPaused && day >= (advisorAutoPolicyDay.get(managed.id) ?? -3) + 3);
+    next = decision.advice;
+    quickPlan = decision.plan;
+    policy = decision.policy;
+    if(!emergencyPaused && quickPlan?.priority!==5 && (automaticTerritory(managed)||managed.territory_progress?.pending)){
+      quickPlan=undefined;policy=undefined;
+      next={phase:"M6 · City development",title:"Unlock the next city ring",message:`Expand to ${managed.expansion!.target} × ${managed.expansion!.target} using ${formatMoney(managed.expansion!.fee)} credits.`,target:"territoryExpand"};
+    }
+  }
   if (
     !advisorAdvice ||
     advisorAdvice.phase !== next.phase ||
@@ -2840,23 +3085,20 @@ function updateAdvisor(force = false) {
     advisorTarget = target;
     advisorTarget?.setAttribute("data-pexi-target", "");
   }
-  const quickPlan = state.mapScale === "city" && !proposal &&
-    !quickZone && !directBuilding && !activeDraftTool && !drawing
-    ? planForAdvice(next, managed) : undefined;
   const directTarget = next.target && (
     ["guideStarter", "foundSettlement", "planPause", "speed4", "financeTool",
       "servicesTool", "logisticsTool", "transitTool", "planPortfolio", "regionTool",
-      "regionEnter", "regionReturn", "budgetTab", "goalTab", "surveyExpansion",
+      "regionEnter", "regionReturn", "budgetTab", "goalTab", "surveyExpansion", "territoryExpand",
       "layoutSettingsTab", "layoutDetailsTab", "assessDirective"].includes(next.target) ||
     next.target.startsWith("master-review-") ||
     next.target.startsWith("layout-variant-")
   ) ? el(next.target === "speed4" ? "planPause" : next.target) : undefined;
   const showBubble = !advisorMinimized || (advisorAutoEnabled &&
-    (!!quickPlan || next.promote !== undefined || (!!directTarget && ["foundSettlement", "guideStarter"].includes(directTarget.id) &&
+    (!!quickPlan || !!policy || next.promote !== undefined || (!!directTarget && ["foundSettlement", "guideStarter"].includes(directTarget.id) &&
       !advisorVisible(directTarget.id))));
-  el("pexiAction").hidden = !showBubble || (!quickPlan && !directTarget && next.promote === undefined);
+  el("pexiAction").hidden = !showBubble || (!quickPlan && !policy && !directTarget && next.promote === undefined);
   el("pexiAction").disabled = busy || (!!quickPlan && managed.treasury <= managed.committed);
-  el("pexiAction").textContent = next.promote !== undefined ? "Move plan to highest priority →" :
+  el("pexiAction").textContent = policy ? "Apply development policy →" : next.promote !== undefined ? "Move plan to highest priority →" :
     quickPlan ? "Prepare recommended plan →" :
     directTarget ? (directTarget.id === "guideStarter" ? "Review starter plan →" :
       directTarget.id === "foundSettlement" ? "Establish settlement" :
@@ -2864,11 +3106,13 @@ function updateAdvisor(force = false) {
       directTarget.id === "planPause" ? "Resume simulation" : "Open " + (directTarget.textContent?.trim().split("\n")[0] || "details")) : "";
   el("pexiAction").onclick = () => {
     if (busy) return;
-    if (next.promote !== undefined && managed) {
+    if (policy) void applyAdvisorPolicy();
+    else if (next.promote !== undefined && managed) {
       const automatic = advisorAutoDispatching;
       void runManagedCommand({ command: "prioritize", plan_id: next.promote, priority: 5, revision: managed.revision })
         .finally(() => { if (automatic) finishAdvisorAutoAction(); });
     } else if (quickPlan) prepareQuickPlan(quickPlan);
+    else if(next.target==="territoryExpand")void expandTerritory(advisorAutoDispatching);
     else if (next.target === "speed4") setSimulationRate(4);
     else if (directTarget && !directTarget.disabled) directTarget.click();
   };
@@ -2889,7 +3133,7 @@ function updateAdvisor(force = false) {
   el("pexiBubble").hidden = !showBubble;
   el("pexiToggle").setAttribute("aria-expanded", String(showBubble));
   updateAdvisorMarker();
-  runAdvisorAuto(next, quickPlan, now);
+  runAdvisorAuto(next, quickPlan, policy, now);
 }
 function setAdvisorMinimized(minimized: boolean) {
   advisorMinimized = minimized;
@@ -3011,7 +3255,6 @@ on("guideStarter", () => {
   setSliderValue(el("directiveTarget"), "48");
   setSliderValue(el("starterJobs"), "32");
   setOptionValue(el("directiveDensity"), "2");
-  setSliderValue(el("directiveBudget"), "150000");
   setOptionValue(el("directivePriority"), "3");
   el("privateGrowth").checked = false;
   el("reserveService").checked = false;
@@ -3036,7 +3279,7 @@ function updateLocationTitle() {
   if (el("worldTitle").textContent !== world) el("worldTitle").textContent = world;
   if (el("cityTitle").textContent !== region) el("cityTitle").textContent = region;
   const title = `${world} - ${region}`;
-  el("cityTreasury").title = stationOpen ? `Funding settlement: ${city?.name ?? "City"}` : "Treasury";
+  el("cityTreasury").title = stationOpen ? `Open funding settlement treasury · ${city?.name ?? "City"}` : "Open city treasury";
   if (el("locationMenu").title !== `${title} · Main menu`) {
     el("locationMenu").title = `${title} · Main menu`;
     el("locationMenu").setAttribute("aria-label", `${title} · Open main menu`);
@@ -3063,6 +3306,9 @@ const enterStation = stationDeck(
   focus => regionalMap.returnStation(focus),
 );
 el("regionalCanvas").addEventListener("stationdeck", event => enterStation((event as CustomEvent<StationFocus | undefined>).detail));
+let foundingActive=false;
+let foundingPoint: {body:BodyId;position:[number,number]}|undefined;
+let foundingPreview:{blockers:string[];buildable?:number;starter_cost?:number}|undefined;
 const regionalMap = new UniversalMap(
   document.getElementById("regionalCanvas") as HTMLCanvasElement,
   el("universalLabels"),
@@ -3086,6 +3332,7 @@ const regionalMap = new UniversalMap(
     },
     select: (target) => {
       if (!campaign) return;
+      if(target.surface&&target.body){foundingPoint={body:target.body,position:target.surface};foundingPreview=undefined;void assessFoundingPoint();renderRegion();return;}
       inspectingTerrain = !!target.terrain;
       if (target.terrain || target.system || target.sector !== undefined) renderRegion();
       if (target.location) regionSelect(target.location);
@@ -3139,13 +3386,14 @@ function syncRegion() {
   if (open && campaign) renderRegion();
 }
 async function openRegion(scale: MapScale = "region", restoring = false, fromCity = false) {
-  if (!managed?.founded || openingRegion || regionalMap.visible) return;
+  if (!managed || openingRegion || regionalMap.visible) return;
   openingRegion = true;
   inspectingTerrain = false;
   try {
     campaign = await population.command<Campaign>({
-      command: "campaign_state",
+      command: "campaign_migrate_territories",
     });
+    managed=await population.command<ManagedCity>({command:"ui_state"});
     if (!restoring) {
       const site = campaign.locations.find((location) => location.city === campaign!.active);
       if (site) state.regionSite = site.id;
@@ -3231,6 +3479,20 @@ function renderRegion() {
     resetPanelPages(panel);
   }
   el("universalLevel").textContent = mapLevelNames[scale] + " overview";
+  const surfaceBody=regionalMap.view.body;
+  const canSelectSite=["region","planet"].includes(scale)&&!regionalMap.view.object&&["terra","moon","mars","tide_garden","stone_ring"].includes(surfaceBody);
+  el("freeFounding").hidden=!canSelectSite;
+  el("freeFoundingFields").hidden=!foundingActive;
+  el("chooseCitySite").hidden=foundingActive;
+  el("localActions").hidden=foundingActive||!campaign.locations.length;
+  if(foundingActive||!campaign.locations.length){
+    el("regionTitle").textContent="Choose a settlement location";
+    el("regionStatus").textContent="12 × 12 starting grid · 128 × 128 reserved territory";
+    el("regionEnter").hidden=true;el("mapDrill").hidden=true;
+    el("foundingSiteStatus").textContent=foundingPoint?(foundingPreview?.blockers.join(" · ")||(foundingPreview?`128 × 128 reserve · centered 12 × 12 starter · ${foundingPreview.buildable??0} developable plots · ${formatMoney(foundingPreview.starter_cost??0)} starter plan`:"Surveying surface…")) : "Click an unclaimed point on the surface.";
+    el("confirmCitySite").disabled=!foundingPoint||!foundingPreview||foundingPreview.blockers.length>0||busy;
+    return;
+  }
   for (const button of document.querySelectorAll<HTMLButtonElement>("#universalNavigation [data-map-level]"))
     button.setAttribute("aria-pressed", String(button.dataset.mapLevel === state.mapScale));
   const picker = el("regionLocation") as unknown as HTMLSelectElement;
@@ -3557,6 +3819,32 @@ on("regionTool", () => {
   if (state.mapScale === "city") void openRegion();
   else closeRegion();
 });
+function beginFreeFounding(){
+  foundingActive=true;foundingPoint=undefined;foundingPreview=undefined;
+  el("freeCityName").value=managed?.founded?"New settlement":el("settlementName").value||activeProfile?.profile.cityName||"New city";
+  el("freeCityBudget").value=String(managed?.founded?Math.min(250000,Math.max(150000,constructionFunds(managed))):Number(el("startingBudget").value)||activeProfile?.profile.budget||2_000_000_000);
+  regionalMap.beginFounding();renderRegion();
+}
+async function assessFoundingPoint(){
+  const point=foundingPoint;if(!point)return;
+  try{const preview=await population.command<NonNullable<typeof foundingPreview>>({command:"campaign_founding_preview",...point,budget:Number(el("freeCityBudget").value)});if(foundingPoint===point){foundingPreview=preview;renderRegion();}}
+  catch(error){if(foundingPoint===point){foundingPreview={blockers:[String(error)]};renderRegion();}}
+}
+on("chooseCitySite",beginFreeFounding);
+on("cancelCitySite",()=>{foundingActive=false;foundingPoint=undefined;foundingPreview=undefined;regionalMap.cancelFounding();renderRegion();});
+el("freeCityBudget").onchange=()=>void assessFoundingPoint();
+on("confirmCitySite",()=>{
+  if(busy||!foundingPoint||!foundingPreview||foundingPreview.blockers.length)return;
+  const point=foundingPoint; const wasFounded=!!managed?.founded;busy=true;
+  void population.command<Campaign>({command:"campaign_found_at",...point,name:el("freeCityName").value,budget:Number(el("freeCityBudget").value),species:"human"})
+    .then(async result=>{
+      campaign=result;managed=await population.command<ManagedCity>({command:"ui_state"});
+      const location=result.locations.at(-1);if(location)state.regionSite=location.id;
+      foundingActive=false;foundingPoint=undefined;foundingPreview=undefined;regionalMap.cancelFounding();
+      if(!wasFounded){state.planning={...state.planning,cityId:managed.id,areas:managed.areas,selected:managed.areas[0]?.id??null,undeveloped:true};panelView="build";closeRegion();updateAreas();refreshManagement();draw();}
+      else {renderRegion();busy=false;enterSettlement(false);}
+    }).catch(error=>notice(String(error))).finally(()=>{busy=false;});
+});
 const celestialPicker = document.querySelector<HTMLSelectElement>("#celestialPicker")!;
 for(const family of new Set(celestial.map(o=>o.family))){
   const group=document.createElement("optgroup");
@@ -3701,11 +3989,13 @@ function enterSettlement(wheel: boolean, landing?:CityLanding) {
       command: "campaign_switch",
       city: id,
     })
-    .then((result) => {
+    .then(async (result) => {
       const previewGeometry = regionalMap.geometryForCity(id);
       campaign = result.campaign;
-      managed = result.city;
       const previous = state.campaignViews[id];
+      if(await reopenSizedCity(result.city,result.seed,previous))return;
+      managed = result.city;
+      state.roads = managed.road_modes;
       state.seed = result.seed;
       state.lots = managed.sites.map((site, i) => ({
         ...previous?.lots[i],
@@ -3733,6 +4023,7 @@ function enterSettlement(wheel: boolean, landing?:CityLanding) {
       syncRegion();
       updateAreas();
       refresh(false, previewGeometry);
+      setAdvisorAuto(!!managed.territory?.auto);
       lastManagementTick = -60;
     })
     .catch((error) => notice(String(error)))
@@ -4259,6 +4550,32 @@ function renderCityNeeds(city: ManagedCity) {
 
 function prepareQuickPlan(plan: QuickPlan) {
   if (!managed?.founded || busy || proposal) return;
+  const automatic = advisorAutoDispatching;
+  if (automatic && plan.areaId === freePlacementArea.id && !state.planning.areas.some(area => area.id === freePlacementArea.id)) {
+    state.planning.areas.push(freePlacementArea);
+    updateAreas();
+  }
+  if (automatic) {
+    advisorAutoRetries = 0;
+    if (!plan.areaId && plan.service !== "fire" && plan.service !== "police" &&
+        ["residential", "employment", "industry", "logistics", "service", "waste", "utility"].includes(plan.family)) {
+      const target = plan.target ?? buildSpec(plan.family, plan.service ?? "school", plan.utility ?? "both").presets[1];
+      const candidates = [areaState(), ...state.planning.areas].filter((area): area is NonNullable<typeof area> => !!area);
+      const selection = automaticDistrict(managed, plan, target, candidates, size, projectOverlay.streets, freePlacementArea);
+      if (!selection) {
+        advisorAutoFailures.set(autoIntent(managed, plan), (population.latest?.tick ?? 0) + 7200);
+        advisorAutoPlacementFailures.set(autoIntent(managed, plan), automaticPlacementState(managed));
+        notice("PEXI could not find an eligible district for this project.");
+        return;
+      }
+      const { area } = selection;
+      if (!state.planning.areas.some(candidate => candidate.id === area.id)) {
+        state.planning.areas.push(area);
+        updateAreas();
+      }
+      plan = { ...plan, target: selection.target, areaId: area.id };
+    }
+  }
   if (plan.areaId && plan.areaId !== areaState()?.id) {
     if (!state.planning.areas.some(a => a.id === plan.areaId)) {
       notice("Survey the blocked district before preparing priority work.");
@@ -4281,8 +4598,15 @@ function prepareQuickPlan(plan: QuickPlan) {
     if (flood) { eventCenter.hide(); focusWorldEvent(flood, false); }
   }
   if (plan.family === "repair") {
-    const repair = recommendedRepairDistrict(managed,
+    let repair = recommendedRepairDistrict(managed,
       state.planning.areas.filter(a => !plan.areaId || a.id === plan.areaId), size);
+    if (!repair && automatic && !plan.areaId) {
+      repair = recommendedRepairDistrict(managed, [freePlacementArea], size);
+      if (repair && !state.planning.areas.some(area => area.id === repair!.area.id)) {
+        state.planning.areas.push(repair.area);
+        updateAreas();
+      }
+    }
     if (!repair) {
       openPlanningView("district");
       notice("Survey a district containing the damaged buildings.");
@@ -4303,15 +4627,20 @@ function prepareQuickPlan(plan: QuickPlan) {
     return;
   }
   chooseDirective(plan.family);
+  if (automatic) {
+    el("privateGrowth").checked = false;
+    el("reserveService").checked = false;
+    setSliderValue(el("starterJobs"), 0);
+  }
   if (plan.service) setOptionValue(el("directiveService"), plan.service);
   if (plan.utility) setOptionValue(el("directiveUtility"), plan.utility);
+  if (automatic || plan.levels) setOptionValue(el("directiveDensity"), String(plan.levels??2));
   renderBuildConfiguration(true);
   const spec = buildSpec(plan.family,
     el("directiveService").value as ServiceKind, el("directiveUtility").value);
   if (plan.target !== undefined)
     setSliderValue(el("directiveTarget"), Math.min(100000, Math.ceil(plan.target)));
   else setSliderValue(el("directiveTarget"), spec.presets[1]);
-  setSliderValue(el("directiveBudget"), managed.treasury - managed.committed);
   const priority = el("directivePriority").value;
   if (plan.priority) setOptionValue(el("directivePriority"), String(plan.priority));
   el("assessDirective").click();
@@ -4978,6 +5307,8 @@ function clearProjectDraft() {
   showPlanSettings("plan");
   urbanAdviceFailure = undefined;
   proposal = undefined;
+  proposalError = undefined;
+  directiveBudgetLimit = undefined;
   layoutCandidates = [];
   selectedLayout = 0;
   layoutRequest = undefined;
@@ -5255,6 +5586,27 @@ function setDraftTool(tool: "roads" | "zones") {
         ? "Click vacant parcels to paint the selected land use."
         : "Draft retained. Generate a plan to review.";
 }
+function renderProposalStatus() {
+  if (!proposal) return;
+  const available = availableFunds();
+  const stale = managed !== undefined && managed.revision > proposal.revision;
+  const fundingChanged = managed !== undefined && managed.revision >= proposal.revision &&
+    available < proposal.cost && !proposal.blockers.some(reason => reason.includes("uncommitted treasury"));
+  const blockers = [...proposal.blockers];
+  if (proposalError) blockers.push(proposalError);
+  else if (stale) blockers.push("City changed since assessment. Refresh the proposal.");
+  if (fundingChanged) blockers.push(`Available construction funds fell to ${available.toLocaleString()}. Refresh the proposal.`);
+  if (!proposal.projects.length && !blockers.length) blockers.push("No eligible construction projects in this proposal.");
+  const needsRefresh = stale || !!proposalError || fundingChanged;
+  el("reviewReady").textContent = needsRefresh ? "Needs reassessment" : blockers.length ? "Needs revision" : "Ready to build";
+  el("reviewReady").classList.toggle("warning-text", blockers.length > 0);
+  el("proposalBlockers").textContent = blockers.join(" • ");
+  el("proposalFunding").textContent = `Available ${formatMoney(available)} · Budget limit ${formatMoney(proposal.directive.budget)} · Committed ${formatMoney(managed?.committed ?? 0)}`;
+  el("proposalFunding").title = `${available.toLocaleString()} available · ${proposal.directive.budget.toLocaleString()} limit · ${(managed?.committed ?? 0).toLocaleString()} committed`;
+  el("useAvailableBudget").hidden = proposal.cost <= proposal.directive.budget || proposal.cost > available;
+  el("refreshProposal").hidden = !needsRefresh;
+  el("approveProposal").disabled = blockers.length > 0;
+}
 function renderProposal() {
   if (!proposal) return;
   const alternatives = el("layoutAlternatives");
@@ -5286,6 +5638,7 @@ function renderProposal() {
         if (busy) return;
         selectedLayout = index;
         proposal = candidate.proposal;
+        proposalError = undefined;
         renderProposal();
       };
       return button;
@@ -5301,8 +5654,6 @@ function renderProposal() {
   const image = buildImage(spec, proposal.directive.levels);
   reviewImage.hidden = !image;
   if (image && reviewImage.getAttribute("src") !== image) reviewImage.src = image;
-  el("reviewReady").textContent = proposal.blockers.length ? "Needs revision" : "Ready to build";
-  el("reviewReady").classList.toggle("warning-text", proposal.blockers.length > 0);
   const housing = proposal.projects
     .filter((p) => p.work === "housing")
     .reduce((sum, p) => sum + p.capacity, 0);
@@ -5351,7 +5702,6 @@ function renderProposal() {
       "clock",
     ]);
   renderMetricCards("proposalNumbers", metrics);
-  el("proposalBlockers").textContent = proposal.blockers.join(" • ");
   el("proposalNotes").textContent = proposal.notes.join(" • ");
   el("proposalNotes").hidden = !proposal.notes.length;
   const grouped = new Map<string, Project[]>();
@@ -5372,13 +5722,14 @@ function renderProposal() {
       return item;
     }),
   );
-  el("approveProposal").disabled = proposal.blockers.length > 0;
+  renderProposalStatus();
   refreshManagement();
   resetPanelPages(el("planningPanel"));
   updateAdvisor(true);
   draw();
 }
 on("foundSettlement", () => {
+  if(activeProfile&&!managed?.founded){void openRegion("planet").then(()=>beginFreeFounding());return;}
   const area = areaState();
   if (!area || busy) return;
   const autoAction = advisorAutoDispatching;
@@ -5882,6 +6233,20 @@ on("saveMasterPlan", () => {
       busy = false;
     });
 });
+async function assessProject(directive: Directive, settings?: LayoutSettings, preferredSeed?: number) {
+  if (settings) {
+    const candidates = await population.command<LayoutCandidate[]>({ command: "generate_layout", directive, settings });
+    layoutCandidates = candidates;
+    selectedLayout = Math.max(0, candidates.findIndex(candidate => candidate.seed === preferredSeed));
+    layoutRequest = { directive, settings };
+    return candidates[selectedLayout].proposal;
+  }
+  const assessment = await population.command<Proposal>({ command: "assess", directive });
+  layoutCandidates = [];
+  selectedLayout = 0;
+  layoutRequest = undefined;
+  return assessment;
+}
 on("assessDirective", () => {
   const area = freeRoadDraft ? freePlacementArea : areaState();
   if (!area || busy || el("directiveBudget").disabled) return;
@@ -5894,6 +6259,7 @@ on("assessDirective", () => {
     setSliderValue(el("directiveTarget"), Math.round(Number(el("busInterval").value) * 2.5));
   }
   const autoAssessment = advisorAutoDispatching;
+  if (autoAssessment) advisorAutoRetries = 0;
   const directive: Directive = {
     area,
     family: el("directiveFamily").value as Family,
@@ -5953,23 +6319,10 @@ on("assessDirective", () => {
   ) {
     settings.selected_seed = undefined;
   }
-  layoutRequest = style ? { directive, settings } : undefined;
-  const assessment = style
-    ? population
-        .command<LayoutCandidate[]>({
-          command: "generate_layout",
-          directive,
-          settings,
-        })
-        .then((candidates) => {
-          layoutCandidates = candidates;
-          selectedLayout = 0;
-          return candidates[0].proposal;
-        })
-    : population.command<Proposal>({ command: "assess", directive });
-  void assessment
+  void assessProject(directive, style ? settings : undefined)
     .then((value) => {
       proposal = value;
+      proposalError = undefined;
       advisorAutoProposal = autoAssessment ? value : undefined;
       renderProposal();
     })
@@ -5987,6 +6340,7 @@ on("assessDirective", () => {
 on("reviseProposal", () => {
   urbanAdviceFailure = undefined;
   proposal = undefined;
+  proposalError = undefined;
   layoutCandidates = [];
   selectedLayout = 0;
   layoutRequest = undefined;
@@ -5994,8 +6348,83 @@ on("reviseProposal", () => {
   refreshManagement();
   draw();
 });
-on("approveProposal", () => {
+function resolveAutoProposal() {
+  if (!managed || !proposal || proposal !== advisorAutoProposal || busy) return;
+  if (advisorAutoRetries < 3) {
+    advisorAutoRetries++;
+    const feasible = layoutCandidates.findIndex(candidate => canAutoApprove(managed!, candidate.proposal));
+    if (feasible >= 0) {
+      selectedLayout = feasible;
+      proposal = advisorAutoProposal = layoutCandidates[feasible].proposal;
+      proposalError = undefined;
+      renderProposal();
+      return;
+    }
+    if (!el("refreshProposal").hidden || !el("useAvailableBudget").hidden) {
+      void reassessProposal(true);
+      return;
+    }
+    if (automaticFundingPolicy(managed, proposal)) {
+      void reassessProposal(true, undefined, true);
+      return;
+    }
+    const directive = layoutRequest?.directive ?? proposal.directive;
+    if (directive.target > 1 && (proposal.cost > availableFunds() ||
+        (proposal.capacity > 0 && proposal.capacity < directive.target))) {
+      const target = Math.max(1, Math.min(Math.floor(directive.target / 2), proposal.capacity || directive.target));
+      void reassessProposal(true, target);
+      return;
+    }
+  }
+  // Release review pause and let income, deliveries and other districts make
+  // progress. Do not repeatedly assess the same blocked investment every frame.
+  advisorAutoFailures.set(autoIntent(managed, proposal.directive), (population.latest?.tick ?? 0) + 7200);
+  if (noAutomaticPlacement(proposal))
+    advisorAutoPlacementFailures.set(autoIntent(managed, proposal.directive), automaticPlacementState(managed));
+  notice("PEXI postponed a blocked project. It will reconsider after the city advances.");
+  clearProjectDraft();
+  openPlanningView("district");
+}
+
+async function reassessProposal(useAvailable: boolean, target?: number, adjustAllocation = false) {
   if (!proposal || busy) return;
+  const directive = layoutRequest?.directive ?? proposal.directive;
+  const settings = layoutRequest?.settings;
+  const seed = layoutCandidates[selectedLayout]?.seed;
+  const auto = proposal === advisorAutoProposal;
+  const automatic = advisorAutoDispatching;
+  busy = true;
+  try {
+    managed = await population.command<ManagedCity>({ command: "ui_state" });
+    if (automatic && !advisorAutoEnabled) return;
+    if (adjustAllocation) {
+      const policy = automaticFundingPolicy(managed, proposal);
+      if (policy) managed = await population.command<ManagedCity>({ command: "policy", revision: managed.revision, policy });
+    }
+    if (useAvailable) directiveBudgetLimit = undefined;
+    refreshDirectiveBudget();
+    const budget = Math.max(1, el("directiveBudget").valueAsNumber);
+    const updated = await assessProject({ ...directive, budget,
+      target: target ?? directive.target,
+      starter_jobs: target === undefined ? directive.starter_jobs : Math.min(directive.starter_jobs, Math.floor(target * 2 / 3)),
+    }, settings, seed);
+    proposal = updated;
+    proposalError = undefined;
+    advisorAutoProposal = auto ? updated : undefined;
+    renderProposal();
+  } catch (error) {
+    proposalError = String(error);
+    renderProposalStatus();
+    notice(proposalError);
+  } finally {
+    busy = false;
+    if (automatic) finishAdvisorAutoAction();
+  }
+}
+on("useAvailableBudget", () => { void reassessProposal(true); });
+on("refreshProposal", () => { void reassessProposal(false); });
+on("approveProposal", () => {
+  if (!proposal || busy || el("approveProposal").disabled) return;
   const autoAction = advisorAutoDispatching;
   const reportFailure = beginUrbanAdviceRequest();
   busy = true;
@@ -6004,9 +6433,19 @@ on("approveProposal", () => {
     candidate && layoutRequest
       ? { command: "approve_layout", ...layoutRequest, candidate }
       : { command: "approve", proposal };
-  void population
-    .command<ManagedCity>(approval)
+  void (async () => {
+    if (autoAction) {
+      const fresh = await population.command<ManagedCity>({ command: "ui_state" });
+      managed = fresh;
+      if (!advisorAutoEnabled) return;
+      if (!proposal || !canAutoApprove(fresh, proposal)) {
+        throw Error("PEXI funding or city state changed. Refresh the assessment before approval.");
+      }
+    }
+    return population.command<ManagedCity>(approval);
+  })()
     .then((city) => {
+      if (!city) return;
       managed = city;
       if (
         proposal?.directive.area.id === freePlacementArea.id &&
@@ -6022,7 +6461,9 @@ on("approveProposal", () => {
     })
     .catch((error) => {
       reportFailure(error);
-      notice(String(error));
+      proposalError = String(error);
+      renderProposalStatus();
+      notice(proposalError);
     })
     .finally(() => {
       busy = false;
@@ -6876,7 +7317,15 @@ async function initializeProfileSession() {
   try {
     await managedReady;
     if (activeProfile.project) await restoreProject(activeProfile.project);
+    if (planningMode && managed?.founded && !managed.territory) {
+      campaign=await population.command<Campaign>({command:"campaign_migrate_territories"});
+      managed=await population.command<ManagedCity>({command:"ui_state"});
+      const location=campaign.locations.find(item=>item.city===managed?.id);
+      if(location)state.regionSite=location.id;
+      refreshManagement();
+    }
     profileReady = true;
+    if(managed?.territory?.auto)setAdvisorAuto(true);
   } catch (error) {
     updateAutosaveStatus("error", "Autosave · Restore failed");
     notice(`Could not restore profile: ${String(error)}`);
@@ -6885,6 +7334,10 @@ async function initializeProfileSession() {
     busy = false;
   }
   if (!profileReady) return;
+  if (planningMode && managed && !managed.founded) {
+    await openRegion("planet");
+    if (state.mapScale !== "city") beginFreeFounding();
+  }
   await autosaveProfile();
   window.setInterval(() => { void autosaveProfile(); }, 15000);
   document.addEventListener("visibilitychange", () => {
@@ -6989,6 +7442,7 @@ function frame(now: number) {
     last = now;
   }
   if (renderMotion) draw();
+  cashEffects.update(now, planningMode && managed?.founded && state.mapScale === "city" && !document.body.classList.contains("clean") ? managed.id : undefined, managed?.revision ?? 0, population.latest?.tick ?? 0, visibleCashSites, cashPosition);
   updateAdvisor();
   requestAnimationFrame(frame);
 }

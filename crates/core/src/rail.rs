@@ -205,6 +205,15 @@ fn advance(
 }
 
 impl Railway {
+    pub(crate) fn resize_territory(&mut self,map:&crate::territory::ResizeMap){
+        let lines=std::array::from_fn(|id|Line::new(id,map.new));
+        let remap=|leg:&mut Leg|{let next=lines[leg.line.id];let delta=((leg.line.first-next.first)/leg.line.spacing) as usize;leg.from+=delta;leg.to+=delta;leg.line=next;};
+        for rider in &mut self.riders{remap(&mut rider.leg);for leg in &mut rider.next{remap(leg);}}
+        for train in &mut self.trains{let next=lines[train.line.id];train.stop+=((train.line.first-next.first)/train.line.spacing) as usize;train.line=next;}
+        let mut crossings=vec![0;map.new*map.new/4];
+        for (id,&value) in self.crossings.iter().enumerate(){crossings[map.node(id)]=value;}
+        self.crossings=crossings;self.size=map.new;self.lines=lines;
+    }
     pub fn new(size: usize) -> Self {
         let lines = std::array::from_fn(|i| Line::new(i, size));
         let trains = lines
