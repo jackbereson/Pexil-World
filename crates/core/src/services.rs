@@ -8,6 +8,17 @@ mod staffing_tests {
     use super::*;
 
     #[test]
+    fn ordinary_job_capacity_is_limited_by_funded_payroll() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 1;
+        let mut city = City::new("funded-jobs".into(), true, &kinds, vec![2; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.open_businesses(0);
+        city.logistics.businesses.get_mut(&0).unwrap().balance = 360;
+        assert_eq!(city.job_capacity(0), 16);
+        assert_eq!(city.operating_job_capacity(0, &city.operating_staff_targets()), 3);
+    }
+
+    #[test]
     fn clinic_staffing_preserves_headroom_without_funding_unused_capacity() {
         let mut city = City::new("clinic-staffing".into(), true, &[-1; 144], vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
         city.services.commission(0, ServiceKind::Clinic, 60);
@@ -390,13 +401,20 @@ impl City {
     /// Capacity that can currently accept workers, using the same staffing
     /// and payroll rules for migration, job matching and the advisor.
     pub(crate) fn operating_job_capacity(&self, site: usize, staff_targets: &BTreeMap<usize, u32>) -> u32 {
-        let funded = if self.services.facilities.contains_key(&site) {
-            self.treasury.saturating_sub(self.committed) >= 120
+        if !self.utilities.coverage[site].supplied() { return 0; }
+        let capacity = staff_targets.get(&site).map_or_else(|| self.job_capacity(site), |&staff| self.specialty_job_capacity(site, staff));
+        let payroll = if self.services.facilities.contains_key(&site) {
+            self.treasury.saturating_sub(self.committed)
+        } else if let Some(firm) = self.logistics.businesses.get(&site) {
+            let reserves = self.specializations.facilities.get(&site).map_or(0, |facility|
+                facility.deposits.values().copied().fold(0u64, u64::saturating_add));
+            firm.balance.saturating_sub(reserves)
         } else {
-            self.logistics.businesses.get(&site).map_or(self.economy.employers >= 120, |firm| firm.balance >= 120)
+            self.economy.employers
         };
-        if !funded || !self.utilities.coverage[site].supplied() { return 0; }
-        staff_targets.get(&site).map_or_else(|| self.job_capacity(site), |&staff| self.specialty_job_capacity(site, staff))
+        // One day's ordinary wages must be fundable before admitting workers.
+        // Commissioned but unfunded posts remain present in physical capacity.
+        u64::from(capacity).min(payroll / 120) as u32
     }
 
     pub fn update_environment(

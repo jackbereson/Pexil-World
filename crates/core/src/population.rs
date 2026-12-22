@@ -562,7 +562,7 @@ impl Population {
             let delayed: Vec<_> = city.logistics.active_shipments.iter().copied()
                 .filter(|&index| {
                     let shipment = &city.logistics.shipments[index];
-                    shipment.state == crate::logistics::CargoState::InTransit &&
+                    matches!(shipment.state, crate::logistics::CargoState::InTransit | crate::logistics::CargoState::Blocked) &&
                         self.tick.saturating_sub(shipment.departed.unwrap_or(shipment.created)) > DAY as u32
                 }).take(64).collect();
             let vehicles = delayed.iter().map(|&index| crate::logistics::freight_vehicle(index) as u32).collect();
@@ -571,8 +571,12 @@ impl Population {
                 let shipment = &city.logistics.shipments[index];
                 let vehicle = crate::logistics::freight_vehicle(index);
                 let trip = self.trips.get(vehicle);
+                let blocked = shipment.state == crate::logistics::CargoState::Blocked;
+                let reachable = blocked.then(|| self.traffic.net.reachable(shipment.origin, false)
+                    .get(shipment.destination).copied().unwrap_or(false));
                 serde_json::json!({
                     "shipment": shipment, "vehicle": vehicle, "location": locations.get(&(vehicle as u32)),
+                    "origin_queue": self.traffic.departure_queue_len(shipment.origin), "route_reachable": reachable,
                     "next_lane": trip.and_then(|trip| trip.route.last()),
                     "remaining_lanes": trip.map(|trip| trip.route.len()),
                     "wait": trip.map(|trip| trip.wait)
@@ -1062,7 +1066,7 @@ impl Population {
         };
         let old_count = city.logistics.shipments.len();
         city.prepare_cargo(self.tick, self.size, &self.traffic.net);
-        city.prepare_waste(self.tick, self.size);
+        city.prepare_waste(self.tick, self.size, &self.traffic.net);
         let mut changed = old_count != city.logistics.shipments.len();
         let (active, active_waste) = city
             .logistics
@@ -1950,8 +1954,17 @@ impl Population {
         let Some(city) = self.management.as_mut() else {
             return;
         };
+        if !city.households.iter().any(|household| household.active && household.unpaid_days >= 3) { return; }
         let mut savings = 0;
         let demolition = city.demolition_sites();
+        // Rent ordering and road reachability remain fixed for this pass.
+        // Find the cheapest legal vacancy first instead of routing from every
+        // vacant home for every household that cannot pay its rent.
+        let mut affordable: Vec<_> = city.sites.iter().enumerate().filter_map(|(site, lot)|
+            (lot.housing() > 0 && !demolition.contains(&site) && city.utilities.coverage[site].supplied())
+                .then_some(site)).collect();
+        affordable.sort_unstable_by_key(|&site| (city.services.fields[site].rent, site));
+        let mut routes = std::collections::BTreeMap::new();
         let mut occupancy = vec![0u32; self.kinds.len()];
         for household in &city.households {
             if household.active {
@@ -1968,27 +1981,15 @@ impl Population {
             {
                 continue;
             }
-            let alternative = city
-                .sites
-                .iter()
-                .enumerate()
-                .filter(|(site, lot)| {
-                    !demolition.contains(site)
-                        && lot.housing() > occupancy[*site]
-                        && city.utilities.coverage[*site].supplied()
-                        && city.services.fields[*site].rent
-                            < city.services.fields[household.home].rent
-                })
-                .filter(|(site, _)| {
-                    let node = city.urban.site_node(*site, self.size);
-                    let reachable = self.traffic.net.round_trip_reachable(node);
-                    household
-                        .members
-                        .iter()
-                        .all(|&id| !self.employed[id] || reachable[self.work[id] as usize])
-                })
-                .min_by_key(|(site, _)| city.services.fields[*site].rent)
-                .map(|(id, _)| id);
+            let current_rent = city.services.fields[household.home].rent;
+            let alternative = affordable.iter().copied()
+                .take_while(|&site| city.services.fields[site].rent < current_rent)
+                .find(|&site| {
+                    if city.sites[site].housing() <= occupancy[site] { return false; }
+                    let node = city.urban.site_node(site, self.size);
+                    let reachable = routes.entry(node).or_insert_with(|| self.traffic.net.round_trip_reachable(node));
+                    household.members.iter().all(|&id| !self.employed[id] || reachable[self.work[id] as usize])
+                });
             if let Some(site) = alternative {
                 occupancy[household.home] -= 1;
                 occupancy[site] += 1;

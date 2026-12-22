@@ -1,14 +1,16 @@
-use crate::roads::{Id, Kind, Network, Router, CENTER, RADIUS};
+use crate::roads::{Id, Kind, Network, Router, CENTER, NONE, RADIUS};
 use std::collections::VecDeque;
 
 const EMPTY: u32 = u32::MAX;
 const VISIBLE_LIMIT: usize = 128;
 const DEPARTURE_QUEUE_LIMIT: usize = 64;
+const SERVICE_QUEUE_RESERVE: usize = 8;
 const CONGESTED_TRIP_AGE: u32 = 600;
 pub const HALF_DAY: usize = 1800;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Trip {
+    #[serde(with = "crate::roads::portable_ids")]
     pub route: Vec<Id>,
     pub goal: Id,
     pub started: u32,
@@ -54,6 +56,10 @@ pub struct Traffic {
 }
 impl Traffic {
     /// Locate an old shipment's actual vehicle without changing its journey.
+    pub(crate) fn departure_queue_len(&self, node: Id) -> usize {
+        self.pending.get(node).map_or(0, VecDeque::len)
+    }
+
     pub(crate) fn cargo_locations(&self, vehicles: &std::collections::BTreeSet<u32>, trips: &[Trip]) -> std::collections::BTreeMap<u32, serde_json::Value> {
         let mut result = std::collections::BTreeMap::new();
         if vehicles.is_empty() { return result; }
@@ -128,8 +134,8 @@ impl Traffic {
         for trip in trips {
             if let Some(goal)=map.node_option(trip.goal){trip.goal=goal;}else if !trip.route.is_empty(){return Err("A journey's destination is outside the expanded street graph".into());}
             let mut valid=true;
-            for edge in &mut trip.route{if *edge!=usize::MAX {if let Some(next)=links.get(*edge).copied().flatten(){*edge=next;}else{valid=false;break;}}}
-            if !valid{trip.route.clear();trip.route.push(usize::MAX);}
+            for edge in &mut trip.route{if *edge!=NONE {if let Some(next)=links.get(*edge).copied().flatten(){*edge=next;}else{valid=false;break;}}}
+            if !valid{trip.route.clear();trip.route.push(NONE);}
         }
         self.net=net;self.target=None;self.lanes=new_lanes;self.pending=pending;self.lanes_to_step=None;
         self.router=Router::new(self.net.nodes.len());self.costs=self.net.links.iter().map(|e|e.cost).collect();
@@ -299,7 +305,7 @@ impl Traffic {
             return !trip.route.is_empty();
         }
         // Distinguish a waiting vehicle from an arrived vehicle.
-        trip.route.push(usize::MAX);
+        trip.route.push(NONE);
         false
     }
 
@@ -348,7 +354,13 @@ impl Traffic {
     pub fn depart(&mut self, id: usize, from: Id, trip: &mut Trip) -> bool {
         // New requests wait at their source while the local curb is congested.
         // Keep room to release vehicles that are already occupying road lanes.
-        if self.pending.get(from).is_none_or(|queue| queue.len() >= DEPARTURE_QUEUE_LIMIT) { return false; }
+        // Scheduled service vehicles approach less frequently than commuters.
+        // Reserve admission space so continuous resident retries cannot undo
+        // every opening before the next actual delivery dispatch.
+        let limit = if id >= crate::logistics::FREIGHT_BASE {
+            DEPARTURE_QUEUE_LIMIT
+        } else { DEPARTURE_QUEUE_LIMIT - SERVICE_QUEUE_RESERVE };
+        if self.pending.get(from).is_none_or(|queue| queue.len() >= limit) { return false; }
         self.searches += 1;
         if !self
             .router
@@ -385,7 +397,28 @@ impl Traffic {
                 &self.net, &mut self.router, &self.costs, (&mut self.searches, &mut self.reroutes),
                 node, trip, replan_budget,
             ) { continue; }
-            let out = self.entry(trip);
+            let mut out = self.entry(trip);
+            if attempt == 0 && aged && (tick as usize + node).is_multiple_of(16)
+                && *replan_budget > 0 && self.lanes[out].slots[0] != EMPTY {
+                // A parked vehicle's original route can remain topologically
+                // valid while its first corridor is gridlocked. Reassess the
+                // actual available route without admitting it into a full lane.
+                *replan_budget -= 1;
+                self.searches += 1;
+                let partner = self.net.partner(out);
+                let previous = self.costs[out];
+                self.costs[out] = u32::MAX;
+                if let Some(id) = partner { self.costs[id] = u32::MAX; }
+                let mut alternate = Vec::new();
+                let found = self.router.route(&self.net, node, trip.goal, &self.costs, &mut alternate);
+                self.costs[out] = previous;
+                if let Some(id) = partner { self.costs[id] = self.link_cost(id); }
+                if found && !alternate.is_empty() {
+                    trip.route = alternate;
+                    out = self.entry(trip);
+                    self.reroutes += 1;
+                }
+            }
             if self.lanes[out].incoming != EMPTY || self.lanes[out].slots[0] != EMPTY { continue; }
             if self.net.links[out].kind == Kind::Ramp { self.ramps += 1; }
             self.lanes[out].incoming = vehicle;
@@ -641,7 +674,12 @@ impl Traffic {
         let base = self.net.links[id].cost;
         // Diversify paths before saturated links spill back into a crossing.
         let penalty = (2 * lane.load).saturating_sub(lane.slots.len() as u32 / 2);
-        base + penalty * penalty * 4
+        // A queued departure consumes approximately one lane-cell movement
+        // of entry capacity. Include the observed downstream queue in the
+        // route cost so through trips can use available parallel streets.
+        let queue = self.pending[self.net.links[id].to].len() as u32;
+        let queue_delay = queue.saturating_mul((base / lane.slots.len() as u32).max(1));
+        base.saturating_add(penalty * penalty * 4).saturating_add(queue_delay).min(u32::MAX - 1)
     }
     pub fn sample(&mut self, view: [f32; 4]) {
         let [cx, cy, w, h] = view;
@@ -940,22 +978,59 @@ mod tests {
     #[test]
     fn congested_departures_do_not_grow_the_source_queue() {
         let mut traffic = Traffic::new(12);
-        let mut trips: Vec<_> = (0..=DEPARTURE_QUEUE_LIMIT)
+        let limit = DEPARTURE_QUEUE_LIMIT - SERVICE_QUEUE_RESERVE;
+        let mut trips: Vec<_> = (0..=limit)
             .map(|_| Trip { goal: 2, ..Default::default() }).collect();
-        for (id, trip) in trips.iter_mut().take(DEPARTURE_QUEUE_LIMIT).enumerate() {
+        for (id, trip) in trips.iter_mut().take(limit).enumerate() {
             assert!(traffic.depart(id, 0, trip));
         }
-        assert!(!traffic.depart(DEPARTURE_QUEUE_LIMIT, 0, &mut trips[DEPARTURE_QUEUE_LIMIT]));
+        assert!(!traffic.depart(limit, 0, &mut trips[limit]));
         let mut arrivals = Vec::new();
         for tick in 0..200 {
             traffic.step(tick, &mut trips, &mut arrivals);
         }
-        assert!(traffic.depart(DEPARTURE_QUEUE_LIMIT, 0, &mut trips[DEPARTURE_QUEUE_LIMIT]));
+        assert!(traffic.depart(limit, 0, &mut trips[limit]));
         for tick in 200..400 {
             traffic.step(tick, &mut trips, &mut arrivals);
         }
         arrivals.sort_unstable();
-        assert_eq!(arrivals, (0..=DEPARTURE_QUEUE_LIMIT).collect::<Vec<_>>());
+        assert_eq!(arrivals, (0..=limit).collect::<Vec<_>>());
+    }
+    #[test]
+    fn aged_curb_head_can_replan_around_a_full_first_corridor() {
+        let mut traffic = Traffic::new(12);
+        let mut trips = [Trip { goal: 1, ..Default::default() }];
+        assert!(traffic.depart(0, 0, &mut trips[0]));
+        let direct = traffic.entry(&trips[0]);
+        let partner = traffic.net.partner(direct);
+        traffic.lanes[direct].slots[0] = 1;
+        traffic.lanes[direct].load = 1;
+        if let Some(id) = partner {
+            traffic.lanes[id].slots[0] = 2;
+            traffic.lanes[id].load = 1;
+        }
+        let mut arrivals = Vec::new();
+        let mut budget = 16;
+        traffic.merge_curb(0, 608, &mut trips, &mut arrivals, &mut budget);
+        assert!(traffic.pending[0].is_empty());
+        assert!(traffic.lanes.iter().enumerate().any(|(id, lane)|
+            id != direct && Some(id) != partner && lane.incoming == 0));
+        assert!(traffic.reroutes > 0);
+        assert!(arrivals.is_empty());
+    }
+    #[test]
+    fn cargo_has_admission_space_in_a_congested_source_queue() {
+        let mut traffic = Traffic::new(12);
+        let limit = DEPARTURE_QUEUE_LIMIT - SERVICE_QUEUE_RESERVE;
+        for id in 0..limit {
+            assert!(traffic.depart(id, 0, &mut Trip { goal: 2, ..Default::default() }));
+        }
+        assert!(!traffic.depart(limit, 0, &mut Trip { goal: 2, ..Default::default() }));
+        for index in 0..SERVICE_QUEUE_RESERVE {
+            assert!(traffic.depart(crate::logistics::freight_vehicle(index), 0, &mut Trip { goal: 2, ..Default::default() }));
+        }
+        assert!(!traffic.depart(crate::logistics::freight_vehicle(SERVICE_QUEUE_RESERVE), 0, &mut Trip { goal: 2, ..Default::default() }));
+        assert_eq!(traffic.departure_queue_len(0), DEPARTURE_QUEUE_LIMIT);
     }
     #[test]
     fn aged_curb_queue_allows_an_independent_destination_to_depart() {
@@ -967,7 +1042,7 @@ mod tests {
         }
         network.nodes[1].incoming.clear();
         traffic.install(network);
-        let mut trips = [Trip { goal: 1, route: vec![usize::MAX], ..Default::default() },
+        let mut trips = [Trip { goal: 1, route: vec![NONE], ..Default::default() },
             Trip { goal: 6, ..Default::default() }];
         traffic.pending[0].push_back(0);
         traffic.waiting = 1;

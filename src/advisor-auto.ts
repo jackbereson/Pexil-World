@@ -222,18 +222,25 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
     plan.family === "industry" || plan.family === "logistics" ? 24 : 0;
   const required = perPlot ? Math.ceil(target / perPlot) : 1;
   const edge = (1 - size / 2) * pitch;
-  if (plan.family === "waste" || plan.family === "service" && plan.service === "park") {
+  if (plan.family === "waste" || plan.family === "service" &&
+      (plan.service === "park" || plan.service === "school" || plan.service === "clinic")) {
     const waste = plan.family === "waste";
-    // Locate new collection capacity near actual refuse and parks near homes
-    // that can still benefit from additional amenity.
+    const service = waste ? "waste" : plan.service!;
     const goal = satisfactionGoal(city);
-    const pressure = city.sites.map((_, id) => waste
-      ? city.utilities.waste.stored[id]
-      : parkDemand(city, id, goal));
+    // Expand facilities near observed demand. Existing amenities or school
+    // and clinic access reduce the benefit of another site in that neighborhood.
+    const pressure = city.sites.map((_, id) => {
+      const field = city.services.fields[id];
+      switch (service) {
+        case "waste": return city.utilities.waste.stored[id];
+        case "school": return field.students * (field.school_access ? 1 : 2);
+        case "clinic": return city.residents_by_site[id] * Math.max(0, 85 - field.health) * (field.clinic_access ? 1 : 2);
+        default: return parkDemand(city, id, goal);
+      }
+    });
     // Explicit park advice can be relevant even when the current rank's
-    // satisfaction floor is already met. Survey actual residents who can
-    // still benefit from the requested facility.
-    if (!waste && !pressure.some(value => value > 0)) {
+    // satisfaction floor is already met. Survey real remaining amenity benefit.
+    if (service === "park" && !pressure.some(value => value > 0)) {
       for (let id = 0; id < pressure.length; id++)
         pressure[id] = city.residents_by_site[id] * Math.max(0, 100-city.services.fields[id].amenity);
     }
@@ -256,9 +263,9 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
       // Include the surrounding street junctions and space for utility work.
       // A single-lot area cannot normally contain a street segment midpoint.
       const left=Math.max(0,x-2),top=Math.max(0,z-2),right=Math.min(size,x+3),bottom=Math.min(size,z+3);
-      return {area:{id:`auto-${waste ? "waste" : "park"}-${size}-${best}`,name:waste ? "Neighborhood waste collection" : "Neighborhood park",polygon:rectangle(edge+left*pitch,edge+top*pitch,edge+right*pitch,edge+bottom*pitch)},target};
+      return {area:{id:`auto-${service}-${size}-${best}`,name:waste ? "Neighborhood waste collection" : `Neighborhood ${service}`,polygon:rectangle(edge+left*pitch,edge+top*pitch,edge+right*pitch,edge+bottom*pitch)},target};
     }
-    if (!waste) return;
+    if (service === "park") return;
   }
   // Funding assessment may consume another eligible parcel for utilities.
   // Prefer a district with room for that infrastructure before using up its
@@ -266,11 +273,14 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
   const existing = areas.filter(area => !failedIds.has(area.id)).map(area => ({ area, count: areaLots(area, size).filter(id => eligible[id]).length }))
     .filter(candidate => candidate.count >= required + 1)
     .sort((a, b) => b.count - a.count)[0]?.area;
-  if (existing) return { area: existing, target };
+  if (existing && plan.family !== "employment") return { area: existing, target };
 
   const block = 8;
   let best = 0;
   let area: Area | undefined;
+  let local: { area: Area; count: number; demand: number } | undefined;
+  const workers = city.strategy.history.at(-1);
+  const workerShare = Math.max(0.45, (workers?.employed ?? 0) / Math.max(1, workers?.residents ?? 0));
   for (let row = 0; row < size; row += block) {
     for (let col = 0; col < size; col += block) {
       if (failedIds.has(`auto-district-${size}-${col}-${row}`)) continue;
@@ -278,15 +288,34 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
       let count = 0;
       for (let z = row; z < bottom; z++)
         for (let x = col; x < right; x++) if (eligible[z * size + x]) count++;
-      if (count <= best) continue;
-      best = count;
-      area = {
+      if (!count) continue;
+      const district = {
         id: `auto-district-${size}-${col}-${row}`,
         name: `Expansion ${col / block + 1}-${row / block + 1}`,
         polygon: rectangle(edge + col * pitch, edge + row * pitch, edge + right * pitch, edge + bottom * pitch),
       };
+      if (count > best) { best = count; area = district; }
+      if (plan.family === "employment") {
+        let residents = 0, jobs = 0;
+        for (let z = Math.max(0, row - 4); z < Math.min(size, bottom + 4); z++) {
+          for (let x = Math.max(0, col - 4); x < Math.min(size, right + 4); x++) {
+            const id = z * size + x;
+            const distance = Math.max(0, col - x, x - right + 1) + Math.max(0, row - z, z - bottom + 1);
+            const weight = 1 / (1 + distance);
+            residents += city.residents_by_site[id] * weight;
+            jobs += city.operating_jobs_by_site[id] * weight;
+          }
+        }
+        const demand = residents * workerShare - jobs;
+        // Keep a parcel for connection work when possible, and size the batch
+        // to a district's measured local job shortage.
+        if (count >= 2 && demand > (local?.demand ?? 0))
+          local = { area: district, count, demand };
+      }
     }
   }
+  if (local) return { area: local.area, target: Math.min(target, (local.count - 1) * perPlot, Math.max(perPlot, Math.ceil(local.demand))) };
+  if (existing) return { area: existing, target };
   if (area) return { area, target: perPlot ? Math.min(target, best * perPlot) : target };
 }
 

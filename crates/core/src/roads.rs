@@ -3,7 +3,27 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 pub type Id = usize;
-pub const NONE: Id = usize::MAX;
+// Every supported graph is smaller than u32::MAX. A fixed-width sentinel
+// keeps native and Wasm snapshots interchangeable.
+pub const NONE: Id = u32::MAX as Id;
+
+pub(crate) mod portable_ids {
+    use super::{Id, NONE};
+    use serde::{Deserialize, Serialize};
+
+    pub fn serialize<S: serde::Serializer>(ids: &[Id], serializer: S) -> Result<S::Ok, S::Error> {
+        ids.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Id>, D::Error> {
+        Vec::<u64>::deserialize(deserializer)?.into_iter().map(|value| {
+            // Older native snapshots encoded usize::MAX as 64 bits while
+            // the same Wasm sentinel used 32 bits. Both remain valid.
+            if value == u64::MAX || value == u64::from(u32::MAX) { return Ok(NONE); }
+            u32::try_from(value).map(|id| id as Id).map_err(serde::de::Error::custom)
+        }).collect()
+    }
+}
 pub const CENTER: i32 = 44;
 pub const PITCH: i32 = 50;
 pub const STEP: i32 = PITCH * 2;
@@ -230,30 +250,24 @@ impl Network {
             link.capacity = ((length as usize).saturating_sub(10) / 11).max(1);
         }
     }
-    pub fn round_trip_reachable(&self, start: Id) -> Vec<bool> {
-        let walk = |reverse: bool| {
-            let mut seen = vec![false; self.nodes.len()];
-            let mut pending = vec![start];
-            while let Some(node) = pending.pop() {
-                if std::mem::replace(&mut seen[node], true) {
-                    continue;
-                }
-                for &id in if reverse {
-                    &self.nodes[node].incoming
-                } else {
-                    &self.nodes[node].outgoing
-                } {
-                    let link = &self.links[id];
-                    pending.push(if reverse { link.from } else { link.to });
-                }
+    pub(crate) fn reachable(&self, start: Id, reverse: bool) -> Vec<bool> {
+        let mut seen = vec![false; self.nodes.len()];
+        if start >= self.nodes.len() { return seen; }
+        let mut pending = vec![start];
+        while let Some(node) = pending.pop() {
+            if std::mem::replace(&mut seen[node], true) { continue; }
+            for &id in if reverse { &self.nodes[node].incoming } else { &self.nodes[node].outgoing } {
+                let link = &self.links[id];
+                if reverse && !self.nodes[link.from].outgoing.contains(&id) { continue; }
+                pending.push(if reverse { link.from } else { link.to });
             }
-            seen
-        };
-        walk(false)
-            .into_iter()
-            .zip(walk(true))
-            .map(|(a, b)| a && b)
-            .collect()
+        }
+        seen
+    }
+
+    pub fn round_trip_reachable(&self, start: Id) -> Vec<bool> {
+        self.reachable(start, false).into_iter().zip(self.reachable(start, true))
+            .map(|(a, b)| a && b).collect()
     }
     // Match the rounded highway and its access strips in lighting.ts.
     fn bypass(&mut self, n: usize, coord: impl Fn(usize) -> i32) {
@@ -308,6 +322,7 @@ pub struct Router {
     tags: Vec<u32>,
     epoch: u32,
     best: Vec<u32>,
+    #[serde(with = "portable_ids")]
     via: Vec<Id>,
 }
 impl Router {
@@ -380,6 +395,17 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_and_wasm_path_sentinels_use_the_same_snapshot_representation() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct SnapshotIds(#[serde(with = "portable_ids")] Vec<Id>);
+        let legacy = bincode::serialize(&vec![1u64, u64::MAX, u64::from(u32::MAX)]).unwrap();
+        let restored: SnapshotIds = bincode::deserialize(&legacy).unwrap();
+        assert_eq!(restored.0, vec![1, NONE, NONE]);
+        assert_eq!(bincode::serialize(&restored).unwrap(),
+            bincode::serialize(&vec![1u64, u64::from(u32::MAX), u64::from(u32::MAX)]).unwrap());
+    }
+
     #[test]
     fn directed_connectivity() {
         for size in [12, 24, 32, 64, 128] {

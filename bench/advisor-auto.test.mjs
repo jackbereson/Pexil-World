@@ -197,3 +197,33 @@ test("Auto surveys a different neighborhood after a rejected park proposal", () 
   assert(!areaLots(first.area, size).includes(secondCenter));
   assert.deepEqual(failures.areas("park", size, 40), []);
 });
+
+test("Auto places employment near occupied districts with unmet funded job capacity", () => {
+  const { run, directive } = cityWithFunds(2_000_000);
+  const city = run.command({ command: "ui_state" }), size = 32, edge = (1 - size / 2) * pitch;
+  // Existing homes in a remote district have genuine job demand.
+  const home = 26 * size + 25;
+  city.sites[home].kind = 0;
+  city.residents_by_site[home] = 96;
+  city.strategy.history.push({ residents: 96, employed: 32, housing: 48, occupied: 48, satisfaction: 55 });
+  const whole = { id: "free-placement", name: "Entire city", polygon: rectangle(edge, edge, edge + size * pitch, edge + size * pitch) };
+  const plan = { family: "employment", levels: 2 };
+  const selection = automaticDistrict(city, plan, 64, [directive.area], size, new Int32Array(0), whole);
+  assert(selection);
+  assert(areaLots(selection.area, size).some(id => Math.abs(id % size - home % size) + Math.abs(Math.floor(id / size) - Math.floor(home / size)) <= 4));
+  assert.notEqual(selection.area.id, directive.area.id);
+});
+
+test("Auto surveys clinical care near actual occupied homes with poor health", () => {
+  const { run, directive } = cityWithFunds(2_000_000);
+  const city = run.command({ command: "ui_state" }), size = 32, edge = (1 - size / 2) * pitch;
+  const home = 26 * size + 25;
+  city.sites[home].kind = 0;
+  city.residents_by_site[home] = 48;
+  city.services.fields[home].health = 30;
+  city.services.fields[home].clinic_access = false;
+  const whole = { id: "free-placement", name: "Entire city", polygon: rectangle(edge, edge, edge + size * pitch, edge + size * pitch) };
+  const selection = automaticDistrict(city, { family: "service", service: "clinic" }, 60, [directive.area], size, new Int32Array(0), whole);
+  assert(selection);
+  assert(areaLots(selection.area, size).includes(home));
+});
