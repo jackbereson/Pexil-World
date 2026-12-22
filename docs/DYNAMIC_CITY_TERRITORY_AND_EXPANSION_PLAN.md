@@ -358,3 +358,14 @@ At Floodplain day 7,620, resident-weighted amenity had reached 98.7, while 1,690
 Inland day 6,420 and Coastal day 3,420 exposed many unfunded commercial workplaces despite accumulated household savings. Ordinary supplied commercial businesses now sell labor-based services against actual staff attendance and household payments after rent. Each sale has finite attended capacity and a matching ledger transfer. PEXI defers additional employment construction when existing unfunded private posts already meet its proposed batch target. A seven-day Coastal checkpoint replay raised funded firms from 119 to 156, operating job capacity from 2,885 to 4,339, and employed residents from 5,531 to 5,760 compared with the prior engine. Both replays conserved 2,003,200,000 credits. The four terrain runs resumed at days 6,420, 3,420, 4,620 and 8,310 respectively. Native tests passed 92 (one ignored), Clippy passed and all 194 Wasm tests passed.
 
 Floodplain earned its fifth paid ring at day 8,415 with 11,516 residents, available treasury after purchase 1,284,686,124 credits, and 40,940 credits committed for assessed starter work. Inland, Highland and Floodplain continue at the 128 × 128 limit. Coastal day 3,630 still had many physically available jobs without sufficient payroll. Households with discretionary savings can now purchase additional finite attended commercial services, retaining a month's rent for the additional purchases and spending at most one percent of the remaining savings each day on them. A matched 14-day Coastal checkpoint replay increased funded job capacity from 5,402 to 8,909, residents from 8,368 to 8,606 and employed residents from 6,153 to 6,275. Both simulations conserved exactly 2,003,200,000 credits. The four runs resumed at days 6,750, 3,690, 4,770 and 8,730.
+
+All four terrains have now commissioned the five sequential paid rings. Coastal commissioned Capital on day 3,785 with 10,002 residents, a 1,792,000-credit land fee and 131,400 credits committed for assessed starter construction. The full 36,500-day simulations continue at maximum territory.
+
+| Terrain | 12 → 24 | 24 → 48 | 48 → 64 | 64 → 96 | 96 → 128 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inland | 19 | 59 | 195 | 1052 | 2296 |
+| Coastal | 19 | 63 | 181 | 699 | 3785 |
+| Highland | 19 | 59 | 195 | 1044 | 2902 |
+| Floodplain | 19 | 59 | 195 | 894 | 8415 |
+
+Cargo, population, utility, construction and budget results remain under long-duration verification. The release suite passed 93 native tests (one ignored), Clippy, all 194 Wasm tests, lint, build and the updated real-founding building cashflow browser scenario.
