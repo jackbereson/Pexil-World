@@ -214,6 +214,52 @@ mod fiscal_tests {
         assert_eq!(shipments[0].buyer, Some(1));
         assert_eq!(city.logistics.businesses[&0].material, 240);
     }
+
+    #[test]
+    fn locally_stocked_material_is_paid_to_the_local_supplier() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 3;
+        let mut city = City::new("local-material".into(), true, &kinds, vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.open_businesses(0);
+        city.logistics.raw = 0;
+        city.economy.materials = 128;
+        let workshop = city.logistics.businesses.get_mut(&0).unwrap();
+        workshop.raw = 0;
+        workshop.material = 0;
+        workshop.workers = 4;
+        workshop.balance = 2_000;
+        let treasury = city.treasury;
+        let contractors = city.economy.contractors;
+        let net = Network::new(12);
+        city.prepare_cargo(60, 12, &net);
+        let shipment = city.logistics.shipments.last().unwrap().clone();
+        assert_eq!(shipment.commodity, Commodity::Material);
+        assert_eq!(shipment.seller, None);
+        assert_eq!(shipment.buyer, Some(0));
+        assert_eq!(shipment.quantity, 128);
+        assert_eq!(city.economy.materials, 0);
+        assert_eq!(city.logistics.escrow, shipment.payment);
+        city.receive_cargo(shipment.id, 120);
+        city.receive_cargo(shipment.id, 120);
+        assert_eq!(city.logistics.businesses[&0].material, 128);
+        assert_eq!(city.logistics.businesses[&0].balance, 2_000 - shipment.payment);
+        assert_eq!(city.economy.contractors, contractors + shipment.payment);
+        assert_eq!(city.logistics.external_cash, 0);
+        assert_eq!(city.logistics.escrow, 0);
+        assert_eq!(city.treasury, treasury);
+
+        city.logistics.raw = 128;
+        city.prepare_cargo(180, 12, &net);
+        let import = city.logistics.shipments.last().unwrap().clone();
+        assert_eq!(import.commodity, Commodity::Raw);
+        assert_eq!(import.quantity, 128);
+        city.receive_cargo(import.id, 240);
+        assert_eq!(city.logistics.external_cash, import.payment);
+        assert_eq!(city.logistics.businesses[&0].raw, 128);
+        assert_eq!(city.economy.contractors, contractors + shipment.payment);
+        assert_eq!(city.logistics.escrow, 0);
+        assert_eq!(city.treasury, treasury);
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1154,6 +1200,13 @@ impl City {
             business.sold += ship.quantity;
             self.economy.cash_feedback.record(tick, seller, crate::cash_feedback::CashKind::Received, amount);
             format!("business/{seller}")
+        } else if ship.commodity == Commodity::Material {
+            // The city staging depot supplies its existing material stock,
+            // including recovered refuse. Pay the local depot operators;
+            // only raw inputs and goods actually imported from outside the
+            // city settle into the external suppliers account.
+            self.economy.contractors += amount;
+            "local material depot".into()
         } else {
             self.logistics.external_cash += amount;
             "external suppliers".into()

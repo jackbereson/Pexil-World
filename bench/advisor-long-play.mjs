@@ -277,9 +277,15 @@ async function result(day, city, householdFunds, accounts) {
   const businesses = Object.values(city.logistics.businesses);
   const totalFunds = accounts.total_funds;
   assert.equal(totalFunds, accounts.initial_total, `Unbalanced economy on day ${day}`);
+  const businessFunds = businesses.reduce((sum, business) => sum + business.balance, 0);
+  assert.equal(city.treasury + householdFunds + businessFunds + accounts.employers + accounts.landlords +
+    accounts.shops + accounts.contractors + accounts.departed + accounts.external_suppliers +
+    accounts.cargo_escrow + accounts.private_escrow + accounts.bank + accounts.grant_fund, totalFunds,
+    `Incomplete cash account breakdown on day ${day}`);
   const approved = Object.values(approvals).reduce((a, b) => a + b, 0);
   return { day, size, expansion:city.expansion, year: day / 365, elapsedSeconds: Math.round((performance.now() - start) / 1000), stage: city.strategy.stage,
     residents: latest?.residents ?? 0, housing: latest?.housing ?? 0, occupied: latest?.occupied ?? 0, employed: latest?.employed ?? 0,
+    fundedJobCapacity: city.job_capacity, unfundedPrivateJobs: city.unfunded_private_jobs,
     satisfaction: latest?.satisfaction ?? 0, treasury: city.treasury, committed: city.committed, available: constructionFunds(city),
     minimumFunds, peakResidents, totalFunds, approved, approvals: { ...approvals }, policyChanges, promotions, preflightChecks: checks,
     completed: projects.filter(p => p.status === "complete").length,
@@ -290,7 +296,9 @@ async function result(day, city, householdFunds, accounts) {
     businessCount: businesses.length, businessesBelowPayroll: businesses.filter(business => business.balance < 120).length,
     privateBalances: { employers: accounts.employers, landlords: accounts.landlords,
       shops: accounts.shops, contractors: accounts.contractors, departed: accounts.departed,
-      businesses: businesses.reduce((sum, business) => sum + business.balance, 0), households: householdFunds },
+      businesses: businessFunds, households: householdFunds },
+    otherBalances: { externalSuppliers: accounts.external_suppliers, cargoEscrow: accounts.cargo_escrow,
+      privateEscrow: accounts.private_escrow, bank: accounts.bank, grantFund: accounts.grant_fund },
     waste: { stored: city.utilities.waste.stored.reduce((sum, amount) => sum + amount, 0),
       generated: city.utilities.waste.generated, disposed: city.utilities.waste.disposed, plants: Object.keys(city.utilities.waste.facilities).length },
     power: { capacity: city.utilities.power.capacity, demand: city.utilities.power.demand, delivered: city.utilities.power.delivered },

@@ -308,3 +308,5 @@ A household reserves three days of actual rent before non-housing purchases, con
 Monthly fiscal policy also reviews an annualized 90-day deficit to respond to sustained emerging operating losses before a trailing annual average reaches the reserve threshold. The policy command retains the existing legal rate limits.
 
 The long-play audit includes observed recent journey duration for employed residents and real home/work junction groups. The territory plan records an isolated, normally funded shuttle replay and observed passenger completion and journey-time outcomes.
+
+Locally stocked construction and recycled materials now pay their actual local depot operators on delivery. Imported goods and raw inputs continue to settle with external suppliers. Mature Inland and Highland checkpoint replays confirmed that the correction retains operating liquidity while preserving actual prices and total funds. The long-play report includes funded job capacity and a complete reconciliation of cash accounts, including external suppliers and escrow.

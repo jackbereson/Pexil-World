@@ -60,7 +60,7 @@ fn expense_category(to: &str) -> &'static str {
         "native polity settlement license" => "Settlement licenses",
         "households/civic relief" => "Civic relief",
         _ if to.ends_with("/repair materials") => "Repairs",
-        _ if to.starts_with("business/") || to == "external suppliers" => "Construction materials",
+        _ if to.starts_with("business/") || matches!(to, "external suppliers" | "local material depot") => "Construction materials",
         _ if to.starts_with("settlement/") => "Regional founding",
         _ => "Other expenses",
     }
