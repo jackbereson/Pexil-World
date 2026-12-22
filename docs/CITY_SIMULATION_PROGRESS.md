@@ -298,3 +298,5 @@ Traffic avoids junction resolution when no vehicle can cross or depart at that j
 Daily geographic waste pollution is derived from outstanding stored refuse before the current day's generation. Actual refuse inventory, truck delivery, processing and cash ledger still record the full new generation. A deterministic regression checks that overdue refuse continues contributing pollution.
 
 The monthly persistence retention pass now compacts older inactive households while preserving every active household and monotonic IDs. Actual month-long checkpoint replays preserve live simulation, spending and transport state, reducing historical storage without changing the snapshot schema.
+
+PEXI now reviews tax relief monthly when measured annual operations and the conservative post-cut fiscal reserve support a one-point reduction. It uses the authoritative policy command within the existing tax limits.
