@@ -23,10 +23,12 @@ import { TerrainStream } from "./terrain";
 import {localPoint,surfacePoint,basis,padRadius,siteWidth,radius as GLOBE_RADIUS} from "./geography";
 import { NaturalLand } from "../nature";
 import { SurfaceCache } from "./surfaces";
-import { orbitalStation, stationAtlasScale } from "./orbital-station";
+import { orbitalStation, stationAtlasScale, stationCellSize, stationDeckHeight, stationDeckOffset } from "./orbital-station";
+import type { StationFocus } from "./catalog";
 
 type Query = <R>(command: object) => Promise<R>;
 type Target = {
+  surface?: [number,number];
   object?:string;
   terrain?: boolean;
   location?: string;
@@ -90,7 +92,7 @@ const clamp = T.MathUtils.clamp;
 const smoothstep = T.MathUtils.smoothstep;
 
 function markerPoint(location: Location, body: BodyId) {
-  return body === "terra"
+  return body === "terra" || location.id.startsWith("settlement-")
     ? point(geographicAnchor(location.position))
     : home.clone();
 }
@@ -232,6 +234,22 @@ export class UniversalMap {
   private stationKey="";
   private managed?: ManagedCity;
   private selected = "";
+  private foundingMode=false;
+  private foundingPoint?:{body:BodyId;normal:T.Vector3};
+  beginFounding(){this.foundingMode=true;this.foundingPoint=undefined;this.dirty=true;}
+  cancelFounding(){this.foundingMode=false;this.foundingPoint=undefined;for(const view of this.scenes.values())view.revision="";this.dirty=true;}
+  private pickFounding(x:number,y:number){
+    const view=this.previousScene;
+    if(!view||this.context.object||!["terra","moon","mars","tide_garden","stone_ring"].includes(this.context.body)||!['region','planet'].includes(this.level))return;
+    const rect=this.canvas.getBoundingClientRect(),ray=new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(2*(x-rect.left)/rect.width-1,1-2*(y-rect.top)/rect.height),view.camera);
+    const hit=view.terrain?.hit(ray)?.normalize()??ray.ray.intersectSphere(new T.Sphere(new T.Vector3(),padRadius),new T.Vector3())?.normalize();
+    if(!hit)return;
+    this.foundingPoint={body:this.context.body,normal:hit};
+    const position:[number,number]=[0.5+Math.atan2(hit.x,hit.z)/0.65,0.5-Math.asin(clamp(hit.y,-1,1))/0.65];
+    view.revision="";this.dirty=true;
+    this.hooks.select({surface:position,body:this.context.body,terrain:true});
+  }
   private reports: Footprint[] = [];
   private reportKey = "";
   private loadingReports = false;
@@ -272,6 +290,9 @@ export class UniversalMap {
   private previousScene?: ViewScene;
   private pinching = false;
   private wheelAnchor?: { x: number; y: number };
+  private stationFocus?: StationFocus;
+  private stationEntryPending = false;
+  private stationMeshRevision = 0;
   private navSequence = 0;
   private readonly history: { level: MapScale; view: UniversalView }[] = [];
 
@@ -316,6 +337,7 @@ export class UniversalMap {
           unit((pointer.y - rect.top) / rect.height),
         ] : undefined,
       } : undefined,
+      stationFocus: this.context.body === "earth_orbit" && !this.context.object ? this.stationSelection() : undefined,
       focus: this.targetFocus.toArray() as [number, number, number],
       zoom: clamp(this.targetZoom, 0.25, 6),
     };
@@ -359,6 +381,8 @@ export class UniversalMap {
     this.canvas.dataset.level = scale;
     this.canvas.classList.remove("universal-leaving");
     this.context = { ...saved };
+    this.stationFocus = saved.stationFocus;
+    this.stationEntryPending = false;
     this.level = scale;
     this.targetZoom = clamp(saved.zoom, 0.25, 6);
     this.targetFocus = point(saved.focus).normalize();
@@ -415,6 +439,8 @@ export class UniversalMap {
     this.atlasPending.clear();
     this.campaign = undefined;
     this.stationKey="";
+    this.stationFocus = undefined;
+    this.stationEntryPending = false;
     this.managed = undefined;
     this.selected = "";
     for (const view of this.scenes.values()) {
@@ -442,7 +468,7 @@ export class UniversalMap {
       this.selected !== selected ||
       this.managed !== managed ||
       this.mapTime !== time;
-    const stationKey=JSON.stringify(campaign.station_exterior??null);
+    const stationKey=JSON.stringify(campaign.station_exterior);
     if(stationKey!==this.stationKey){
       this.stationKey=stationKey;
       for(const view of this.scenes.values()){
@@ -450,6 +476,7 @@ export class UniversalMap {
         if(!prior) continue;
         const replacement=orbitalStation(prior.scale.x,prior.position,campaign.station_exterior);
         replacement.quaternion.copy(prior.quaternion);
+        this.stationMeshRevision++;
         const parent=prior.parent??view.root;
         parent.remove(prior);
         dispose(prior);
@@ -527,6 +554,7 @@ export class UniversalMap {
 
   navigate(scale: MapScale, remember = true) {
     this.wheelAnchor = undefined;
+    this.stationEntryPending = false;
     this.autoEnter = false;
     this.lockedSite = "";
     if (scale === "city") {
@@ -556,6 +584,7 @@ export class UniversalMap {
       return;
     }
     this.context = previous.view;
+    this.stationFocus = previous.view.stationFocus;
     this.desiredSpaceOffset.set(0, 0, 0);
     this.requestAtlas(previous.view.sector);
     this.navigate(previous.level, false);
@@ -644,7 +673,7 @@ export class UniversalMap {
 
   // Borrow only the active terrain leaves while the map renderer is suspended.
   // The map retains ownership of all buffers and materials.
-  citySurroundings(id: string, size: number) {
+  citySurroundings(id: string, _size: number) {
     const site = this.campaign?.locations.find((l) => l.city === id);
     const terrain = this.previousScene?.terrain;
     if (
@@ -661,7 +690,7 @@ export class UniversalMap {
     if (this.focus.angleTo(normal) > 0.07) return;
     const { right, up } = basis(normal);
     const local = new T.Group();
-    const scale = siteWidth / (size * 50);
+    const scale = siteWidth / (32 * 50);
     const frame = new T.Matrix4()
       .makeBasis(right, normal, up.negate())
       .scale(new T.Vector3(scale, scale, scale));
@@ -730,7 +759,8 @@ export class UniversalMap {
     resolution: number,
   ) {
     if (id === "earth_orbit") {
-      view.station = orbitalStation(radius, center,this.campaign?.station_exterior);
+      view.station = orbitalStation(radius, center, this.campaign!.station_exterior);
+      this.stationMeshRevision++;
       view.root.add(view.station);
       return;
     }
@@ -829,7 +859,7 @@ export class UniversalMap {
     patch.quaternion.setFromRotationMatrix(
       new T.Matrix4().makeBasis(right, normal, up.clone().negate()),
     );
-    patch.scale.setScalar(siteWidth / (city.size * 50));
+    patch.scale.setScalar(siteWidth / (32 * 50));
     group.add(patch);
     this.models.populate(
       patch,
@@ -844,13 +874,13 @@ export class UniversalMap {
 
   private updateLocalLand(view: ViewScene, campaign: Campaign, body: BodyId) {
     const active = this.reports.find((r) => r.id === campaign.active);
-    const size = campaign.cities[0].size;
     view.nature ??= new Map();
     for (const location of campaign.locations) {
       if ((campaign.world_locations[location.id] ?? "terra") !== body) continue;
       const report = this.reports.find((r) => r.id === location.city);
       const preview = active?.previews?.[location.id];
       const city = campaign.cities.find((c) => c.id === location.city);
+      const size=city?.size??12;
       const seed = city?.seed ?? preview?.seed;
       if (seed === undefined) continue;
       let layer = view.nature.get(location.id);
@@ -862,7 +892,7 @@ export class UniversalMap {
         patch.quaternion.setFromRotationMatrix(
           new T.Matrix4().makeBasis(right, normal, up.negate()),
         );
-        patch.scale.setScalar(siteWidth / (size * 50));
+        patch.scale.setScalar(siteWidth / (32 * 50));
         layer = new NaturalLand(() => {
           this.dirty = true;
         });
@@ -967,7 +997,7 @@ export class UniversalMap {
           seed: campaign.cities.find((c) => c.id === l.city)?.seed,
           size:
             campaign.cities.find((c) => c.id === l.city)?.size ??
-            campaign.cities[0].size,
+            12,
           report: this.reports.find((r) => r.id === l.city),
         }));
       view.terrain?.updateSites(sites);
@@ -988,11 +1018,23 @@ export class UniversalMap {
     const palette = themePalette();
     const position = (location: Location) =>
       markerPoint(location, body).multiplyScalar(padRadius + 0.1);
+    const outline=(normal:T.Vector3,plots:number,color:number)=>{
+      const half=plots*25;
+      const corners=[[-half,-half],[half,-half],[half,half],[-half,half],[-half,-half]];
+      const points=corners.flatMap(([x,z],i)=>i===4?[]:Array.from({length:12},(_,step)=>{
+        const [nx,nz]=corners[i+1],t=step/12;
+        return surfacePoint(normal,plots,50+x+(nx-x)*t,50+z+(nz-z)*t).normalize().multiplyScalar(padRadius+0.08);
+      }));
+      points.push(points[0].clone());
+      view.overlay.add(new T.Line(new T.BufferGeometry().setFromPoints(points),new T.LineBasicMaterial({color,transparent:true,opacity:0.8})));
+    };
+    if(this.foundingPoint?.body===body){outline(this.foundingPoint.normal,128,0xffba55);outline(this.foundingPoint.normal,12,0x7fe9c8);}
     for (const location of places) {
       const p = position(location),
         city = campaign.cities.find(
           (candidate) => candidate.id === location.city,
         );
+      if(city){outline(markerPoint(location,body),128,0x6a8cab);outline(markerPoint(location,body),city.size,0x65cdbb);}
       const selected = this.selected === location.id;
       const pin = new T.Mesh(
         new T.OctahedronGeometry(selected ? 0.12 : 0.09),
@@ -1353,9 +1395,12 @@ export class UniversalMap {
       const availableAspect = (width - 2 * Math.abs(offset)) / height;
       const radius = view.station.geometry.boundingSphere!.radius;
       const distance = radius * 2.8 * Math.pow(7.5, zoom - 2) / Math.min(1, availableAspect);
-      camera.position.copy(this.focus).multiplyScalar(distance);
+      const center = view.station.geometry.boundingSphere!.center.clone();
+      const focus = this.stationSelection();
+      if (focus) center.lerp(new T.Vector3(focus.x * stationCellSize, focus.deck * stationDeckHeight, (focus.z + stationDeckOffset) * stationCellSize), 1 - smoothstep(zoom, 1.55, 2));
+      camera.position.copy(this.focus).multiplyScalar(distance).add(center);
       camera.up.copy(basis(this.focus).up);
-      camera.lookAt(0, 0, 0);
+      camera.lookAt(center);
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld();
       this.canvas.dataset.terrainTiles = "";
@@ -1426,7 +1471,7 @@ export class UniversalMap {
           !!this.reports.find((r) => r.id === city.id)?.surveyed,
         );
         const start = eye.length() * Math.tan(Math.PI / 9);
-        const end = (height * siteWidth) / (2 * unit * city.size * 50);
+        const end = (height * siteWidth) / (2 * unit * 32 * 50);
         const halfHeight = start * Math.pow(end / start, t);
         const depth = eye.length() * Math.pow(140 / eye.length(), t);
         eye
@@ -1753,6 +1798,8 @@ export class UniversalMap {
       (target.system !== undefined && target.system !== this.context.system) ||
       (target.sector !== undefined && target.sector !== this.context.sector);
     if (changed) {
+      this.stationEntryPending = false;
+      this.stationFocus = undefined;
       this.rememberView();
       this.landing = undefined;
       this.lockedSite = "";
@@ -1850,6 +1897,10 @@ export class UniversalMap {
       this.zoom = this.targetZoom;
     this.focus.lerp(this.targetFocus, 1 - Math.exp(-dt * 11)).normalize();
     this.spaceOffset.lerp(this.desiredSpaceOffset, 1 - Math.exp(-dt * 10));
+    if (this.stationEntryPending && this.zoom === 1.55 && this.context.body === "earth_orbit" && !this.context.object) {
+      this.stationEntryPending = false;
+      this.canvas.dispatchEvent(new CustomEvent<StationFocus | undefined>("stationdeck", {detail: this.stationSelection()}));
+    }
     const nearest = clamp(Math.round(this.zoom), 1, 6);
     const actual = mapLevels[nearest];
     this.canvas.dataset.renderedLevel = actual;
@@ -1890,7 +1941,17 @@ export class UniversalMap {
     if (source !== target) this.configure(target, high, high);
     const meteorChanged = this.sky.meteor.update(dt, animateSky, active.camera.aspect);
     const stationChanged = low <= 2 && !!source.station?.updateLights(now, this.reducedMotion.matches);
-    if(source.station){this.canvas.dataset.stationModules=String(this.campaign?.station_exterior?.moduleCount??34);this.canvas.dataset.stationDecks=String(this.campaign?.station_exterior?.levels.length??1);}
+    const station = source.station ?? target.station;
+    if (station) {
+      const exterior = this.campaign.station_exterior;
+      this.canvas.dataset.stationModules = String(exterior.moduleCount);
+      this.canvas.dataset.stationDecks = String(exterior.levels.length);
+      this.canvas.dataset.stationPreview = String(exterior.preview);
+      this.canvas.dataset.stationMeshRevision = String(this.stationMeshRevision);
+      this.canvas.dataset.stationDetail = station.userData.detail;
+      this.canvas.dataset.stationTriangles = String(station.geometry.index!.count / 3);
+      this.canvas.dataset.stationVisible = "1";
+    } else this.canvas.dataset.stationVisible = "0";
     const draw =
       moving || this.dirty || skyChanged || meteorChanged || stationChanged ||
       (this.previewing && low <= 2 && !this.reducedMotion.matches);
@@ -1984,7 +2045,7 @@ export class UniversalMap {
       .slerp(new T.Quaternion(), progress);
     if (level === 2)
       detail.planets[0]?.finish.approach(anchor, frame.quaternion, progress);
-    const localCenter = level === 2 ? new T.Vector3() : this.spaceOffset;
+    const localCenter = level === 2 ? (station && detail.station ? detail.station.geometry.boundingSphere!.center : new T.Vector3()) : this.spaceOffset;
     const start = local.position.distanceTo(localCenter) * scale;
     const end = camera.position.distanceTo(this.spaceOffset);
     const distance = start * Math.pow(end / start, progress);
@@ -2000,6 +2061,16 @@ export class UniversalMap {
       .add(center);
     camera.updateMatrixWorld();
     // Project labels and ray picks in child coordinates without mutating their data.
+    const childStation = station && detail.station;
+    const projectedStationPixels = childStation ?
+      childStation.geometry.boundingSphere!.radius * frame.scale.x * this.canvas.clientHeight /
+        (distance * Math.tan(T.MathUtils.degToRad(camera.fov / 2))) : Infinity;
+    const atlasDetail = !!childStation && projectedStationPixels < 115;
+    const detailedGeometry = childStation?.geometry;
+    if (childStation) {
+      this.canvas.dataset.stationDetail = atlasDetail ? "atlas" : "inspection";
+      this.canvas.dataset.stationTriangles = String((atlasDetail ? station!.geometry : childStation.geometry).index!.count / 3);
+    }
     const inverse = frame.quaternion.clone().invert();
     local.position
       .copy(camera.position)
@@ -2016,7 +2087,7 @@ export class UniversalMap {
       distance / end * smoothstep(t, 0.55, 0.92),
     );
     const hidden = parent.root.children.filter(
-      (o) => o.visible && level === 2 && (object ? o===object : o.userData.body === this.context.body),
+      (o) => o.visible && level === 2 && (object ? o===object : o === station || o.userData.body === this.context.body),
     );
     const content = detail.scene.children.filter(
       (o) => !(o instanceof T.Light || o instanceof T.Points),
@@ -2025,9 +2096,20 @@ export class UniversalMap {
     try {
       for (const object of hidden) object.visible = false;
       frame.add(...content);
+      // The atlas mesh and inspection mesh share the same local coordinates.
+      // Borrow only its geometry until the projected station is large enough.
+      if (atlasDetail && childStation && station) {
+        childStation.geometry = station.geometry;
+        for (const lamp of childStation.children) lamp.visible = false;
+      }
+      if (station && childStation) this.canvas.dataset.stationVisible = String(Number(station.visible) + Number(childStation.visible));
       this.sky.render(renderer, parent.scene, camera, this.zoom);
     } finally {
       glyphScale?.set(1, 1);
+      if (atlasDetail && childStation && detailedGeometry) {
+        childStation.geometry = detailedGeometry;
+        for (const lamp of childStation.children) lamp.visible = true;
+      }
       detail.scene.add(...content);
       parent.scene.remove(frame);
       for (const object of hidden) object.visible = true;
@@ -2035,10 +2117,13 @@ export class UniversalMap {
   }
 
   private zoomBy(amount: number) {
-    if (amount < 0 && this.context.body === "earth_orbit" && !this.context.object &&
-        this.targetZoom <= 1.55 && this.zoom < 1.7) {
-      this.canvas.dispatchEvent(new Event("stationdeck"));
-      return;
+    if (this.context.body === "earth_orbit" && !this.context.object) {
+      if (amount > 0) this.stationEntryPending = false;
+      else if (amount < 0 && this.targetZoom <= 1.55) {
+        this.stationEntryPending = true;
+        this.dirty = true;
+        return;
+      }
     }
     this.canvas.dataset.mapStable = "false";
     this.targetZoom = clamp(this.targetZoom + amount, this.context.object ? 2 : minimumZoom(this.context.body), 6);
@@ -2069,7 +2154,12 @@ export class UniversalMap {
     }
     const anchor = this.wheelAnchor;
     if (!anchor || Math.hypot(x - anchor.x, y - anchor.y) > 8) {
-      if (delta < 0) this.aim(x, y, element);
+      if (delta < 0) {
+        if (this.context.body === "earth_orbit" && this.zoom <= 2) {
+          if (this.zoom > 1.55 || !this.stationFocus) this.pickStationFocus(x, y);
+        }
+        else this.aim(x, y, element);
+      }
       this.wheelAnchor = { x, y };
     }
     if (!this.context.object && delta < 0 && !this.lockedSite && this.landing?.site === this.selected)
@@ -2108,6 +2198,48 @@ export class UniversalMap {
       }
     }
     return undefined;
+  }
+
+  // Work in the same deck coordinates used by the construction grid.
+  private pickStationFocus(x: number, y: number) {
+    const view = this.scenes.get("body:earth_orbit");
+    if (!view?.station || !this.campaign) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const ray = new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(2 * (x - rect.left) / rect.width - 1, 1 - 2 * (y - rect.top) / rect.height), view.camera);
+    const hit = ray.intersectObject(view.station, false)[0];
+    if (!hit) return;
+    const point = view.station.worldToLocal(hit.point.clone());
+    const levels = this.campaign.station_exterior.levels;
+    const deck = clamp(Math.round(point.y / stationDeckHeight), 0, levels.length - 1);
+    const u = point.x / stationCellSize, v = point.z / stationCellSize - stationDeckOffset;
+    const rectangles = [[-8,-8,16,16], ...levels[deck].passages, ...levels[deck].hulls.map(h => h.rect)];
+    if (rectangles.some(([a,b,w,h]) => u >= a && u <= a+w && v >= b && v <= b+h)) this.stationFocus = {deck, x: u, z: v};
+  }
+
+  stationSelection() {
+    const focus = this.stationFocus;
+    if (!focus) return;
+    const levels = this.campaign?.station_exterior.levels;
+    if (!levels?.length) return focus;
+    const deck = clamp(focus.deck, 0, levels.length - 1);
+    const rectangles = [[-8,-8,16,16], ...levels[deck].passages, ...levels[deck].hulls.map(h => h.rect)];
+    let best = Infinity, x = focus.x, z = focus.z;
+    for (const [a,b,w,h] of rectangles) {
+      const u = clamp(focus.x,a,a+w), v = clamp(focus.z,b,b+h);
+      const distance = Math.hypot(u-focus.x,v-focus.z);
+      if (distance < best) { best = distance; x = u; z = v; }
+    }
+    return { ...focus, deck, x, z };
+  }
+
+  returnStation(focus: StationFocus) {
+    if (this.context.body !== "earth_orbit" || this.context.object) return;
+    this.stationFocus = focus;
+    this.stationEntryPending = false;
+    this.wheelAnchor = undefined;
+    this.targetZoom = 1.55;
+    this.dirty = true;
   }
 
   private stationAt(x: number, y: number) {
@@ -2359,7 +2491,8 @@ export class UniversalMap {
         !this.drag.moved && !this.pinching && this.pointerMap.size===1 &&
         Math.hypot(event.clientX-this.drag.x,event.clientY-this.drag.y)<6){
         const star=this.starAt(event.clientX,event.clientY);
-        if(star)this.selectTarget(star.target,true);
+        if(this.foundingMode)this.pickFounding(event.clientX,event.clientY);
+        else if(star)this.selectTarget(star.target,true);
       }
       this.pointerMap.delete(event.pointerId);
       if (!this.pointerMap.size) {

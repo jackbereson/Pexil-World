@@ -476,6 +476,11 @@ fn sample(seed: u32, kind: u32, p: [f32; 3]) -> (u32, f32, u32) {
     (height | biome << 8 | variant << 16, relief, shore)
 }
 
+pub(crate) fn surface_sample(seed:u32,body:&str,direction:[f32;3])->Result<u32,String>{
+    let (kind,seed)=terrain_identity(seed,body)?;
+    Ok(sample(seed,kind,direction).0)
+}
+
 /// Dyadic coordinates keep shared vertices identical across parent/child tiles.
 /// A one-sample border supplies normals without a neighbor dependency.
 pub fn tile(seed: u32, body: &str, face: u8, depth: u8, x: u16, y: u16) -> Result<Value, String> {

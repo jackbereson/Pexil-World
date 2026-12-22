@@ -568,7 +568,9 @@ export type CityReturn = {
   v: number;
   pointer?: [number, number];
 };
+export type StationFocus = { deck: number; x: number; z: number; zoom?: number };
 export type UniversalView = {
+  stationFocus?: StationFocus;
   object?: string;
   cityReturn?: CityReturn;
   body: BodyId;
@@ -632,6 +634,13 @@ export function validUniversalView(value: unknown): value is UniversalView {
     )
       return false;
   }
+  const station = view.stationFocus;
+  if (station !== undefined && (
+    !station || view.body !== "earth_orbit" || view.object !== undefined ||
+    !Number.isInteger(station.deck) || station.deck < 0 || station.deck >= 3 ||
+    ![station.x, station.z].every(n => Number.isFinite(n) && Math.abs(n) <= 2048) ||
+    (station.zoom !== undefined && (!Number.isFinite(station.zoom) || station.zoom < 0.045 || station.zoom > 5))
+  )) return false;
   const route = view.cityReturn;
   if (route !== undefined) {
     const normalized = (n: number) => Number.isFinite(n) && n >= 0 && n <= 1;

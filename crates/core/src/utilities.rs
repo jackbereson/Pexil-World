@@ -107,6 +107,16 @@ impl Topology {
     fn source_node(&self, site: Option<usize>, roads: &[usize]) -> usize {
         site.map_or_else(|| roads.first().map_or(self.count / 2, |&id| self.edges[id][0]), |id| self.sites[id])
     }
+    pub(crate) fn commissioned_incident_roads(&self, city: &City, node: usize) -> Vec<usize> {
+        let legacy = crate::plan::segments(city.sites.len().isqrt());
+        self.edges.iter().enumerate().filter_map(|(id, edge)| {
+            let commissioned = if id < legacy { !city.greenfield || city.serviced.contains(&id) } else {
+                city.urban.streets.get(id - legacy).is_some_and(|street| street.commissioned)
+            };
+            (edge.contains(&node) && commissioned && !city.urban.closed.contains(&id)
+                && city.terrain.as_ref().is_none_or(|terrain| !terrain.closed.contains(&id))).then_some(id)
+        }).collect()
+    }
 }
 impl City {
     pub(crate) fn utility_topology(&self, size: usize) -> Topology {
@@ -630,6 +640,7 @@ impl City {
             self.treasury -= cost;
             self.economy.contractors += cost;
             self.economy.post(tick, "treasury", "waste operators", cost);
+            self.economy.cash_feedback.record(tick, facility.site, crate::cash_feedback::CashKind::Spent, cost);
         }
     }
     pub fn operate_utilities(&mut self, tick: u32, size: usize) {

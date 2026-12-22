@@ -208,6 +208,11 @@ pub struct Events {
 }
 
 impl Events {
+    pub(crate) fn resize_territory(&mut self,map:&crate::territory::ResizeMap){
+        for event in &mut self.records { for id in &mut event.sites {*id=map.site(*id);} }
+        self.manual_power=map.roads_set(&self.manual_power);
+        self.manual_water=map.roads_set(&self.manual_water);
+    }
     /// Current observed condition is also the weather input to the utility and
     /// wellbeing systems. Forecast records never affect simulation.
     pub fn weather(&self) -> Option<Kind> {

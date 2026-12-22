@@ -232,6 +232,28 @@ impl Services {
     }
 }
 impl City {
+    pub fn age_buildings(&mut self, tick: u32, seed: u32) {
+        const MILLENNIUM: u32 = 2 * crate::traffic::HALF_DAY as u32 * 365 * 1000;
+        if tick == 0 || !tick.is_multiple_of(MILLENNIUM) {
+            return;
+        }
+        // Normal aging is a rare, localized maintenance event. Do not age
+        // buildings already in need of repair, and use the city seed and
+        // calendar so a save restored before the milestone selects the same sites.
+        let mut candidates: Vec<_> = self.sites.iter().enumerate()
+            .filter(|(_, site)| site.kind >= 0 && site.condition >= 80)
+            .map(|(id, _)| id)
+            .collect();
+        candidates.sort_unstable_by_key(|&id| crate::world::seed_for(id as u32, seed ^ tick));
+        let count = usize::from(crate::management::profile_rules().wear.min(2)) + 1;
+        if !candidates.is_empty() {
+            for id in candidates.into_iter().take(count) {
+                self.sites[id].condition -= 25;
+            }
+            self.revision += 1;
+        }
+    }
+
     pub fn maintenance_coverage(
         &self,
         center: usize,

@@ -42,6 +42,7 @@ type Engine = {
   snapshot_ptr(length: number): number;
   snapshot_load(size: number, count: number): number;
   population_report(): number;
+  population_size(): number;
   event_alert_revision(): number;
   command_ptr(length: number): number;
   management_command(): number;

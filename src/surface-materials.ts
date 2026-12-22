@@ -51,7 +51,7 @@ export function roadFinishColor(tier: number) {
 }
 
 export function finishTier(stage?: string) {
-  return stage === "metropolis" ? 3 : stage === "city" ? 2 : stage === "town" ? 1 : 0;
+  return ["metropolis", "megacity", "capital"].includes(stage ?? "") ? 3 : stage === "city" ? 2 : stage === "town" ? 1 : 0;
 }
 
 export function streetscapeDemand(city: import("./management").ManagedCity) {

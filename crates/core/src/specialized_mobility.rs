@@ -96,6 +96,9 @@ pub struct RouteKey {
     pub peer: Option<usize>,
     pub nodes: [usize; 2],
 }
+impl RouteKey {
+    pub(crate) fn resize_territory(&mut self,map:&crate::territory::ResizeMap){self.site=map.site(self.site);map.site_opt(&mut self.peer);self.nodes=self.nodes.map(|id|map.node(id));}
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Route {
@@ -142,6 +145,15 @@ pub struct Mobility {
     pub charging: BTreeMap<usize, ChargeSession>,
     pub transfer_starts: BTreeMap<usize, (usize, u32)>,
     pub route_signature: u64,
+}
+impl Mobility {
+    pub(crate) fn resize_territory(&mut self,map:&crate::territory::ResizeMap){
+        for route in &mut self.routes{route.key.resize_territory(map);map.site_opt(&mut route.lighthouse);}
+        for ride in self.rides.values_mut(){ride.key.resize_territory(map);ride.origin=map.node(ride.origin);ride.destination=map.node(ride.destination);if let Some((a,b))=&mut ride.transfer{*a=map.node(*a);*b=map.node(*b);}}
+        for charge in self.charging.values_mut(){charge.station=map.site(charge.station);charge.node=map.node(charge.node);charge.goal=map.node(charge.goal);}
+        for (node,_) in self.transfer_starts.values_mut(){*node=map.node(*node);}
+        self.route_signature=0;
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

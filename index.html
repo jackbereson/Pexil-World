@@ -312,7 +312,7 @@
         <output id="calendar" class="hud-status" title="Calendar"><img class="ui-icon" src="/ui-icons/calendar.png" alt="" width="24" height="24" /><span class="hud-date"><span class="hud-accessible">Year </span><span id="calendarYear">1</span> · <span class="hud-accessible">Day </span><span id="calendarDay">1</span></span></output>
         <output id="clockTime" class="hud-status" title="Simulation time"><img class="ui-icon" src="/ui-icons/clock.png" alt="" width="24" height="24" /><span id="clockTimeValue">00:00</span></output>
         <output id="cityResidents" class="hud-status" title="Residents"><img class="ui-icon" src="/ui-icons/staff.png" alt="" width="24" height="24" /><span id="cityResidentsValue">0</span><span class="hud-accessible"> residents</span></output>
-        <output id="cityTreasury" class="hud-status" title="Treasury"><img class="ui-icon" src="/ui-icons/treasury.png" alt="" width="24" height="24" /><span id="cityTreasuryText">0</span><span class="hud-accessible"> credits</span></output>
+        <button id="cityTreasury" type="button" class="hud-status" title="Open city treasury" aria-controls="treasuryPanel" aria-expanded="false"><img class="ui-icon" src="/ui-icons/treasury.png" alt="" width="24" height="24" /><span id="cityTreasuryText">0</span><span class="hud-accessible"> credits available · City treasury</span></button>
       </div>
       <button id="planPause" aria-label="Change simulation speed" data-rate="1">
         <img
@@ -655,6 +655,17 @@
         </select></label>
         <label>Browse planets<select id="browsePlanet" data-native-select></select></label>
       </details>
+      <section id="freeFounding" hidden>
+        <h3>New city territory</h3>
+        <button id="chooseCitySite" class="primary">Choose a surface location</button>
+        <div id="freeFoundingFields" hidden>
+          <p id="foundingSiteStatus" role="status">Click an unclaimed point on the planet.</p>
+          <label>Settlement name<input id="freeCityName" maxlength="100" value="New settlement" /></label>
+          <label>Founding funds<input type="number" id="freeCityBudget" min="100000" max="10000000000" step="10000" value="250000" /></label>
+          <button id="confirmCitySite" class="primary" disabled>Found settlement · 12 × 12</button>
+          <button id="cancelCitySite" class="secondary-action">Cancel selection</button>
+        </div>
+      </section>
       <div id="localActions">
       <p id="campaignOverview"></p>
       <label>Location<select id="regionLocation"></select></label>
@@ -784,6 +795,9 @@
         <div id="layoutAlternatives" hidden></div>
         <div id="proposalNumbers" class="metrics"></div>
         <div id="proposalBlockers"></div>
+        <p id="proposalFunding"></p>
+        <button id="useAvailableBudget" hidden>Review with available funds</button>
+        <button id="refreshProposal" hidden>Refresh assessment</button>
         <div id="masterPlanActions" hidden>
           <label
             ><input id="reserveFutureLand" type="checkbox" /> Reserve future
@@ -798,6 +812,12 @@
         <details id="reviewProjectDetails"><summary>Construction details</summary><p id="proposalNotes" hidden></p><ol id="proposalProjects"></ol></details>
       </section>
       <section id="cityOverview" hidden>
+        <div id="territoryPanel" class="city-needs">
+          <h3>City territory</h3>
+          <p id="territoryStatus"></p>
+          <button id="territoryExpand" class="secondary-action" disabled>Expand territory</button>
+          <button id="territoryCancel" class="secondary-action" hidden>Cancel reservation</button>
+        </div>
         <h3>Quick build</h3>
         <div id="quickBuild" class="quick-build-grid" aria-label="Quick construction">
           <button data-quick-family="residential"><img src="/ui-icons/home.png" alt="" />Homes</button>
@@ -1765,8 +1785,8 @@
             type="range"
             min="1"
             max="2000000"
-            value="150000"
-          /><small class="field-help">Maximum amount to commit</small></label
+            value="2000000"
+          /><small class="field-help">Defaults to available funds. Only the approved cost is committed.</small></label
         >
         <button id="assessDirective" class="primary">
           Review cost & construction →

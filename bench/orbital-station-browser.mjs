@@ -68,6 +68,32 @@ try {
     "ORBITAL STATION",
   );
   assert(await page.isDisabled("#regionScale"));
+  const stationData = () => page.locator("#regionalCanvas").evaluate(canvas => ({...canvas.dataset}));
+  const checkExterior = async (modules, decks, preview) => {
+    const data = await stationData();
+    assert.equal(data.stationVisible,"1");
+    assert.equal(data.stationModules,String(modules));
+    assert.equal(data.stationDecks,String(decks));
+    assert.equal(data.stationPreview,String(preview));
+    assert(Number(data.stationTriangles)>0);
+    assert(Number(data.stationTriangles)<(data.stationDetail==="atlas"?3000:150000));
+    return data;
+  };
+  await checkExterior(34,1,true);
+  // Move through the atlas and the fractional handoff before launching.
+  await page.click('#universalNavigation [data-map-level="system"]');
+  await ready("system", "earth_orbit", "3.000");
+  await checkExterior(34,1,true);
+  await page.locator('#universalLabels [data-map-target="earth_orbit"]').hover();
+  await page.mouse.wheel(0,-105);
+  await ready("system","earth_orbit","2.750");
+  await checkExterior(34,1,true);
+  await page.mouse.wheel(0,-210);
+  await ready("planet","earth_orbit","2.250");
+  await checkExterior(34,1,true);
+  await page.mouse.wheel(0,-105);
+  await ready("planet","earth_orbit","2.000");
+  await checkExterior(34,1,true);
   assert(await page.locator("#spaceProgram").isVisible());
   const capture = process.env.STATION_CAPTURE;
   if (capture) {
@@ -387,6 +413,24 @@ try {
     () => document.querySelector("#planPause").dataset.rate === "0",
   );
   const pausedCalendar = await page.locator("#calendar").textContent();
+  // Exit the upper deck by wheel, then return to the same deck and local camera.
+  await page.selectOption("#deckLevel","1");
+  await page.waitForSelector('#stationDeck[data-deck="1"]');
+  await page.click("#centerDeck");
+  await page.mouse.move(720,490);
+  await page.mouse.wheel(0,-540);
+  await deckReady();
+  if (capture) await page.screenshot({path:`${capture}/upper-zoom.png`});
+  await page.click("#centerDeck");
+  await page.mouse.move(720,490);
+  await page.mouse.wheel(0,500);
+  await page.waitForSelector("#stationDeck",{state:"hidden"});
+  await ready("planet","earth_orbit","1.550");
+  await checkExterior(41,2,false);
+  await page.mouse.wheel(0,-180);
+  await page.waitForSelector('#stationDeck[data-deck="1"][open]');
+  await deckReady();
+  assert.equal(await page.getAttribute("#stationDeck","data-deck"),"1");
   await page.click("#leaveDeck");
   await page.click('#universalNavigation [data-map-level="planet"]');
   await ready("planet", "earth_orbit", "2.000");
@@ -399,8 +443,20 @@ try {
   await page.mouse.move(600, 450);
   await page.mouse.wheel(0, 210);
   await ready("system", "earth_orbit", "2.500");
-  await page.mouse.wheel(0, -210);
-  await ready("planet", "earth_orbit", "2.000");
+  await checkExterior(41,2,false);
+  const warmed = (await stationData()).stationMeshRevision;
+  if (capture) await page.screenshot({path:`${capture}/transition-250.png`});
+  await page.mouse.wheel(0,105);
+  await ready("system","earth_orbit","2.750");
+  assert.equal((await checkExterior(41,2,false)).stationDetail,"atlas");
+  if (capture) await page.screenshot({path:`${capture}/transition-275.png`});
+  await page.mouse.wheel(0,-210);
+  await ready("planet","earth_orbit","2.250");
+  assert.equal((await checkExterior(41,2,false)).stationDetail,"inspection");
+  if (capture) await page.screenshot({path:`${capture}/transition-225.png`});
+  await page.mouse.wheel(0,-105);
+  await ready("planet","earth_orbit","2.000");
+  assert.equal((await stationData()).stationMeshRevision,warmed);
   await page.click('#universalNavigation [data-map-level="system"]');
   await ready("system", "earth_orbit", "3.000");
   await page
@@ -443,7 +499,54 @@ try {
   await page.mouse.wheel(0, -210);
   await page.mouse.wheel(0, -210);
   await ready("planet", "earth_orbit", "2.000");
+  await page.mouse.move(850,480);
+  await page.mouse.wheel(0,-420);
+  await ready("planet","earth_orbit","1.550");
+  await page.mouse.wheel(0,-180);
+  await page.waitForSelector("#stationDeck[open]");
+  await deckReady();
+  await page.click("#centerDeck");
+  await page.mouse.move(720,490);
+  await page.mouse.wheel(0,500);
+  await page.waitForSelector("#stationDeck",{state:"hidden"});
+  await ready("planet","earth_orbit","1.550");
+  await page.mouse.wheel(0,189);
+  await ready("planet","earth_orbit","2.000");
+  await page.mouse.wheel(0,420);
+  await ready("system","earth_orbit","2.650");
+  await checkExterior(41,2,false);
   assert.equal(await page.locator("#calendar").textContent(), pausedCalendar);
+  // Repeat at a smaller desktop view and save a return point on the upper deck.
+  await page.setViewportSize({width:1024,height:768});
+  await page.click('#universalNavigation [data-map-level="planet"]');
+  await ready("planet","earth_orbit","2.000");
+  await page.mouse.move(650,380);
+  await page.mouse.wheel(0,-420);
+  await ready("planet","earth_orbit","1.550");
+  await page.mouse.wheel(0,-180);
+  await page.waitForSelector('#stationDeck[open][data-phase="active"]');
+  await page.selectOption("#deckLevel","1");
+  await page.waitForSelector('#stationDeck[data-deck="1"]');
+  await page.click("#centerDeck");
+  await page.mouse.move(512,384);
+  await page.mouse.wheel(0,-500);
+  await deckReady();
+  if(capture) await page.screenshot({path:`${capture}/small-deck-detail.png`});
+  await page.click("#leaveDeck");
+  await ready("planet","earth_orbit","1.550");
+  const savedTime = await page.locator("#autosaveTime").getAttribute("datetime");
+  await page.waitForFunction(previous=>{
+    const time=document.querySelector("#autosaveTime").getAttribute("datetime");
+    return time && time!==previous && document.querySelector("#autosaveStatus").dataset.state==="saved";
+  },savedTime);
+  await page.reload();
+  await ready("planet","earth_orbit","1.550");
+  await checkExterior(41,2,false);
+  await page.click("#mapDrill");
+  await page.waitForSelector('#stationDeck[open][data-phase="active"][data-deck="1"]');
+  await deckReady();
+  await page.click("#leaveDeck");
+  await ready("planet","earth_orbit","1.550");
   assert.deepEqual(errors, []);
   console.log(
     "PASS orbital station: browse, close-up, rotation, wheel reversal, label inspection and orbital controls",

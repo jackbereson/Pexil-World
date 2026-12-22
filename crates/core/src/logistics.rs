@@ -5,8 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const FREIGHT_BASE: usize = 100_000;
+pub fn freight_vehicle(index: usize) -> usize { FREIGHT_BASE + 3 * index }
 pub const MATERIAL_PRICE: u64 = 10;
-pub const GOODS_PRICE: u64 = 5;
+// At full attendance a workshop makes twenty goods per worker-day, with a
+// 120-credit wage. Goods made from ten-credit recovered material need a
+// wholesale price above sixteen credits to cover that real production cost.
+pub const GOODS_PRICE: u64 = 18;
+pub const GOODS_RETAIL_PRICE: u64 = 40;
 pub const RAW_PRICE: u64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,8 +110,35 @@ impl Logistics {
     }
     fn reserve(&mut self, mut shipment: Shipment) {
         self.active_shipments.insert(self.shipments.len());
-        shipment.id = FREIGHT_BASE + self.shipments.len() * 3;
+        shipment.id = self.shipments.last().map_or(FREIGHT_BASE, |previous| previous.id + 3);
         self.shipments.push(shipment);
+    }
+    fn shipment_index(&self, id: usize) -> Option<usize> {
+        self.shipments.binary_search_by_key(&id, |shipment| shipment.id).ok()
+    }
+    /// Keep every in-flight or reserved shipment and the most recent completed
+    /// history. The stored IDs stay strictly increasing across save and reload.
+    pub(crate) fn prune_retired_shipments(&mut self) -> Option<Vec<(usize, usize)>> {
+        const RECENT: usize = 4096;
+        if self.shipments.len() <= RECENT * 2 { return None; }
+        let keep_from = self.shipments.len() - RECENT;
+        let mut index = 0;
+        let mut kept = 0;
+        let mut moving = vec![];
+        self.shipments.retain(|shipment| {
+            let keep = index >= keep_from || Self::active(shipment);
+            if keep {
+                if shipment.state == CargoState::InTransit {
+                    moving.push((freight_vehicle(index), freight_vehicle(kept)));
+                }
+                kept += 1;
+            }
+            index += 1;
+            keep
+        });
+        self.active_shipments = self.shipments.iter().enumerate()
+            .filter_map(|(id, shipment)| Self::active(shipment).then_some(id)).collect();
+        Some(moving)
     }
     fn active(shipment: &Shipment) -> bool {
         !matches!(
@@ -191,7 +223,63 @@ impl City {
         }
     }
 
+    /// Reinvest actual private income in operating employers. Landlords, retailers
+    /// and contractors otherwise accumulate all circulating cash indefinitely.
+    /// Payroll reserves are funded by those balances first. When private
+    /// liquidity is exhausted, the city can invest uncommitted funds while
+    /// retaining a month of operating expenses and an emergency reserve.
+    pub fn reinvest_private_income(&mut self, tick: u32, attendance: &BTreeMap<usize, u64>) {
+        const OPERATING_RESERVE: u64 = 100_000;
+        let needs: Vec<_> = self.logistics.businesses.values()
+            .filter(|business| self.utilities.coverage[business.site].supplied())
+            .filter_map(|business| {
+                let worked = attendance.get(&business.site).copied().unwrap_or(0);
+                let payroll = worked * 120 / crate::traffic::HALF_DAY as u64;
+                let target = (payroll * 7).max(6000);
+                let amount = target.saturating_sub(business.balance);
+                (amount > 0).then_some((business.site, amount))
+            })
+            .collect();
+        let target = OPERATING_RESERVE + needs.iter().map(|&(_, amount)| amount).sum::<u64>();
+        let mut needed = target.saturating_sub(self.economy.employers);
+        for (source, balance) in [
+            ("landlords", self.economy.landlords),
+            ("retail", self.economy.shops),
+            ("contractors", self.economy.contractors),
+        ] {
+            let amount = balance.min(needed).min(balance.div_ceil(10));
+            if amount == 0 { continue; }
+            match source {
+                "landlords" => self.economy.landlords -= amount,
+                "retail" => self.economy.shops -= amount,
+                _ => self.economy.contractors -= amount,
+            }
+            self.economy.employers += amount;
+            needed -= amount;
+            self.economy.post(tick, source, "employers/investment", amount);
+        }
+        if needed > 0 && !needs.is_empty() && self.strategy.history.len() >= 30 {
+            let operating_reserve = self.strategy.history.iter().rev().take(30)
+                .map(|day| day.expenses).sum::<u64>().max(OPERATING_RESERVE);
+            let available = self.treasury.saturating_sub(self.committed).saturating_sub(operating_reserve);
+            let investment = needed.min(available);
+            self.treasury -= investment;
+            self.economy.employers += investment;
+            self.economy.post(tick, "treasury", "employers/working capital", investment);
+        }
+        for (site, deficit) in needs {
+            let amount = deficit.min(self.economy.employers.saturating_sub(OPERATING_RESERVE));
+            if amount == 0 { break; }
+            self.economy.employers -= amount;
+            self.logistics.businesses.get_mut(&site).unwrap().balance += amount;
+            self.economy.post(tick, "employers", &format!("business/{site}/working capital"), amount);
+        }
+    }
+
     pub fn produce(&mut self, attendance: &BTreeMap<usize, u64>) {
+        let material_needed = self.plans.iter().flat_map(|plan| &plan.projects)
+            .filter(|project| matches!(project.status, Status::Queued | Status::Blocked))
+            .map(|project| project.material_needed()).sum::<u64>();
         let construction_demand = self
             .plans
             .iter()
@@ -231,9 +319,8 @@ impl City {
             } else {
                 factory_attendance
             };
-            let quantity =
-                (factory_attendance / 90 * u64::from(self.sites[business.site].condition) / 100)
-                    .min(business.raw / 2);
+            let throughput = factory_attendance / 90 * u64::from(self.sites[business.site].condition) / 100;
+            let quantity = throughput.min(business.raw / 2);
             business.raw -= quantity * 2;
             self.logistics.raw_consumed += quantity * 2;
             self.logistics.material_produced += quantity;
@@ -241,6 +328,16 @@ impl City {
             business.material += quantity;
             business.goods += quantity;
             business.produced += quantity;
+            if self.logistics.raw == 0 && business.raw < 2 && material_needed == 0 {
+                // Recycled construction material can be processed into consumer
+                // goods after virgin inputs are exhausted. Consume real stock.
+                let recovered = (throughput - quantity).min(business.material);
+                business.material -= recovered;
+                self.logistics.material_consumed += recovered;
+                self.logistics.goods_produced += recovered;
+                business.goods += recovered;
+                business.produced += recovered;
+            }
         }
         self.economy.construction_slots = 4 + local_crews;
     }
@@ -464,6 +561,7 @@ impl City {
 
         // Markets purchase consumer goods, warehouses buy material, and
         // workshops order raw input from a finite external stock.
+        let can_use_recycled = self.logistics.raw == 0 && self.construction_shortfall() == 0;
         let mut customers: Vec<_> = self
             .logistics
             .businesses
@@ -475,6 +573,12 @@ impl City {
                     BusinessKind::Warehouse => {
                         (Commodity::Material, b.material, 80, MATERIAL_PRICE)
                     }
+                    BusinessKind::Workshop if can_use_recycled && b.raw < 2 &&
+                        !self.specializations.facilities.get(&b.site).is_some_and(|f| crate::specialized::production_spec(&f.operation).is_some()) => {
+                            // A one-day input buffer follows actual staffed throughput.
+                            let target = u64::from(b.workers).saturating_mul(20).clamp(128, 2048);
+                            (Commodity::Material, b.material, target, MATERIAL_PRICE)
+                        },
                     BusinessKind::Workshop => (Commodity::Raw, b.raw, 2048, RAW_PRICE),
                 };
                 (b.site, commodity, b.balance, stock, target, price)
@@ -557,6 +661,7 @@ impl City {
             self.logistics.escrow += payment;
             self.economy
                 .post(tick, &format!("business/{buyer}"), "cargo escrow", payment);
+            self.economy.cash_feedback.record(tick, buyer, crate::cash_feedback::CashKind::Spent, payment);
             self.logistics.reserve(Shipment {
                 id: 0,
                 commodity,
@@ -580,34 +685,36 @@ impl City {
         if self.utilities.waste.facilities.is_empty() {
             return;
         }
-        for site in 0..self.utilities.waste.stored.len() {
-            let amount = self.utilities.waste.stored[site];
-            if amount == 0 {
-                continue;
+        let mut incoming = BTreeMap::<usize, u64>::new();
+        for &index in &self.logistics.active_shipments {
+            let shipment = &self.logistics.shipments[index];
+            if let Some(site) = shipment.waste_site {
+                *incoming.entry(site).or_default() += shipment.quantity;
             }
-            let facilities = &self.utilities.waste.facilities;
-            let facility = facilities
-                .values()
-                .filter_map(|f| {
-                    let incoming: u64 = self
-                        .logistics
-                        .active_shipments
-                        .iter()
-                        .map(|&id| &self.logistics.shipments[id])
-                        .filter(|s| s.waste_site == Some(f.site))
-                        .map(|s| s.quantity)
-                        .sum();
-                    let spare = (u64::from(f.capacity) * 2).saturating_sub(f.stock + incoming);
-                    (spare > 0).then_some((f.site, spare))
-                })
+        }
+        let mut spare: Vec<_> = self.utilities.waste.facilities.values()
+            .filter(|facility| self.utilities.coverage[facility.site].supplied())
+            .map(|facility| (facility.site, (u64::from(facility.capacity) * 2)
+                .saturating_sub(facility.stock + incoming.get(&facility.site).copied().unwrap_or(0))))
+            .collect();
+        let mut origins: Vec<_> = self.utilities.waste.stored.iter().enumerate()
+            .filter_map(|(site, &amount)| (amount >= 48).then_some((std::cmp::Reverse(amount), site)))
+            .collect();
+        origins.sort_unstable();
+        for (_, site) in origins {
+            let amount = self.utilities.waste.stored[site];
+            let facility = spare.iter_mut()
+                .filter(|(destination, capacity)| *capacity >= 48 ||
+                    (*capacity > 0 && self.urban.site_node(*destination, size) == self.urban.site_node(site, size)))
                 .min_by_key(|(destination, _)| {
                     (site / size).abs_diff(*destination / size)
                         + (site % size).abs_diff(*destination % size)
                 });
-            let Some((destination, spare)) = facility else {
-                break;
+            let Some((destination, capacity)) = facility else {
+                continue;
             };
-            let quantity = amount.min(spare).min(64);
+            let quantity = amount.min(*capacity).min(64);
+            *capacity -= quantity;
             self.utilities.waste.stored[site] -= quantity;
             self.logistics.reserve(Shipment {
                 id: 0,
@@ -617,8 +724,8 @@ impl City {
                 buyer: None,
                 project: None,
                 origin: self.urban.site_node(site, size),
-                destination: self.urban.site_node(destination, size),
-                waste_site: Some(destination),
+                destination: self.urban.site_node(*destination, size),
+                waste_site: Some(*destination),
                 state: CargoState::Reserved,
                 payment: 0,
                 created: tick,
@@ -628,9 +735,10 @@ impl City {
         }
     }
     pub fn receive_cargo(&mut self, id: usize, tick: u32) {
-        let Some(ship) = self.logistics.shipments.get_mut((id - FREIGHT_BASE) / 3) else {
+        let Some(index) = self.logistics.shipment_index(id) else {
             return;
         };
+        let ship = &mut self.logistics.shipments[index];
         if !matches!(ship.state, CargoState::Reserved | CargoState::InTransit) {
             return;
         }
@@ -642,12 +750,13 @@ impl City {
             ship.delivered = Some(tick);
             self.logistics
                 .active_shipments
-                .remove(&((id - FREIGHT_BASE) / 3));
+                .remove(&index);
             self.logistics.delivered_shipments += 1;
             self.revision += 1;
             return;
         }
         let amount = ship.payment;
+        let mut repair_material = false;
         let from = if let Some(project) = ship.project {
             let target = self
                 .plans
@@ -657,6 +766,10 @@ impl City {
                 .unwrap();
             target.material_delivered += ship.quantity;
             target.material_paid += amount;
+            if let Some(site) = target.site {
+                self.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Spent, amount);
+            }
+            repair_material = matches!(target.work, crate::management::Work::Repair | crate::management::Work::Recovery);
             if target.private_payer.is_some() {
                 self.logistics.private_escrow -= amount;
                 self.logistics.private_spent += amount;
@@ -684,17 +797,19 @@ impl City {
             let business = self.logistics.businesses.get_mut(&seller).unwrap();
             business.balance += amount;
             business.sold += ship.quantity;
+            self.economy.cash_feedback.record(tick, seller, crate::cash_feedback::CashKind::Received, amount);
             format!("business/{seller}")
         } else {
             self.logistics.external_cash += amount;
             "external suppliers".into()
         };
+        let to = if repair_material { format!("{to}/repair materials") } else { to };
         self.economy.post(tick, from, &to, amount);
         ship.state = CargoState::Delivered;
         ship.delivered = Some(tick);
         self.logistics
             .active_shipments
-            .remove(&((id - FREIGHT_BASE) / 3));
+            .remove(&index);
         self.logistics.delivered_shipments += 1;
         self.revision += 1;
     }

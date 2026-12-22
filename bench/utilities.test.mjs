@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { residents } from "../src/residents.ts";
 import { areaLots, rectangle } from "../src/planning.ts";
+import { beforeMillennium } from "./condition-fixtures.mjs";
 
 const view = [44, 44, 900, 900];
 function directive(area, family, target, extra = {}) {
@@ -204,7 +205,7 @@ test("M4: independent network extension, branch interruption stops local product
 });
 
 test("M4: waste is collected by actual trucks, treated, recycled, and maintenance repairs buildings", () => {
-  const { run, west, census } = setup();
+  let { run, west, census } = setup();
   approve(run, directive(west, "residential", 48, { starter_jobs: 32 }));
   advance(run, 10);
   let city = run.command({ command: "state" });
@@ -232,10 +233,20 @@ test("M4: waste is collected by actual trucks, treated, recycled, and maintenanc
     stored + pending + facility + city.utilities.waste.disposed,
     city.utilities.waste.generated,
   );
+  run = beforeMillennium(run, census, view);
+  run.advance(view, false, 1);
+  city = run.command({ command: "state" });
   const { plan } = approve(run, directive(west, "repair", 1));
   const site = plan.projects[0].site;
   const before = city.sites[site].condition;
-  advance(run, 3);
+  const reserved = run.command({ command: "building_cashflows", sites: [site] }).effects[0];
+  assert.equal(reserved.reserved, plan.projects[0].cost);
+  let repairSpent = 0;
+  for (let day = 0; day < 3; day++) {
+    advance(run, 1);
+    repairSpent += run.command({ command: "building_cashflows", sites: [site] }).effects[0]?.spent ?? 0;
+  }
+  assert(repairSpent >= plan.projects[0].cost);
   city = run.command({ command: "state" });
   assert(city.sites[site].condition > before);
   const nextRepair = run.command({
@@ -262,7 +273,7 @@ test("building damage preference restores condition and stops future wear", () =
   const kinds = new Int8Array(size * size).fill(-1);
   for (const id of areaLots(area, size).slice(0, 10)) kinds[id] = 12;
   const census = { size, count: 0, seed: 1842, kinds };
-  const run = residents(census);
+  let run = residents(census);
   run.command({
     command: "initialize",
     id: "damage-preference",
@@ -270,7 +281,8 @@ test("building damage preference restores condition and stops future wear", () =
     levels: Array(size * size).fill(1),
     locks: Array(size * size).fill(false),
   });
-  advance(run, 24);
+  run = beforeMillennium(run, census, view);
+  run.advance(view, false, 1);
   let city = run.command({ command: "state" });
   assert(city.sites.some((site) => site.kind >= 0 && site.condition < 80));
   const { plan } = approve(run, directive(area, "repair", 10));
@@ -288,13 +300,18 @@ test("building damage preference restores condition and stops future wear", () =
   assert(restored.command({ command: "state" }).sites.every((site) => site.kind < 0 || site.condition === 100));
   restored.setBuildingDamage(true);
   advance(restored, 2);
-  assert(restored.command({ command: "state" }).sites.some((site) => site.kind >= 0 && site.condition < 100));
+  assert(restored.command({ command: "state" }).sites.every((site) => site.kind < 0 || site.condition === 100));
+  const next = beforeMillennium(restored, census, view, 2);
+  next.advance(view, false, 1);
+  assert(next.command({ command: "state" }).sites.some((site) => site.kind >= 0 && site.condition < 80));
 });
 
 test("staffed maintenance center repairs worn homes on connected streets and survives replay", () => {
-  const { run, census, west } = setup();
+  let { run, census, west } = setup();
   approve(run, directive(west, "residential", 48, { starter_jobs: 32 }));
   advance(run, 25);
+  run = beforeMillennium(run, census, view);
+  run.advance(view, false, 1);
   const before = run.command({ command: "state" });
   assert(before.sites.some((site) => site.kind === 0 && site.condition < 90));
   const { plan } = approve(run, directive(west, "service", 12, {

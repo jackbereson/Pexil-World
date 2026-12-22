@@ -23,19 +23,20 @@ export function residents(
   )
     throw new RangeError("Invalid census");
   const engine = createEngine();
+  let mapSize = size;
   const ptr = engine.kinds_ptr(size);
   new Int8Array(engine.memory.buffer, ptr, kinds.length).set(kinds);
-  const segments = size * (size / 2 - 1);
   function applyRoads(roads: number[]) {
+    const segments = mapSize * (mapSize / 2 - 1);
     if (!roads.length) roads = Array(segments).fill(0);
     if (
       roads.length !== segments ||
       !roads.every((m) => Number.isInteger(m) && m >= 0 && m <= 5)
     )
       throw Error("Invalid roads");
-    const address = engine.plan_ptr(size);
+    const address = engine.plan_ptr(mapSize);
     new Uint8Array(engine.memory.buffer, address, segments).set(roads);
-    if (!engine.check_plan(size, true)) throw Error("Disconnected streets");
+    if (!engine.check_plan(mapSize, true)) throw Error("Disconnected streets");
   }
   if (snapshot) {
     if (!snapshot.length || snapshot.length > 128 * 1024 * 1024)
@@ -50,6 +51,8 @@ export function residents(
     if (roads?.length) applyRoads(roads);
   }
   function sample(view: View, heat: boolean, advance: boolean) {
+    mapSize = engine.population_size();
+    const segments = mapSize * (mapSize / 2 - 1);
     const report = advance
       ? engine.tick_population(...view)
       : engine.population_report();
@@ -115,7 +118,7 @@ export function residents(
     const crossings = new Uint8Array(
       engine.memory.buffer,
       engine.crossings_ptr(),
-      (size * size) / 4,
+      (mapSize * mapSize) / 4,
     ).slice();
     const people = new Float32Array(
       engine.memory.buffer,
@@ -219,6 +222,7 @@ export function residents(
         return sample(view, false, false);
       },
       motionLayout: () => engine.motion_layout(),
+      size: () => engine.population_size(),
       motionSnapshot: () => {
         const length = engine.motion_snapshot_save();
         const address = engine.snapshot_ptr(length);
@@ -239,11 +243,12 @@ export function residents(
           ),
         );
         if (result.error) throw Error(result.error);
+        mapSize = engine.population_size();
         return result.value;
       },
       applyLots: (kinds: Int8Array) => {
-        if (kinds.length !== size * size) throw Error("Invalid lot update");
-        const address = engine.kinds_ptr(size);
+        if (kinds.length !== mapSize * mapSize) throw Error("Invalid lot update");
+        const address = engine.kinds_ptr(mapSize);
         new Int8Array(engine.memory.buffer, address, kinds.length).set(kinds);
         if (!engine.apply_lots()) throw Error("Invalid lot update");
       },
@@ -257,7 +262,7 @@ export function residents(
         return new Uint32Array(
           engine.memory.buffer,
           address,
-          size * size * 2,
+          mapSize * mapSize * 2,
         ).slice();
       },
     },

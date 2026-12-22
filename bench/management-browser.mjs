@@ -33,21 +33,23 @@ try {
     assert.equal(await startingBudget.inputValue(), "10000000000");
     await startingBudget.press("Home");
     assert.equal(await startingBudget.inputValue(), "100000");
-    await startingBudget.fill("500000");
+    const funds = size === 32 ? 2_000_000_000 : 500_000;
+    await startingBudget.fill(String(funds));
     await page.fill("#settlementName", "Neon Bay");
     await page.click("#foundSettlement");
     await page.waitForSelector("#directiveForm");
     const budget = page.locator("#directiveBudget");
-    assert.equal(await budget.getAttribute("max"), "500000");
+    assert.equal(await budget.getAttribute("max"), String(funds));
+    assert.equal(await budget.inputValue(), String(funds));
     await budget.press("End");
-    assert.equal(await budget.inputValue(), "500000");
+    assert.equal(await budget.inputValue(), String(funds));
     await budget.press("ArrowRight");
-    assert.equal(await budget.inputValue(), "500000");
-    await budget.fill("150000");
-    await page.fill("#directiveTarget", "48");
+    assert.equal(await budget.inputValue(), String(funds));
+    await page.fill("#directiveTarget", size === 32 ? "360" : "48");
     await page.click("#assessDirective");
     await page.waitForSelector("#proposalReview");
     assert.equal(await page.locator("#approveProposal").isEnabled(), true);
+    if (size === 32) assert.match(await page.locator("#proposalNumbers").textContent(), /205,240/);
     await page.screenshot({ path: `bench/m1-proposal-${size}.png` });
     await page.click("#reviseProposal");
     await page.fill("#directiveBudget", "1");
@@ -58,14 +60,24 @@ try {
       await page.locator("#proposalBlockers").textContent(),
       /budget/,
     );
-    await page.click("#reviseProposal");
-    await page.fill("#directiveBudget", "150000");
-    await page.fill("#directiveTarget", "36");
-    await page.click("#assessDirective");
-    await page.waitForSelector("#proposalReview");
+    await page.locator("#useAvailableBudget").click();
+    await page.waitForFunction(() => !document.querySelector("#approveProposal").disabled);
+    assert.equal(await budget.inputValue(), String(funds));
+    if (size === 12) {
+      await page.click("#reviseProposal");
+      await page.fill("#directiveBudget", "150000");
+      await page.fill("#directiveTarget", "36");
+      await page.click("#assessDirective");
+      await page.waitForSelector("#proposalReview");
+    }
     await page.click("#approveProposal");
     await page.waitForSelector("#portfolio");
-    assert(Number(await budget.getAttribute("max")) < 500000);
+    assert(Number(await budget.getAttribute("max")) < funds);
+    assert.equal(await budget.inputValue(), await budget.getAttribute("max"));
+    if (size === 32) {
+      assert.equal(await budget.getAttribute("max"), String(funds - 205_240));
+      assert.match(await page.locator("#cityTreasuryText").getAttribute("title"), /205,240 committed/);
+    }
     assert(
       Number(await budget.inputValue()) <=
         Number(await budget.getAttribute("max")),

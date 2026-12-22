@@ -16,7 +16,7 @@ fn tier(stage: Stage) -> u8 {
         Stage::Settlement => 0,
         Stage::Town => 1,
         Stage::City => 2,
-        Stage::Metropolis => 3,
+        Stage::Metropolis | Stage::Megacity | Stage::Capital => 3,
     }
 }
 
@@ -305,14 +305,7 @@ impl City {
                 .blockers
                 .push("No eligible commissioned parcels or roads need this finish".into());
         }
-        if proposal.cost > directive.budget
-            || proposal.cost > self.treasury.saturating_sub(self.committed)
-            || proposal.cost > self.strategy.allocation_remaining(directive.family)
-        {
-            proposal
-                .blockers
-                .push("Insufficient available budget for surface improvements".into());
-        }
+        self.check_project_funding(&directive, proposal.cost, &mut proposal.blockers);
         proposal.notes.push(
             "Finish improvements preserve street class, lane directions and existing buildings"
                 .into(),

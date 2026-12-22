@@ -1,0 +1,295 @@
+import type { ManagedCity, Policy, Proposal } from "./management";
+import type { QuickPlan } from "./overview";
+import type { Advice } from "./advisor.ts";
+import { recommendedUtility, recommendedWaste } from "./overview.ts";
+import { areaLots, rectangle, type Area } from "./planning.ts";
+import { placementRules } from "./placement-preview.ts";
+import { pitch } from "./world.ts";
+
+export function constructionFunds(city: ManagedCity) {
+  return Math.max(0, city.treasury - city.committed);
+}
+
+/** Approval still goes through Rust's revalidation and reservation transaction. */
+export function canAutoApprove(city: ManagedCity, proposal: Proposal) {
+  return proposal.revision === city.revision && proposal.projects.length > 0 &&
+    !proposal.blockers.length && proposal.cost <= proposal.directive.budget &&
+    proposal.cost <= constructionFunds(city);
+}
+
+export function hasPendingConstruction(city: ManagedCity) {
+  return city.plans.some(plan => plan.projects.some(project =>
+    project.status !== "complete" && project.status !== "cancelled"));
+}
+export function automaticTerritory(city:ManagedCity) {
+  const quote=city.expansion;
+  if(!quote || quote.blockers.length || !quote.land_pressure || quote.revision!==city.revision || hasPendingConstruction(city)) return;
+  if(quote.available!==constructionFunds(city) || quote.fee+quote.reserve+quote.starter_budget>constructionFunds(city)) return;
+  return quote;
+}
+
+/** Failed vacant-land assessments become relevant again when land, reservations,
+ * access, utility capacity or flood conditions actually change. */
+export function automaticPlacementState(city: ManagedCity) {
+  const vacant = city.sites.flatMap((site, id) => site.kind < 0 && !site.locked ? [id] : []);
+  const reserved = city.plans.flatMap(plan => plan.projects.filter(project =>
+    project.site !== null && project.status !== "complete" && project.status !== "cancelled").map(project => project.site));
+  const shortages = city.utilities.coverage.flatMap((service, id) =>
+    service.power < service.power_demand || service.water < service.water_demand ?
+      [`${id}:${service.power}/${service.power_demand}:${service.water}/${service.water_demand}`] : []);
+  return [vacant.join(","), reserved.join(","), city.serviced.join(","), city.urban?.revision,
+    city.utilities.power.capacity, city.utilities.water.capacity, shortages.join(","),
+    city.terrain?.flooded.join(","), city.terrain?.closed.join(",")].join("|");
+}
+
+export function noAutomaticPlacement(proposal: Proposal) {
+  return proposal.blockers.some(reason =>
+    (proposal.capacity === 0 && /^Only 0 of .*capacity fits vacant/.test(reason)) ||
+    reason === "Reinforcement would not restore the assessed utility shortage" ||
+    reason === "The undersupplied parcel has no commissioned utility corridor");
+}
+
+/** Shared policy and development decision for the live advisor and long-play harness. */
+export function automaticAction(city: ManagedCity, advice: Advice, preferred: QuickPlan | undefined,
+  planAvailable: (plan: QuickPlan) => boolean, policyDue: boolean) {
+  // A fully developed map still needs repairs, recovery and infrastructure
+  // upgrades, but a vacant-parcel plan cannot proceed until land is freed.
+  const hasVacantLand = city.sites.some(site => site.kind < 0 && !site.locked);
+  const available = (plan: QuickPlan) => (hasVacantLand ||
+    !["residential", "employment", "industry", "logistics", "service", "waste"].includes(plan.family)) && planAvailable(plan);
+  let plan = preferred && available(preferred) ? preferred : undefined;
+  let guidance = advice;
+  if (advice.target === "guideStarter" || !city.founded) return { advice: guidance, plan, policy: undefined };
+  // A vacant construction parcel has zero live demand. A completed intervention
+  // elsewhere must not prevent Auto from assessing that parcel's future load.
+  const pending = city.plans.flatMap(plan => plan.projects).filter(project =>
+    project.status !== "complete" && project.status !== "cancelled");
+  const outage = pending.some(project => project.reason?.includes("Power or water"));
+  const reinforcement = pending.some(project => ["utilities", "power", "water"].includes(project.work));
+  if (outage && reinforcement) return { advice: guidance, plan: undefined, policy: undefined };
+  if (outage) {
+    const utility: QuickPlan = { family: "utility", utility: "both", target: 100, priority: 5 };
+    if (available(utility)) return { advice: guidance, plan: utility, policy: undefined };
+  }
+  const development = automaticDevelopment(city, available);
+  const day=city.strategy.history.at(-1);
+  const preparingCapital=city.expansion?.target===128 && day && day.residents<city.expansion.required_residents && day.satisfaction>=city.expansion.required_satisfaction;
+  const adequateServices=preparingCapital&&["school","clinic"].every(kind=>Object.values(city.services.facilities).some(facility=>facility.kind===kind&&facility.staffed_capacity>0));
+  if ((!plan || (development?.priority === 5 && plan.priority !== 5) || plan.family === "streetscape" ||
+      (plan.family === "residential" && development?.family === "employment") ||
+      (development?.family === "waste" && plan.priority !== 5 && plan.family !== "waste") ||
+      (development?.service === "park" && plan.priority !== 5 && plan.family !== "waste") ||
+      (preparingCapital&&adequateServices&&plan.family==="service"&&plan.priority!==5&&(development?.family==="residential"||development?.family==="employment")) ||
+      (development?.family === "industry" && plan.priority !== 5 && plan.family !== "waste")) && development && available(development)) {
+    plan = development;
+    guidance = { phase: "M6 · City development", title: "Continue city development", message: "Prepare the next funded project based on current city needs.", target: "pexiAction" };
+  }
+  if (plan?.family === "streetscape") plan = { ...plan, areaId: "free-placement" };
+  if (plan && !plan.areaId && (city.size??0)>=96) {
+    // Larger districts can commission several blocks in one assessment. Keep
+    // using the normal placement and funding preflight for the full capacity.
+    if (plan.family === "residential") plan={...plan,target:Math.max(plan.target??0,192),levels:4};
+    if (plan.family === "employment") plan={...plan,target:Math.max(plan.target??0,128),levels:4};
+  }
+  const policy = advice.promote === undefined && plan?.priority !== 5 && policyDue ? automaticDevelopmentPolicy(city) : undefined;
+  if (policy) {
+    guidance = { phase: "M6 · Finance and policy", title: "Update development policies", message: "Adjust investment priorities and respond to the current budget forecast.", target: "pexiAction" };
+    plan = undefined;
+  }
+  return { advice: guidance, plan, policy };
+}
+
+/** Fill actual unmet needs, and keep creating serviced capacity as the city fills. */
+export function automaticDevelopment(city: ManagedCity, available = (_plan: QuickPlan) => true): QuickPlan | undefined {
+  if (hasPendingConstruction(city)) return;
+  if (city.terrain?.flooded.length || city.terrain?.closed.length)
+    return { family: "recovery", priority: 5 };
+  if (city.utilities.power.demand > city.utilities.power.delivered ||
+      city.utilities.water.demand > city.utilities.water.delivered)
+    return { ...recommendedUtility(city), priority: 5 };
+  if (city.sites.some(site => site.kind >= 0 && site.condition < 80))
+    return { family: "repair", priority: 5 };
+  const day = city.strategy.history.at(-1);
+  if (!day || !day.residents) return;
+  const waste = recommendedWaste(city);
+  if (day.residents >= 48 && waste && available(waste)) return { ...waste, priority: 4 };
+  const businesses = Object.values(city.logistics.businesses);
+  const marketStock = businesses.reduce((sum, business) => sum + business.goods, city.logistics.external_goods);
+  const workshops = businesses.filter(business => business.kind === "workshop");
+  // One ordinary workshop has 24 jobs and at most 20 goods per worker-day.
+  // Expand processing only if there is both real material stock and unmet retail demand.
+  const recyclable = city.economy.materials + workshops.reduce((sum, business) => sum + business.material, 0);
+  const processingCapacity = workshops.length * 24 * 20;
+  const needIndustry = city.logistics.raw > 0 && !workshops.length ||
+    city.logistics.raw === 0 && recyclable > day.occupied * 7 && processingCapacity < day.occupied;
+  if (needIndustry && marketStock < day.occupied * 2 && available({ family: "industry" }) &&
+      businesses.some(business => business.kind === "market"))
+    return { family: "industry", target: 24, priority: 4 };
+  const expansion=city.expansion;
+  const satisfactionGoal=expansion && expansion.target===128 && day.residents>=expansion.required_residents*0.85 ? expansion.required_satisfaction+5 : expansion?.required_satisfaction??70;
+  if((!expansion || day.residents>=expansion.required_residents*(expansion.target===128?0.6:0.9)) && day.satisfaction<satisfactionGoal){
+    const park:QuickPlan={family:"service",service:"park",target:100,priority:4};
+    const underserved=city.sites.some((site,id)=>[0,5,19,25].includes(site.kind)&&city.services.fields[id].amenity<35);
+    if(underserved&&available(park))return park;
+  }
+  const minimumHousing = { settlement: 32, town: 100, city: 375, metropolis: 1250, megacity:3000, capital:0 }[city.strategy.stage];
+  if ((day.employed < day.residents * 0.45 ||
+      (day.occupied < day.housing * 0.85 && (city.job_capacity ?? Infinity) <= day.employed + 4)) && available({ family: "employment" }))
+    return { family: "employment", target: 32, priority: 4 };
+  if ((day.housing < minimumHousing || day.occupied >= day.housing * 0.85) && available({ family: "residential" }))
+    return { family: "residential", target: 48, priority: 4 };
+  if (day.satisfaction < 55 && !Object.values(city.services.facilities).some(facility => facility.kind === "park"))
+    return { family: "service", service: "park", target: 60 };
+}
+
+/** Reuse the normal placement eligibility check and survey an adjacent-sized block when needed. */
+export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: number,
+  areas: Area[], size: number, streets: Int32Array, entireCity: Area) {
+  if (plan.family === "utility") {
+    // Repair actual delivery bottlenecks near the affected buildings. Adding
+    // another source to a previously selected district cannot fix a remote
+    // unsupplied branch even when total network generation is ample.
+    const deficit = (id: number) => {
+      const coverage = city.utilities.coverage[id];
+      if (!coverage) return 0;
+      const power = plan.utility === "water" ? 0 : Math.max(0, coverage.power_demand - coverage.power);
+      const water = plan.utility === "power" ? 0 : Math.max(0, coverage.water_demand - coverage.water);
+      return power + water;
+    };
+    const blocked = city.plans.flatMap(plan => plan.projects).find(project =>
+      project.site !== null && project.status !== "complete" && project.status !== "cancelled" &&
+      project.reason?.includes("Power or water"));
+    let site = blocked?.site ?? -1, largest = 0;
+    for (let id = 0; id < city.sites.length; id++) {
+      if (blocked) break;
+      const shortage = deficit(id);
+      if (shortage > largest) { site = id; largest = shortage; }
+    }
+    if (site < 0) return;
+    const x = site % size, z = Math.floor(site / size);
+    const left = Math.max(0, x - 2), top = Math.max(0, z - 2);
+    const right = Math.min(size, x + 3), bottom = Math.min(size, z + 3);
+    let shortage = 0;
+    for (let row = top; row < bottom; row++)
+      for (let col = left; col < right; col++) shortage += deficit(row * size + col);
+    const edge = (1 - size / 2) * pitch;
+    return { area: { id: `auto-utility-${size}-${site}`, name: "Undersupplied utility district",
+      polygon: rectangle(edge + left * pitch, edge + top * pitch, edge + right * pitch, edge + bottom * pitch) },
+      target: Math.max(100, Math.ceil(shortage * 1.15)) };
+  }
+  const rules = placementRules(city, entireCity, size, streets, plan.family, target, 0);
+  const eligible = city.sites.map((_, id) => !rules.plotReason(id));
+  const perPlot = plan.family === "residential" ? 6*(plan.levels??2) : plan.family === "employment" ? 8*(plan.levels??2) :
+    plan.family === "industry" || plan.family === "logistics" ? 24 : 0;
+  const required = perPlot ? Math.ceil(target / perPlot) : 1;
+  const edge = (1 - size / 2) * pitch;
+  if (plan.family === "service" && plan.service === "park") {
+    // Parks affect reachable homes within six parcels. Survey vacant lots by
+    // their surrounding housing and current amenity instead of raw land area.
+    let best = -1, bestScore = 0;
+    for (let id=0; id<eligible.length; id++) {
+      if (!eligible[id]) continue;
+      const x=id%size, z=Math.floor(id/size);
+      let score=0;
+      for (let row=Math.max(0,z-6);row<=Math.min(size-1,z+6);row++) {
+        for (let col=Math.max(0,x-6);col<=Math.min(size-1,x+6);col++) {
+          const distance=Math.abs(row-z)+Math.abs(col-x);
+          if(distance>6)continue;
+          const home=row*size+col, site=city.sites[home];
+          if([0,5,19,25].includes(site.kind))score+=Math.max(0,60-city.services.fields[home].amenity)*site.levels/(distance+1);
+        }
+      }
+      if(score>bestScore){best=id;bestScore=score;}
+    }
+    if(best>=0){
+      const x=best%size,z=Math.floor(best/size);
+      // Include the surrounding street junctions and space for utility work.
+      // A single-lot area cannot normally contain a street segment midpoint.
+      const left=Math.max(0,x-2),top=Math.max(0,z-2),right=Math.min(size,x+3),bottom=Math.min(size,z+3);
+      return {area:{id:`auto-park-${size}-${best}`,name:"Neighborhood park",polygon:rectangle(edge+left*pitch,edge+top*pitch,edge+right*pitch,edge+bottom*pitch)},target};
+    }
+  }
+  // Funding assessment may consume another eligible parcel for utilities.
+  // Prefer a district with room for that infrastructure before using up its
+  // final vacant plot. The fallback still considers isolated vacant land.
+  const existing = areas.map(area => ({ area, count: areaLots(area, size).filter(id => eligible[id]).length }))
+    .filter(candidate => candidate.count >= required + 1)
+    .sort((a, b) => b.count - a.count)[0]?.area;
+  if (existing) return { area: existing, target };
+
+  const block = 8;
+  let best = 0;
+  let area: Area | undefined;
+  for (let row = 0; row < size; row += block) {
+    for (let col = 0; col < size; col += block) {
+      const right = Math.min(size, col + block), bottom = Math.min(size, row + block);
+      let count = 0;
+      for (let z = row; z < bottom; z++)
+        for (let x = col; x < right; x++) if (eligible[z * size + x]) count++;
+      if (count <= best) continue;
+      best = count;
+      area = {
+        id: `auto-district-${size}-${col}-${row}`,
+        name: `Expansion ${col / block + 1}-${row / block + 1}`,
+        polygon: rectangle(edge + col * pitch, edge + row * pitch, edge + right * pitch, edge + bottom * pitch),
+      };
+    }
+  }
+  if (area) return { area, target: perPlot ? Math.min(target, best * perPlot) : target };
+}
+
+/** Select development priorities from actual demand and respond gradually to a deficit. */
+export function automaticDevelopmentPolicy(city: ManagedCity): Policy | undefined {
+  const day = city.strategy.history.at(-1);
+  if (!day || !day.residents) return;
+  const current = city.strategy.policy;
+  const utilities = city.utilities.power.demand > city.utilities.power.delivered ||
+    city.utilities.water.demand > city.utilities.water.delivered ||
+    city.utilities.waste.stored.some(value => value >= 80) ||
+    !!city.terrain?.flooded.length;
+  const emergency = city.services.incidents.some(incident => incident.status === "waiting");
+  const priorities: Policy["priorities"] = [
+    day.occupied >= day.housing * 0.85 ? 5 : 3,
+    day.employed < day.residents * 0.45 ? 5 : 3,
+    utilities || city.sites.some(site => site.kind >= 0 && site.condition < 80) ? 5 : 3,
+    emergency || city.services.patients > 0 || day.satisfaction < 55 ? 5 : 3,
+  ];
+  const recentDays = city.strategy.history.slice(-365);
+  const annualDeficit = recentDays.length >= 365
+    ? recentDays.reduce((sum, sample) => sum + sample.expenses - sample.income, 0) : 0;
+  const tax_rate = city.strategy.history.length >= 3 && (city.strategy.forecast_30_days < 0 ||
+    annualDeficit * 100 > constructionFunds(city))
+    ? Math.max(current.tax_rate, Math.min(30, current.tax_rate + 2))
+    : current.tax_rate;
+  if (tax_rate === current.tax_rate && priorities.every((value, index) => value === current.priorities[index])) return;
+  return { ...current, tax_rate, priorities };
+}
+
+/** Reallocate a restricted investment category only when the city can fund the actual plan. */
+export function automaticFundingPolicy(city: ManagedCity, proposal: Proposal): Policy | undefined {
+  const current = city.strategy.policy;
+  const available = constructionFunds(city);
+  if (!current.allocation_enabled || available <= 0 || proposal.cost > available ||
+      !proposal.blockers.some(reason => reason.includes("allocation")) ||
+      !proposal.blockers.every(reason => reason.includes("allocation") || reason.includes("budget ceiling"))) return;
+  const family = proposal.directive.family;
+  const category = family === "residential" ? 0 : ["employment", "industry", "logistics"].includes(family) ? 1 :
+    ["service", "research", "spaceport", "launch", "life_support"].includes(family) ? 3 : 2;
+  const allocations = [...current.allocations] as Policy["allocations"];
+  const required = Math.ceil(proposal.cost / available * 100);
+  const previous = allocations[category];
+  // A changed allocation establishes a new envelope through the normal policy command.
+  const share = previous === 100 && required < 100 ? 99 : Math.max(required, Math.min(100, previous + 1));
+  if (share === previous) return;
+  let increase = share - previous;
+  allocations[category] = share;
+  const others = [0, 1, 2, 3].filter(index => index !== category)
+    .sort((a, b) => allocations[b] - allocations[a]);
+  if (increase < 0) allocations[others[0]] -= increase;
+  else for (const index of others) {
+    const transfer = Math.min(allocations[index], increase);
+    allocations[index] -= transfer;
+    increase -= transfer;
+  }
+  return { ...current, allocations };
+}

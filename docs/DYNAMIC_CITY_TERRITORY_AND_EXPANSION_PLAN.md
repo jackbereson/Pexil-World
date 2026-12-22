@@ -1,0 +1,321 @@
+# Pexil World · Dynamic City Territory and Planetary Settlement Plan
+
+Status — Proposed implementation plan for review. The 128 × 128 maximum territory is approved. Progression thresholds, prices and operational safeguards below are proposed balancing values to verify in playtests.
+
+## 1. Target gameplay
+
+Every newly founded managed city begins with a 12 × 12 playable grid. The player selects its starting location directly on the surface of a settlement-compatible planet or moon. Each city receives a permanent, centered 128 × 128 maximum territory and unlocks successive rings of land through earned progression and funded expansion. Several cities may share a planet provided their complete reserved territories are disjoint.
+
+The city remains one continuous settlement throughout its development. The player can return to the planet, select an existing city, or found another city at a different eligible location. PEXI Auto Play maintains the current city, anticipates land pressure, and funds expansion once the authoritative eligibility and budget checks pass. The player selects all new city locations.
+
+At maximum size, a city contains 16,384 plots, equivalent to 16 existing 32 × 32 Neon Bay maps by area. It can continue densifying, replacing eligible structures, improving infrastructure, trading and maintaining services inside that territory.
+
+## 2. Current implementation and dependencies
+
+| Existing implementation | Change needed |
+| --- | --- |
+| `src/profiles.ts` offers Neon Bay at 32 × 32 and a new empty settlement at 12 × 12. `main.ts` initializes a fixed map size from the profile URL. | All new managed profiles start at 12 × 12. Terrain presets become survey or layout preferences. Active city dimensions must come from confirmed simulation state. |
+| `Campaign::new` in `crates/core/src/campaign.rs` creates the fixed Neon Bay, Prism Coast, Iron Ridge and Sunreach locations. `campaign_found` selects a location ID and uses the active city's size. | Accept arbitrary validated surface coordinates, allocate persistent settlement IDs and found at 12 × 12 regardless of the active city's dimensions. |
+| `Campaign::validate` currently requires the active and offscreen populations to have equal sizes. `campaign_switch` and the frontend are built around a shared size. | Independently validate each city's dimensions, state and reserved territory. Switch maps of different sizes on the same campaign clock. |
+| `crates/core/src/strategy.rs` implements Settlement, Town, City and Metropolis. | Add Megacity and Capital progression, and store unlocked territory size independently of earned city rank. |
+| Existing urban expansion surveys connect real districts inside the current survey boundary. | Reuse their planning, construction, assessment, cost and graph rules after additional land is unlocked. Add the separate territorial expansion transaction. |
+| The core owns dense plot-indexed state, graph-indexed trips, seeded terrain and a versioned snapshot ABI. The browser workers and renderers also allocate by size. | Add a tested resize transition, a size-independent planetary terrain address, and revision-aware worker and renderer updates. |
+| The universal map already uses body IDs, cube-sphere terrain tiles, local city footprints, and camera-relative transitions. | Add authoritative territory footprints, direct surface picking, founding previews and mixed-size settlement rendering. |
+| `src/advisor-auto.ts` checks current confirmed funds, prioritizes emergencies, chooses eligible districts and defers failed unchanged placements. | Expose authoritative territorial expansion candidates to the advisor and make expansion a normal funded Auto action. |
+
+Relevant established designs and constraints are documented in [City simulation progress](CITY_SIMULATION_PROGRESS.md), [City implementation plan](CITY_SIMULATION_IMPLEMENTATION_PLAN.md), [Urban layout progress](URBAN_LAYOUT_PROGRESS.md), [Urban expansion implementation plan](URBAN_LAYOUT_AND_EXPANSION_IMPLEMENTATION_PLAN.md), [Universal map plan](UNIVERSAL_MAP_IMPLEMENTATION_PLAN.md), [Planetary 4X](PLANETARY_4X.md), [PEXI Advisor](PEXI_ADVISOR_PLAN.md), [Map planning UI concepts](MAP_PLANNING_UI_CONCEPTS.md), and [City simulation reference](SIMCITY4_GAMEPLAY_REFERENCE.md).
+
+### 2.1 Fixed-location code cutover
+
+Fresh managed campaigns begin with a selectable planet surface and an empty settlement registry. Remove the compulsory fixed founding spots from the normal managed-player workflow. Names such as Neon Bay, Prism Coast, Iron Ridge and Sunreach may be selected as names or terrain/layout templates without defining preset coordinates, preset territory claims or automatic founding targets.
+
+| Current hardcoded dependency | Replacement in the dynamic workflow |
+| --- | --- |
+| `Campaign::new` inserts `neon-bay`, `prism-coast`, `iron-ridge` and `sunreach` at four hardcoded positions. Campaign initialization currently requires a founded active city. | Initialize the pre-founding campaign/planet view with its world seed and body context, then establish the first real 12 × 12 city only when the player confirms a free surface location. Create location records through validated founding instead of inserting the four predefined sites. |
+| `Campaign::discover` creates `moon-base`, `mars-base`, `tide-garden` and `stone-ring` at fixed landing positions. | Separate body discovery, landing-supply and licensing records from settlement records. A newly surveyed body exposes eligible surface selection. Keep existing orbital mission destinations and supply requirements. A city record is allocated only on successful founding at the chosen location. |
+| `Campaign::found` takes a predefined location key, derives the child city ID from `locations[0]`, and adds specialized projects by matching the Prism Coast, Iron Ridge and Sunreach IDs. Campaign atlas selection and mission logic also depend on the first location. | Use explicit `campaign_id`, `home_city_id` and authoritative atlas seed/body metadata. Allocate city and location IDs independently of array order and name. Derive recommended specialization and starter projects from selected terrain, actual resources, player choices and approved funding. Preserve established source/target IDs for missions. |
+| `src/profiles.ts`, `src/game-menu.ts` and `index.html` expose fixed-size city presets and the default Neon Bay name. `main.ts` falls back to `neon-bay`, selects `locations[0]`, and calls `campaign_found` using `regionSite`. | Offer terrain/layout preferences and an initial 12 × 12 managed city. The selected city or pending founding preview is explicit state, with a nullable selected location before the first city. Submit the validated surface address and quote. A default display name never implies a founding position. |
+| `src/universal-map/map.ts` builds pins for every predefined location and resolves their coordinates through `location.position`. | Render pins and territory boundaries for actual founded cities from the territory registry. Render an on-demand founding preview at the picked unclaimed point. Remove undeveloped preset pins from new and migrated campaigns and replace the old predetermined-site selector with free surface selection. |
+| `src/surface-materials.ts`, terrain workers and local renderers use settlement IDs such as `iron-ridge`, `prism-coast`, `tide-garden` or the `neon-bay` fallback when resolving surface materials and climate. | Derive actual biome, geology, resource characteristics, shoreline and local materials from the host body, surveyed geographic coordinates and versioned terrain record. Retain legacy lookups solely for decoding old saved terrain or explicit Sandbox fixtures during migration. |
+| Campaign and browser regressions select fixed keys such as Prism Coast. | Keep the original fixtures as save-migration regressions. New founding, expansion, switching and trade tests choose arbitrary distinct surface addresses and use the returned persistent IDs. Include the first city and newly surveyed bodies with no predefined settlement pins. |
+
+**Existing saves**
+
+Preserve already founded cities at their original saved geographic positions with their existing IDs, names, current dimensions, progress, buildings, routes, residents, treasury, goods and history. Convert them into dynamic territory records and allow future ring purchases when eligible. Remove the unused fixed-location settlement placeholders from the list of selectable city locations. If an old mission or survey refers to an undeveloped placeholder, retain its address and reference as a surveyed delivery/landing record until the mission or establishment workflow finishes. It must not reserve a phantom 128 × 128 city territory or force the player to establish a city at that placeholder. Keep the original world IDs and mission semantics; preserve any legacy coordinate mapping needed for return navigation. A migrated already-founded Neon Bay remains Neon Bay, with the same location and current state.
+
+The cutover is complete when a new managed campaign creates zero predefined city locations, the first and subsequent city placements work without a hardcoded location key, existing founded legacy cities restore at the correct geographical positions, and no empty legacy preset blocks otherwise valid founding. Remove the live fixed-position founding and biome-selection branches once equivalent behavior and migration fixtures pass. Keep legacy decoding isolated at the save boundary rather than duplicating the old and new normal gameplay workflows.
+
+## 3. Territory geometry and progression
+
+The founding coordinate is the center of a permanent city-local tangent frame on its host body. Use the existing 50-scene-unit plot pitch and the universal map's city-to-surface scale. The initial 12 × 12 grid is centered inside the final 128 × 128 reserved square. Subsequent unlocked squares grow symmetrically north, south, east and west, including the corners. The anchor and orientation stay fixed for the lifetime of the city.
+
+| Earned rank required | Unlocked size | Total plots | New plots | Ring width on each side | Area relative to Neon Bay |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Settlement | 12 × 12 | 144 | 144 initial | — | 0.14 × |
+| Town | 24 × 24 | 576 | 432 | 6 plots | 0.56 × |
+| City | 48 × 48 | 2,304 | 1,728 | 12 plots | 2.25 × |
+| Metropolis | 64 × 64 | 4,096 | 1,792 | 8 plots | 4 × |
+| Megacity | 96 × 96 | 9,216 | 5,120 | 16 plots | 9 × |
+| Capital | 128 × 128 | 16,384 | 7,168 | 16 plots | 16 × |
+
+```
+┌──────────────────── 128 × 128 reserved territory ────────────────────┐
+│                 ┌────────── 96 × 96 ──────────┐                     │
+│                 │       ┌── 64 × 64 ──┐        │                     │
+│                 │       │ ┌─ 48 × 48 ┐│        │                     │
+│                 │       │ │ 24 × 24  ││        │                     │
+│                 │       │ │ [12 × 12]││        │                     │
+│                 │       │ └──────────┘│        │                     │
+│                 │       └─────────────┘        │                     │
+│                 └──────────────────────────────┘                     │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+Each ring unlocks as one funded transaction. New parcels retain natural terrain, surveyed elevation, water, forests and protected zones. Actual roads, utilities, facilities and buildings in the ring become separate normal construction projects. Existing streets, districts and parcels keep their geometry and identity. The next outer ring is visible as a survey preview but unavailable to construction until expansion commissions.
+
+The player's earned rank and unlocked land size remain separate. Rank rewards and building unlocks can be earned before the player purchases a corresponding ring. Even if several ranks have been earned, ring transactions must proceed in order. A temporary population decline cannot revoke earned rank or already commissioned territory.
+
+### 3.1 Territorial separation
+
+- On founding, reserve the complete 128 × 128 footprint immediately. Display the 12 × 12 playable area and the reserved maximum boundary on the surface map.
+- A candidate settlement is eligible when its complete reserved footprint has no interior overlap with the reserved footprint of any other settlement on the same body. Checking only the candidate center or the current unlocked grid is insufficient. Adjacent territories may share a boundary edge. On a flat aligned frame, two maximum territories normally need at least 128 plot widths between centers along one axis.
+- Use the authoritative body-local spherical footprints and a spatial index across cube faces. A conservative bounding cap provides a broad-phase check; exact projected polygon intersection decides ownership. Validate face seams, poles and the antimeridian. Different bodies have independent territory registries.
+- All cities use their original territory throughout their lifetime. Further founding cannot reduce an existing city's future expansion potential. Roads and cargo connections between territories use the regional transport workflow and do not transfer parcel ownership.
+- A settlement can occupy a mixed land-and-water territory. Natural water and protected terrain remain part of its geographic claim and do not count as developable plots.
+
+## 4. Progression and expansion conditions
+
+The following proposed Standard-profile thresholds build on the implemented Town, City and Metropolis population gates. A rolling consecutive-day stability check governs territorial expansion rather than altering the historical stage grant behavior. The two new ranks use the same Rust-owned daily reporting and milestone mechanism.
+
+| Next size | Population | Occupied homes | Employed residents | Minimum power and water delivery | Satisfaction | Stable for |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 24 × 24 | 64 | 32 | 16 | 90% | 35 | 7 game days |
+| 48 × 48 | 200 | 100 | 100 | 90% | 45 | 14 game days |
+| 64 × 64 | 750 | 375 | 375 | 95% | 55 | 30 game days |
+| 96 × 96 | 2,500 | 1,250 | 1,125 | 95% | 60 | 60 game days |
+| 128 × 128 | 6,000 | 3,000 | 2,700 | 97% | 65 | 90 game days |
+
+Additional rules apply at every ring:
+
+- The required earned rank must be present. City rank retains the existing requirement for completed school and clinic visits. Megacity and Capital also require an operating school and clinic, adequate waste-treatment capacity, and an accessible job base. Measure supplied capacity and actual operation, including available staff.
+- Use confirmed daily simulation samples. Utility delivery is the lower of delivered/demand for power and water. A measured zero demand counts as fully supplied only when the corresponding network is operational for the occupied city. Missing history or unfinished requirements produce an explicit progress state.
+- Require waste-treatment capacity at least sufficient for current projected occupied housing and operating firms, plus the existing advisor's 15% forward capacity margin. Waste storage must be stable or declining over the most recent seven days. Persistent unmet healthcare or emergency-service coverage blocks higher ranks until the service plan has an operational resolution.
+- Require one valid connected road and utility expansion approach into the next surveyed ring, with a priced starter infrastructure plan. Use the existing terrain-aware assessor and account for water, bridges, slope, closures and genuinely protected land.
+- Block expansion during an unresolved critical disaster or territory-changing transaction that prevents safe execution. Routine construction, freight, passenger trips and occupied buildings elsewhere continue. Restore critical infrastructure before adding dependent development.
+- Require a valid funded proposal and the protected operating reserve in §5. A negative operating cash flow alone does not block a wealthy city; the actual available funds and debt obligations determine affordability.
+
+Progress is visible as exact requirement values, including sustained-day count, current residents, jobs, utility delivery, service readiness and available versus required credits. Manual expansion is available once these conditions pass. PEXI additionally requires demonstrated land pressure (§8).
+
+For difficult terrain, the founding preview must verify that the initial 12 × 12 can accommodate a feasible starter district, Town housing and jobs, essential utility sources and at least one exit into the next ring. Survey the reserved territory for future connected developable corridors. Show coastal, mountainous and protected sites honestly and offer another point when the initial city cannot feasibly progress. Preserve terrain diversity and existing bridge/earthworks rules.
+
+## 5. Budget, approval and commissioning
+
+Expansion is a first-class management transaction, using the same authoritative treasury and commitment invariants as construction. The proposed Standard land-survey and expansion fee is 250 credits per newly unlocked plot. A ring's price includes its footprint, including protected land; the preview separately reports buildable plots. Infrastructure costs depend on the assessed real road and utility work.
+
+| Expansion | New plots | Base expansion fee | Proposed minimum operating reserve |
+| --- | ---: | ---: | ---: |
+| 12 → 24 | 432 | 108,000 | 50,000 |
+| 24 → 48 | 1,728 | 432,000 | 100,000 |
+| 48 → 64 | 1,792 | 448,000 | 150,000 |
+| 64 → 96 | 5,120 | 1,280,000 | 300,000 |
+| 96 → 128 | 7,168 | 1,792,000 | 500,000 |
+| Total | 16,240 | 4,060,000 | Tier-specific reserve |
+
+Calculate affordability using actual credits. `available = treasury - committed`. The protected reserve is the greater of the tier minimum or projected next 30 days of essential operating expenses plus debt due in those days. Estimate operating expenses using actual recent daily expense categories and the assessed starter infrastructure's operating costs. The required amount equals the expansion fee, assessed starter road/utility/construction cost and protected reserve. Existing commitments are already excluded from available funds. Honor enabled investment allocations. Rates, reserves and stability periods remain configurable in the authoritative balancing rules and must be validated against lower-budget profiles, regional funding transfers and the Standard 2 billion credit profile.
+
+**Assessment → approval → commissioning**
+
+1. Rust previews the next ring as immutable data, including exact territory bounds, current/target size, requirements, land availability, infrastructure assessment, fee, commitments, reserve and relevant revisions. The preview changes no treasury, parcels or simulation state.
+2. Manual approval or PEXI submits the proposal ID and expected city, territory, plan and financial revisions. Rust revalidates actual affordability, rank, ownership, eligibility and infrastructure. Concurrent acquisition, policy changes, construction spending or stale reviews require a fresh assessment.
+3. Approval reserves the fee and agreed infrastructure cost exactly once, assigns a stable expansion ID, and requests the bounded resize transaction at a simulation tick boundary. A duplicate command returns the existing transaction state.
+4. Build and validate the expanded candidate state and graph. Commission the ring atomically, settle the expansion fee to a conserved survey/development account and queue the existing paid infrastructure projects. Standard construction uses actual materials, crews, travel and dependencies. Keep all previously approved commitments and existing work valid.
+5. Retry a recoverable failure using the same transaction ID. If validation or candidate construction fails, release unspent reservations through the normal cancellation rules and retain the previous city. After successful commission the boundary is permanent. Update UI, save metadata, PEXI and map footprints only from the accepted worker acknowledgement.
+
+The treasury can fund an expansion even if the operating cash flow is currently negative, when the protected reserve and real proposal are fully covered. PEXI may adjust policies or investment allocations through the normal policy workflow to fund a legitimate proposal and reassess afterward. It postpones unaffordable work and displays the exact shortfall. Regional transfers, available credit and grants follow the established economy and player-approved financing rules.
+
+## 6. Planetary founding and multi-city experience
+
+### 6.1 Start a new game
+
+1. The managed profile selects difficulty, initial budget and compatible home planet. Enter that planet's surface view.
+2. Pan and zoom continuously and click an unclaimed point on the actual surface. The cursor is converted to an authoritative body address. Display a proposed 128 × 128 territory outline, its centered 12 × 12 starter area and terrain survey summary.
+3. Move the preview freely before confirming. Apply stable snapping to the geographic founding grid and show the precise selected position. Indicate overlap, protected terrain, lack of access, environmental constraints and funding conditions with their specific reasons.
+4. Name the city, review the starter district, available capital, terrain and existing species/life-support conditions. Confirm founding. Rust creates the city, registers the whole territory and opens its 12 × 12 playable area in one transaction. City identity derives from an allocated persistent ID, never its display name or preset label.
+5. Start the existing construction and PEXI onboarding workflow. The preset maps remain available as terrain/layout styles rather than prescribed geographical city locations. Sandbox keeps its current creative size and editing tools.
+
+### 6.2 Return to the planet and found another city
+
+- The planet map displays all established cities with their current unlocked outline and maximum reserved outline, rank, name, and selected construction/finance status. Undeveloped land remains selectable on the surface. Existing city markers lead back to the same city and saved view.
+- A second city can be founded at any eligible unoccupied point whose entire reserve fits outside all existing reserves. It starts at 12 × 12 even when the player leaves a 128 × 128 capital. Its treasury, commitments, labor, construction, services and earned rank are independent.
+- Use the current campaign's actual funding source and verify transferred founding capital, regional stocks and authorization before creation. The normal campaign clock and offscreen settlement simulation continue. Preserve transport routes, cargo, research, orbital missions and licenses by persistent IDs.
+- Offworld founding keeps existing landing, life-support, native polity and mission requirements, with free eligible placement on the surveyed compatible body. Orbital facilities and gas-giant destinations retain their existing applicable non-surface workflows.
+- Expanding a city never creates an additional settlement. PEXI cannot select a new city anchor or reserve a second territory on the player's behalf.
+
+### 6.3 UI changes
+
+| Surface | Required behavior |
+| --- | --- |
+| Planet and Region | Click terrain to inspect a founding point; show valid/blocked territory preview, existing reserved outlines, physical separation, natural survey and cost. Offer Found Settlement Here or Enter City according to ownership. |
+| City | Show current unlocked size and maximum size in the city header or overview. Render the locked next ring with a subtle outline and surveyed natural land. Retain current camera position and scale while a ring opens. |
+| Growth and expansion panel | Show the six ranks, unlocked ring, next-ring map preview, current eligibility metrics, exact price and protected reserve, current and projected cash, and approval controls. Cities at 128 × 128 show the maximum territory with densification and service improvement actions. |
+| PEXI and construction queue | Show what condition is missing, what plan will be assessed when ready, expansion reservations, commissioning progress and subsequent connected development. Successful approvals, cash transfers and cancellations appear in the existing plan and treasury reports. |
+| City switch and save | Show individual city size and position in the campaign list. Restore selected body, city, camera, planning areas and local tools against the correct dimensions. |
+
+## 7. Implementation architecture and state preservation
+
+### 7.1 Planetary territory registry
+
+Rust owns a campaign-level territory registry keyed by city ID and host body ID. Each record stores a canonical surface address (body ID, cube face and validated surface coordinates), persistent local tangent frame, generator version, maximum dimensions, unlocked dimensions, territory revision and optional pending expansion ID. Retain the existing display location metadata and stable city IDs for campaign routes.
+
+Surface hit-testing uses the existing universal map coordinate transforms, with a single authoritative city-to-surface conversion for footprints, picking, terrain sampling and ownership validation. Quantize input deterministically in Rust. Fresh profiles contain no predefined settlement coordinates. Existing founded locations remain at their saved positions. The pending and committed footprint indices include the full reserved area, including proposed founding reservations, so simultaneous requests cannot create overlap.
+
+Use the terrain generator's body seed and canonical geographic position. Generate local terrain from the same spatial source as neighboring planetary tiles. Some current terrain formulas normalize coordinates using the current map span; replace those size-dependent inputs with a stable territory frame for new cities. Existing commissioned terrain, earthworks, channels, flood history and protected land are preserved. Adjacent generated rings meet existing boundaries seamlessly. Water, coastlines, heights, road grades and buildability remain deterministic when the same coordinates are surveyed again or the city is reopened.
+
+### 7.2 Size-independent identities and safe simulation expansion
+
+Use a permanent 128-wide territory coordinate grid for externally persistent parcel addresses. For unlocked side `S`, the centered active territory spans `[64 − S/2, 64 + S/2)` on both axes. If a dense array retains current local row-major indexing, an existing local cell `(x,z)` becomes `(x + (newS − oldS)/2, z + (newS − oldS)/2)` during resize. Its geographic territory address and building identity remain unchanged.
+
+Keep current dense Rust arrays for active gameplay, allocating the new active size only when commissioned. Use a single resize transition with validated old-to-new index maps for existing parcel, junction, street and graph-link references. Continue using stable building IDs, project IDs, household/person IDs, shipment IDs, bus route IDs, visitor IDs and regional IDs. Explicitly enumerate and migrate every legacy dense plot or network index reference before integrating a save-format update.
+
+| State group | Required post-expansion invariant |
+| --- | --- |
+| City parcels, buildings and development areas | All existing lots remain at their original geographical position with the same building ID, kind, density, condition, ownership and reservation. Existing area polygons and surveyed master plans remain valid. |
+| Street graph and roads | Keep commissioned centerlines, endpoints, graph link identities, directions, capacities, crossings and closures. Extend through legal new junctions and connect new links. Existing formerly peripheral roads remain as real infrastructure when they become internal streets. |
+| Residents, job assignments and travel | Preserve identity, employment, home/work, attendance, balances, active trips, positions along links and queued route or transit state. Explicitly remap any internal node/plot index. Do not drop passengers or reset clocks to recover from a bad transition. |
+| Utilities, safety and terrain | Preserve commissioned sources, branches, capacities, stored resources, supply status, outages, maintenance, incidents, surveyed modifications and hazards. New ring cells start with surveyed environmental state and uncommissioned services. |
+| Freight, construction and economy | Preserve goods, materials, raw inputs, reserved cargo, vehicle IDs, project status, paid materials, start/finish ticks, dependencies, cash ledger, commitments and operating accounts. Expansion fees and infrastructure spending appear once in the conserved accounts. |
+| Campaign and orbital state | Preserve each city's independent clock-aligned population, trade and mission references, body, licenses, regional funds, and saved views. Other cities do not change size when one expands. |
+
+Implement a transactional runtime resize module in the Rust core, with tests for candidate validation and rollback. Keep the authoritative graph installed across the transition wherever possible. If the network representation must be rebuilt, construct a validated exact mapping for existing operational edges and vehicle occupancy before the swap. Use the current live-lane transition mechanism when a real road must change. A resize cannot silently discard the active transport graph or reconstruct residents from census counts.
+
+### 7.3 Mixed-size cities and worker contracts
+
+- Replace shared city-size assumptions in `Campaign::found`, `Campaign::validate`, city switching, founding terrain generation, regional footprints, orbital source lookups and all applicable snapshot restoration paths. Each city is authoritative for its own dimensions.
+- Define a small ABI/message contract for territory assessment, expansion approval/cancellation, confirmed expansion state, dynamic founding, city switching and rendering metadata. Extend existing `management` and `campaign` messages. Include city ID, active dimensions, immutable geometry revision and transaction ID. Worker acknowledgements drive the frontend.
+- `src/population.ts`, `src/population.worker.ts`, `src/residents.ts` and `src/engine.ts` must retain an authoritative engine instance across resize. Copies of Wasm buffers must be made before memory can grow. Rebind views when sizes or buffer ownership change. Keep 10 Hz scheduling and bounded accelerated work.
+- Replace `main.ts`'s profile-fixed active size with confirmed city metadata. Keep city-specific camera, zoom, input, lot selection, plans and render caches. Update `city.ts`, terrain, tiles, street and layer renderers using the established worker pipeline. Discard stale geometry and assessment responses tagged with previous city ID or size revision. Dispose of old GPU buffers without flickering or replacing the visible built city with a blank map.
+- Regional and planet rendering use the confirmed active-size outline and full reserve outline. When the city expands, the footprint grows on the globe at its true relative scale. Preserve the landing point and camera location.
+
+### 7.4 Save migration and persistence
+
+Introduce the next compatible binary snapshot schema with explicit territory registry, independent city dimensions, expansion transaction history, stable parcel mapping and saved per-city Auto preferences. Version 2 full-state saves retain their existing outer layout, with worker-approved metadata as required. Existing version 1 Sandbox layout files remain supported.
+
+For legacy managed saves, infer the current unlocked dimensions from authoritative state and create a territory centered at the saved planetary location. Preserve their current sizes, cities, buildings and progress. A legacy size between two new tiers may expand to the next larger tier once its requirements pass; it must never shrink. Existing city ranks and grants remain earned. Check maximum footprints for overlaps during migration. Preserve any overlapping legacy settlements and flag the specific contested future land for a player-resolved migration; do not relocate, delete or duplicate cities or grant contested land. All newly founded territories must pass the normal disjoint-reserve check.
+
+Validate ownership, size bounds, stable IDs, funds, references, pending reservations, graph and all city snapshots before replacing the running campaign. Support save/reopen during preview, while expansion funds are reserved, immediately after commission, during active infrastructure construction and after switching between different-sized cities. Preserve the existing bounded snapshot policy and measure worst-case multi-city saves; use explicit versioned retention/compaction for retired simulation history where necessary.
+
+## 8. PEXI automatic territorial expansion
+
+The existing Auto Play control also authorizes territorial expansion for the established city. Persist its per-city enabled state so a player can leave a city for the planet or another city and return to find its development continued. Auto Pause disables new automatic actions. The active city and offscreen cities run through one acknowledged expansion workflow; schedule bounded background decisions fairly on the confirmed campaign clock. Never use frame-rate-dependent approvals. The player exclusively selects founding locations.
+
+### 8.1 Decision policy
+
+PEXI checks land pressure once per simulated day after confirmed daily reports, and reevaluates immediately when a relevant funded project, policy or infrastructure repair completes.
+
+1. Handle actual critical recovery, emergency dispatch, damaged buildings and blocked construction prerequisites. Preserve operating utility and waste headroom before increasing planned occupancy.
+2. Use actual housing, job, service and industrial demand. Check the existing survey for eligible serviced or connectable vacant plots, including infrastructure reservations and approved construction. Continue useful infill and valid funded work while the city can accommodate the next development batch.
+3. Consider the next ring if at least 65% of currently developable land is developed or validly reserved and measured growth demand remains unmet, or the assessor confirms that a needed funded housing/job/service project cannot fit within existing land. Exclude permanently protected terrain, water and inaccessible land from the developable denominator. A simple count of all painted tiles is inadequate.
+4. Ask Rust for the next-ring assessment. Display the next rank/size and actual missing conditions if blocked. Prioritize feasible services, access, jobs or housing that satisfy an unmet requirement. Likewise defer if there is no eligible expansion approach. Retain normal construction and policy activity.
+5. If the authoritative assessment is eligible, compare the total price plus protected reserve with fresh available funds and allocations. Apply a valid policy adjustment through the existing workflow if appropriate and reassess. Approve through the same validated transaction used by the manual player. When the funds are insufficient, wait for available capital and reevaluate after a relevant finance change.
+6. After commissioning and worker acknowledgement, use the actual newly unlocked ring to choose a connected district. Assess road and utility work, then add the needed employment, housing, waste, industry and civic projects gradually. Avoid commissioning the whole ring as vacant housing at once. Upgrade schools, clinics, safety, utility capacity and waste treatment alongside new residents.
+7. Continue the sequence through 128 × 128, with no skipped rings or parallel expansion of the same city. At the maximum size select funded in-place density upgrades, repairs, transport and economic development according to demand. Use existing safe redevelopment rules and respect occupied buildings and protected parcels.
+
+### 8.2 Retry, budget and offscreen invariants
+
+- Maintain an expansion intent keyed by city ID and target ring. Avoid a second proposal or reservation while an intent is pending. Reassess changed inputs before approval and perform exact cash checks at the point of mutation. Rejected, unchanged attempts do not repeat every frame or day; key retries to relevant rank, land, infrastructure, event or financial changes.
+- City-specific expansion approvals and ordinary construction share one commitment ledger and spendable balance, preventing duplicate authorizations or overcommitment. Scheduled background actions remain subject to the player's enabled Auto preference. An offscreen decision must use the correct city's latest authoritative state and budget; cap work per campaign tick and integrate with the existing offscreen scheduling.
+- If an expansion is blocked, show actionable feedback in the advisor and growth panel. Continue other eligible projects and ordinary simulation without losing existing reservations or pausing the city indefinitely.
+
+## 9. Delivery roadmap
+
+| Phase | Implementation scope | Acceptance gate |
+| --- | --- | --- |
+| E1 · Territory contracts and baselines | Define size tiers, rank requirements, costs, stable body/parcel addresses, reserve geometry, state invariants and save migration fixtures. Capture existing 12, 32, 64 and 128 workloads. | Deterministic exact tier geometry, independent city metadata and documented migration/overlap behavior. |
+| E2 · Free founding on the planetary surface | Rust territory registry and overlap validator, arbitrary body-coordinate founding, preview UI, new 12 × 12 managed profiles, fixed-location cutover in §2.1, existing legacy and offworld gates. | New campaigns have no predefined city locations. Found two distinct cities at arbitrary valid locations, reject overlapping reserves, preserve existing city anchors through save/reload, and migrate empty legacy markers into non-settlement survey records where required. |
+| E3 · First live ring and mixed-size switching | Transactional core resize 12→24, index and road remapping, terrain continuity, dynamic worker size, renderer/camera rebind, cost and reserve accounting. Update switching for mixed dimensions. | Existing city expands with residents, live journeys, paid freight and active construction preserved; switch 12/24 cities repeatedly and restore mixed-size save. |
+| E4 · Full progression to 128 | Complete ring tiers, Megacity and Capital, utility and service readiness, growth panel, regional outline changes, all five expansion costs. | Each tier is earned and commissioned in order, all rings grow symmetrically, no overlap or rank-based shrinkage, final 16,384 possible parcels. |
+| E5 · PEXI expansion automation | Shared forecast/assessment, live Auto approval and follow-up build plans, blocked condition display, funding-policy reassessment, per-city Auto preferences and bounded offscreen decision path. | No manual approval needed during an authorized Auto expansion. Funds are conserved, undersized district and emergency blockers recover, and multiple cities can develop independently. |
+| E6 · Long-play and regression | Native/release Wasm long-play test, browser surface/founding/resize/switch tests, mixed-size snapshots, scale/performance and failure injection. Tune thresholds, affordability and land pressure using observed gameplay. | Complete the release gates in §10 including the new automatic 100-year run. Record actual results and any terrain/profile-specific balancing limitations. |
+
+Dependency order matters. E3 is the first complete paid live resize slice. E4 repeats the verified transaction rather than introducing separate resize implementations for each ring. E5 initially exercises the normal active-city player workflow and then verifies the background campaign path before completion.
+
+## 10. Test plan and definition of done
+
+### Functional and persistence verification
+
+- Native geometry/simulation tests: all transition dimensions and center offsets; exact plot and link mapping; territory non-overlap at sides, corners, globe seams and poles; same seed and coordinate sampling consistency; invalid coordinates and terrain; quoted fees and reserve arithmetic across all rings.
+- Native/Wasm command tests: propose with no side effects; reject insufficient uncommitted funds, insufficient allocation, rank, stability history, utility and infrastructure blockers; reject stale financial and city revisions and simultaneous overlaps; idempotent approvals and cancellation/rollback. Assert conserved cash and materials, no duplicate fees, no lost households, trips or project reservations. Save and reopen each transition with pending expansion, mid-construction, mid-journey, incident, freight and transit state.
+- Mixed-size campaign tests: founding at arbitrary far-separated coordinates; 12 × 12 new city founded from a 64 × 64 and a 128 × 128 city; differently sized cities in the same save; independent budgets, arrival of regional and orbital cargo, shared clock, offscreen advancement, and switching without data loss. Test existing fixed-location saves and old Sandbox layouts with the legacy migration fixtures.
+- Browser tests on port 5194: choose surface positions on opposite sides of the globe, display nested outlines, reject overlap, found new city, view a paid ring preview, manually approve, expand in all directions around the original camera anchor, switch cities and return from Planet. Verify no invalid geometry, workers or console errors, selected-area continuity and a visible change in planet-scale footprint. Review fixed-seed screenshots at several scales.
+- Auto browser tests: start authorized Auto Play with eligible rank, land pressure and sufficient funds, observe fresh worker approval and exact commitment; repeat with insufficient cash and emergency/utility interruptions, verify no unauthorized transaction, fund the city or solve the actual blocker and observe automatic retry. Pause Auto and require no new automatic actions. Run one active and one offscreen city with independently enabled Auto.
+
+### Long-duration simulation and balancing
+
+Add a reproducible extension of `bench/advisor-long-play.mjs` and the existing native bridge that records territory size, ring assessments/commissions, rank, denied reasons, actual treasury and committed cash, population, employment, aggregate developable land, operating services, waste, construction queue, snapshots and offscreen settlements. Use the same scenario engine and decisions as live Auto. Keep annual save/reload and daily cash invariants.
+
+| Scenario | Requirement |
+| --- | --- |
+| Seed 1842, Standard profile, 2 billion credits, initial 12 × 12 | Run Auto for 100 simulated years sequentially (36,500 days). Show actual progression through the funded ring gates, with no unresolved avoidable land-capacity approval loop. Reach 128 × 128 in the balanced ample-capital reference scenario. Record precise expansion years and measured population, available treasury, commitments, projects and waste. |
+| Lower starting capital and an initially unaffordable ring | Demonstrate a legitimate wait, spendable balance protection, valid income/funding or policy recovery and automatic expansion when the complete quote and reserve become affordable. |
+| Coastal, mountainous and offworld viable founding sites | Verify determinism, retained environmental restrictions and connected growth. Diagnose genuinely unsupported founding sites before city creation. |
+| Multiple independent starting locations, new 12 × 12 city beside an established city | Stress competing proposal revisions and offscreen decisions, then switch, restore snapshots and continue expansion without cross-city interference. Settlement reserves must remain disjoint for the entire run. |
+| Capital at 128 × 128 | Exercise density upgrades, maintenance, infrastructure improvement and actual regional trade. Confirm healthy operation within the territorial limit and no attempts to unlock a larger surface. |
+
+Capture matched release Wasm before/after measurements on an idle machine at 12 × 12, 32 × 32, 64 × 64 and 128 × 128. Exercise the existing 100,000-resident 3,600-tick workload and comparable mid-trip growth transitions. Report p50/p95 tick times, frame time/FPS, visible uploads, snapshot size, graph nodes/links, memory and worker scheduling. Target the established 10 Hz simulation, roughly 60 FPS, sub-10 ms p95 road-editor target, and provisional 15% comparable hybrid tick-regression budget. Measure resize latency separately from normal ticks and keep expensive terrain/geometry work off the renderer main thread. Multi-city save sizes must fit the existing bounded snapshot policy or undergo an explicitly validated compatibility change.
+
+Run `cargo test`, `cargo clippy --all-targets -- -D warnings`, `npm run unit`, `npm run lint`, `npm run build`, and the relevant campaign, planetary, road, large-map, advisor, service, management and save/load browser scenarios. Update city simulation and urban layout progress with actual verified results. Refresh Graphify and remove temporary test outputs for the individual runs.
+
+## 11. Release decision
+
+The feature is complete when a fresh managed game can be founded freely at an eligible planet-surface coordinate, start at 12 × 12, expand symmetrically through every earned and paid ring to 128 × 128, remain attached to its fixed reserved territory, and coexist with other independently growing cities. PEXI must perform the approved automatic expansion and follow-up development without manual intervention, while honoring the current finances, emergency priorities and authoritative ownership. Existing saved cities, buildings, residents, transport, finance and operational state must survive expansion and mixed-size campaign navigation.
+
+Balancing must be reviewed against the 100-year Auto results before release. This plan deliberately gives explicit initial values so that progression can be tuned from actual demand, capacity, income and infrastructure performance.
+
+## 12. Implementation and verification notes
+
+The current implementation adds Rust-owned territory metadata and centered ring transactions, geographic terrain sampling, migration of founded legacy locations, planetary surface picking, independent 12 × 12 founding, mixed-size full-state persistence, and per-settlement PEXI Auto. The UI recreates its size-dependent renderer from the committed simulation snapshot on a map-size change.
+
+The reference run uses the actual daily simulation ticks and the shared Auto policy, construction and expansion decision functions. A native bridge records the same engine commands and checks cash conservation and snapshot reload at checkpoints. During balancing, the first run exposed insufficient satisfaction at 96 × 96. A subsequent free-founding run exposed a park assessment whose initial single-lot scope excluded street access. The neighborhood park survey now includes surrounding road junctions and selects areas near underserved homes. The resumed city reached satisfaction 65 at day 780.
+
+| Verified flow | Observation |
+| --- | --- |
+| Legacy migration | The founded city retains its saved position and ID. Empty preset locations are removed. |
+| Browser founding | Two independent settlements founded at selected surface coordinates. |
+| Live browser Auto | Actual ready 12 × 12 settlement automatically approved its first ring and reopened at 24 × 24. |
+| Offscreen Auto | Rust advanced a ready offscreen city to 24 × 24 while the selected settlement remained 12 × 12. |
+| Funding recovery | An actual regional founding transfer left positive but insufficient credits for a ring. Rust rejected the purchase atomically, municipal finance restored the shortfall, and the enabled offscreen city then expanded. The operating reserve excludes one-time founding and land purchases. |
+| Mixed-size backup | Browser imported real 24 × 24 and 128 × 128 simulations and navigated 24 → 12 → 24 and 128 → 12 → 128. The exported Capital save restored over 7,000 residents with PEXI Auto running. |
+| Mature-city simulation | Before and after eliminating redundant job and staffing searches, the same 96 × 96 native checkpoint produced byte-identical snapshots after 10,800 ticks. Median day-averaged tick time was approximately 0.361 ms before and 0.283 ms afterward. |
+| Native 100,000-resident benchmark | 3,600 motion ticks before and after a live hybrid graph expansion, p95 3.603 ms and 4.138 ms respectively (14.82% change). The test passed its 15% provisional budget. |
+| Browser 128 × 128 stress | The 100,000-resident scenario passed layout editing, stale jobs, zoom and backup round-trip checks. The sampled close-view HUD reported 60.1 FPS and 5.40 ms p95 simulation tick. |
+
+The free-founding release-Wasm reference run purchased these five rings with assessed and reserved starter construction. The ledger and snapshot checks were successful at every transition.
+
+| Expansion | Game day | Residents before purchase | Land fee | Assessed starter work |
+| --- | ---: | ---: | ---: | ---: |
+| 12 → 24 | 16 | 96 | 108,000 | 33,900 |
+| 24 → 48 | 58 | 312 | 432,000 | 58,900 |
+| 48 → 64 | 199 | 930 | 448,000 | 101,400 |
+| 64 → 96 | 606 | 2,850 | 1,280,000 | 28,900 |
+| 96 → 128 | 1,087 | 7,310 | 1,792,000 | 11,400 |
+
+The release-Wasm run reached Capital at 128 × 128 and recorded 7,328 residents, 3,664 employed residents, satisfaction 71, 652 commissioned buildings, 1,896,458,349 treasury credits and no blocked construction at day 1,088. All 262 ordinary Auto approvals passed their funding preflight. Every ring reserved its quoted starter construction cost exactly, and cash conservation and full-state reload checks passed. The playtest resumed from real saved checkpoints during advisor and reserve corrections; its simulation clock, citizens and purchased territory were preserved throughout.
+
+The separate native run purchased its 128 × 128 ring on day 1,082, then continued through day 1,090 with the latest core. It finished at 7,066 residents, satisfaction 70, 656 buildings, and 1,898,737,295 treasury credits, with a further funded project approved at maximum territory and zero cash approval failures.
+
+The territorial fee and operating reserve are enforced by Rust. Before a ring qualifies, the UI displays a provisional 100,000-credit allowance. Once eligible, Rust assesses terrain-aware approaches from existing serviced streets and selects funded starter road and utility work. Manual players reserve the land fee and exact starter cost, then commission or cancel. The reservation shares the construction commitment ledger, survives v31 full-state saves, and releases its funds when cancelled or when revalidation fails. Auto performs the same reservation and commission automatically. Live resizing can wait for active road transitions to drain.
+
+Expansion also requires seven consecutive daily waste measurements. The measured backlog (cumulative generation less disposal) must remain within one average day's generation of the first measurement, allowing for refuse in transit. The existing 15% projected treatment margin and higher-rank school and clinic requirements remain in force. Auto can request additional waste facilities when the measured backlog grows beyond that tolerance. Legacy saves begin collecting the seven-day window on their next simulated day.
+
+The 100-year runner supports separate native scenarios at full simulation fidelity, with 36,500 days and 3,600 ticks per day per scenario. It records measured site conditions, daily approval affordability, conservation of account balances, ring transactions and periodic snapshot reloads. `PEXI_STOP_SIZE=0` continues simulation at maximum territory. The seed-1842 founding surveys identified these viable 12 × 12 starting locations before the extended runs:
+
+| Terrain | Surface coordinates | Buildable parcels | Water parcels | Floodplain parcels | Elevation range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Inland | (0.24, 0.42) | 144 | 0 | 0 | 2 |
+| Coastal | (-2.4, -1.1) | 89 | 55 | 79 | 2 |
+| Highland | (0.05, 0.1) | 144 | 0 | 5 | 4 |
+| Floodplain | (-4, -1.5) | 144 | 0 | 144 | 0 |
+
+The initial extended runs exposed a repeatable utility-placement failure. At day 730, inland demand was 5,864 power units with 5,742 delivered, despite 22,401 units of total generation capacity. Six buildings lacked supply while Auto repeatedly funded the same unrelated district. Utility proposals now survey the actual underserved site and surrounding street connections across active-city, offscreen and native Auto pathways. The simulations resumed from their full checkpoints, and all four reached 96 × 96 with zero cash approval failures by their latest confirmed checkpoints (days 780–1,080). Their latest populations were 3,580–3,824. Auto-generated district identifiers include the map size to preserve the intended location after a ring unlocks.
+
+Native tests and the full 185-test Wasm integration suite passed after the staged transaction and waste-history changes. Focused Auto and territory regression tests passed after the utility placement correction. The local browser confirmed manual reserve/cancel, automatic first-ring commission, two independent founding sites, and mixed-size round-trip switching. The four full-length scenarios are running with persistent checkpoints and reports. The full 100-year multi-terrain balancing gate requires completed simulations and remains open until all requested runs finish.

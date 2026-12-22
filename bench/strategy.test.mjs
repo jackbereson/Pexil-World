@@ -96,7 +96,7 @@ test("M6: earn town progression, unlock dense development and financing, and adv
       .filter(
         (tx) =>
           tx.id >= baseLedger &&
-          tx.from === "households" &&
+          tx.from === "households/income tax" &&
           tx.to === "treasury",
       )
       .reduce((sum, t) => sum + t.amount, 0);
@@ -145,7 +145,7 @@ test("M6: earn town progression, unlock dense development and financing, and adv
     after.economy.ledger.some(
       (tx) =>
         tx.from === "treasury" &&
-        tx.to === "regional bank" &&
+        tx.to === "regional bank/interest" &&
         tx.amount === 150,
     ),
   );
@@ -172,6 +172,7 @@ test("M6: category allocations constrain approval and plans can be reprioritized
     directive: directive(area, 24),
   });
   assert(blocked.blockers.some((b) => b.includes("allocation")));
+  assert(blocked.blockers.some((b) => b.includes(`${blocked.cost} required, 0 available`)));
   city = run.command({ command: "state" });
   run.command({
     command: "policy",

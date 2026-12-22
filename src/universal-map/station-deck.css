@@ -157,3 +157,18 @@
 #deckSafetyPanel button:disabled { opacity:.5;cursor:not-allowed; }
 #deckSafetyPanel h2 { margin:0 0 10px;font-size:16px; }
 #stationDeck[data-isolated="true"] #deckStats { color:#ff9277; }
+
+/* Reveal the construction view once its report arrives, keeping the orbit
+   visible beneath the modal during the short handoff. */
+#stationDeck {
+  transition: opacity 160ms ease-out;
+}
+#stationDeck[data-phase="loading"] {
+  opacity: 0;
+}
+#stationDeck::backdrop {
+  background: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  #stationDeck { transition: none; }
+}

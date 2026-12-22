@@ -13,6 +13,7 @@ export function development(city?: RegionalCity) {
   return city.built ? "Developed" : "Founded · vacant";
 }
 export type RegionalCity = {
+  territory?: import("./management").Territory | null;
   revision: number;
   built: number;
   building: number;
@@ -109,6 +110,7 @@ export type Intelligence = {
   eta: [number | null, number | null];
 };
 export type StationExterior = {
+  preview: boolean;
   moduleCount: number;
   levels: {
     index: number;
@@ -125,7 +127,7 @@ export type StationExterior = {
   }[];
 };
 export type Campaign = {
-  station_exterior?: StationExterior | null;
+  station_exterior: StationExterior;
   frontier: {
     sectors: Intelligence[];
     fleets: [Fleet, Fleet];

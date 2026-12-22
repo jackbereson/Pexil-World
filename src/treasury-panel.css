@@ -1,0 +1,359 @@
+#planningBar #cityTreasury {
+  height: auto;
+  min-width: 0;
+  font-family: var(--font-data);
+  white-space: nowrap;
+}
+#planningBar #cityTreasury[aria-expanded="true"] {
+  border-color: var(--ui-selection);
+  background: var(--ui-selection-surface);
+  color: var(--ui-selection-text);
+}
+#treasuryPanel {
+  position: fixed;
+  z-index: 31;
+  width: min(700px, calc(100vw - 16px));
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--radius-dialog);
+  box-shadow:
+    0 8px 24px var(--ui-shadow-strong),
+    inset 0 0 0 1px var(--ui-highlight);
+}
+#treasuryPanel::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--treasury-pointer, 50%) - 7px);
+  top: -8px;
+  width: 14px;
+  height: 14px;
+  transform: rotate(45deg);
+  border-top: 1px solid var(--ui-border-strong);
+  border-left: 1px solid var(--ui-border-strong);
+  background: var(--ui-panel);
+}
+.treasury-scroll {
+  position: relative;
+  max-height: var(--treasury-height, 80dvh);
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 12px;
+}
+#treasuryPanel h2,
+#treasuryPanel h3,
+#treasuryPanel p {
+  margin: 0;
+}
+#treasuryPanel h2 {
+  font-size: 24px;
+  line-height: 1.1;
+}
+#treasuryPanel h3 {
+  font-size: 15px;
+}
+#treasuryPanel .ui-icon {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+}
+#treasuryPanel strong {
+  font-family: var(--font-data);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.treasury-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.treasury-heading > .ui-icon {
+  width: 46px !important;
+  height: 46px !important;
+}
+.treasury-heading p {
+  color: var(--ui-muted);
+  font-size: 12px;
+  margin-top: 4px !important;
+}
+#treasuryClose {
+  margin-left: auto;
+  align-self: flex-start;
+  min-width: 30px;
+  height: 30px;
+}
+#treasuryPanel button {
+  border: 1px solid var(--ui-border);
+  background: var(--ui-control);
+  font-size: 12px;
+  height: 34px;
+}
+#treasuryPanel button:hover,
+#treasuryPanel button[aria-pressed="true"] {
+  background: var(--ui-selection-surface);
+  border-color: var(--ui-selection);
+  color: var(--ui-selection-text);
+}
+.treasury-status {
+  padding: 12px;
+  color: var(--ui-muted);
+}
+#treasuryContent {
+  display: grid;
+  gap: 8px;
+}
+.treasury-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.treasury-summary > div,
+.treasury-outlook > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  min-width: 0;
+}
+.treasury-summary > div {
+  background: var(--ui-raised);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+}
+.treasury-summary > div > span,
+.treasury-outlook span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+}
+.treasury-summary strong {
+  color: var(--ui-selection);
+  font-size: clamp(12px, 2vw, 20px) !important;
+  overflow-wrap: anywhere;
+}
+.treasury-summary > div:nth-child(2) strong {
+  color: var(--ui-text);
+}
+.treasury-summary .treasury-available {
+  border-color: var(--ui-selection);
+  background: var(--ui-selection-surface);
+}
+.treasury-periods {
+  display: flex;
+  gap: 6px;
+}
+.treasury-periods button {
+  min-width: 88px;
+}
+.treasury-breakdown {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: stretch;
+}
+.treasury-breakdown > div,
+.treasury-trend,
+#treasuryTransactionView {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+  padding: 9px;
+  background: var(--ui-raised);
+}
+.treasury-income {
+  --cash-color: var(--ui-success);
+}
+.treasury-expenses {
+  --cash-color: var(--ui-construction);
+}
+.treasury-section-title {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding-bottom: 6px;
+}
+.treasury-section-title strong {
+  margin-left: auto;
+  color: var(--cash-color);
+  font-size: 17px !important;
+}
+.treasury-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  border-top: 1px solid var(--ui-divider);
+  padding: 5px 0;
+}
+.treasury-row > div {
+  min-width: 0;
+  font-size: 12px;
+}
+.treasury-row strong {
+  font-size: 12px !important;
+}
+.treasury-meter {
+  background: var(--ui-control);
+  height: 6px;
+  border-radius: 4px;
+  margin-top: 4px;
+  overflow: hidden;
+}
+.treasury-meter i {
+  display: block;
+  height: 100%;
+  background: var(--cash-color);
+  border-radius: 4px;
+}
+.treasury-net {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--ui-success-surface);
+  border: 1px solid var(--ui-success);
+  padding: 8px 11px;
+  border-radius: var(--radius-card);
+  color: var(--ui-success);
+}
+.treasury-net h3 {
+  color: var(--ui-text);
+}
+.treasury-net strong {
+  font-size: 20px !important;
+  margin-left: auto;
+}
+.treasury-net.deficit {
+  border-color: var(--ui-danger);
+  color: var(--ui-danger);
+  background: color-mix(in srgb, var(--ui-panel) 82%, var(--ui-danger));
+}
+#treasuryChart {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  height: 60px;
+  position: relative;
+  padding: 0 6px;
+  margin: 4px 0;
+}
+#treasuryChart::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--ui-border-strong);
+}
+#treasuryChart span {
+  position: relative;
+  height: 100%;
+  flex: 0 0 calc((100% - 87px) / 30);
+  min-width: 2px;
+}
+#treasuryChart span::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--cash-height);
+  background: var(--ui-success);
+  bottom: 50%;
+  border-radius: 2px 2px 0 0;
+}
+#treasuryChart .negative::after {
+  top: 50%;
+  bottom: auto;
+  background: var(--ui-construction);
+  border-radius: 0 0 2px 2px;
+}
+.treasury-outlook {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-card);
+}
+.treasury-outlook > div + div {
+  border-left: 1px solid var(--ui-border);
+}
+#treasuryDebt,
+#treasuryForecast.deficit {
+  color: var(--ui-danger);
+}
+#treasuryForecast {
+  color: var(--ui-success);
+}
+.treasury-actions,
+.treasury-page {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.treasury-actions button {
+  height: 36px !important;
+}
+#treasuryTransactionRows {
+  max-height: 270px;
+  overflow: auto;
+  scrollbar-width: thin;
+  margin: 8px 0;
+}
+.treasury-transaction {
+  border-top: 1px solid var(--ui-divider);
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 2px;
+  align-items: center;
+}
+.treasury-transaction b {
+  font-size: 13px;
+  letter-spacing: 0;
+}
+.treasury-transaction small {
+  font-size: 10px;
+  letter-spacing: 0;
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
+}
+.treasury-transaction .positive {
+  color: var(--ui-success);
+}
+.treasury-transaction .negative {
+  color: var(--ui-construction);
+}
+@media (max-width: 560px) {
+  .treasury-scroll {
+    padding: 10px;
+  }
+  #treasuryPanel h2 {
+    font-size: 20px;
+  }
+  .treasury-summary {
+    gap: 4px;
+  }
+  .treasury-summary > div {
+    padding: 6px;
+    gap: 3px;
+  }
+  .treasury-summary .ui-icon {
+    width: 18px !important;
+    height: 18px !important;
+  }
+  .treasury-breakdown {
+    grid-template-columns: 1fr;
+  }
+  .treasury-periods button {
+    flex: 1;
+    min-width: 0;
+  }
+  .treasury-summary strong {
+    font-size: 13px !important;
+  }
+  .treasury-actions button {
+    gap: 4px;
+  }
+}

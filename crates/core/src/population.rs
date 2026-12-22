@@ -4,6 +4,17 @@ use crate::{
 };
 const DAY: usize = HALF_DAY * 2;
 const TRAVELLING: u16 = u16::MAX;
+
+fn household_payment(balances: &mut [i64], members: &[usize], due: u64) -> u64 {
+    let mut remaining = due;
+    for &member in members {
+        let paid = remaining.min(balances[member].max(0) as u64);
+        balances[member] -= paid as i64;
+        remaining -= paid;
+        if remaining == 0 { break; }
+    }
+    due - remaining
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Population {
     tick: u32,
@@ -34,6 +45,106 @@ pub struct Population {
     report: Vec<f64>,
 }
 impl Population {
+    pub(crate) fn reserve_territory(&mut self, revision: u64, target: usize) -> Result<serde_json::Value, String> {
+        let city = self.management.as_mut().ok_or("City not initialized")?;
+        if let Some(pending) = &city.territory_progress.pending {
+            if pending.target == target { return Ok(city.ui_state()); }
+            return Err("An expansion is already reserved".into());
+        }
+        let quote = crate::territory::assessment(city, self.size).ok_or("No further territory is available")?;
+        if revision != quote.revision || target != quote.target { return Err("Territorial assessment changed; reassess the next ring".into()); }
+        if !quote.blockers.is_empty() { return Err(quote.blockers.join(". ")); }
+        let progress = &mut city.territory_progress;
+        progress.sequence = progress.sequence.checked_add(1).ok_or("Territory transaction IDs exhausted")?;
+        let reservation = crate::territory::Reservation { id: progress.sequence, target, fee: quote.fee, starter_budget: quote.starter_budget };
+        city.committed += reservation.cost();
+        progress.pending = Some(reservation);
+        city.revision += 1;
+        Ok(city.ui_state())
+    }
+
+    fn release_territory(&mut self, id: u64) -> Result<crate::territory::Reservation, String> {
+        let city = self.management.as_mut().ok_or("City not initialized")?;
+        let reservation = city.territory_progress.pending.as_ref().filter(|p| p.id == id).ok_or("Unknown reserved expansion")?.clone();
+        city.committed = city.committed.checked_sub(reservation.cost()).ok_or("Invalid expansion commitment")?;
+        city.territory_progress.pending = None;
+        city.territory_progress.last_cancelled = Some(id);
+        city.revision += 1;
+        Ok(reservation)
+    }
+
+    pub(crate) fn cancel_territory(&mut self, id: u64) -> Result<serde_json::Value, String> {
+        if self.management.as_ref().is_some_and(|c| c.territory_progress.last_cancelled == Some(id)) { return Ok(self.management.as_ref().unwrap().ui_state()); }
+        self.release_territory(id)?;
+        Ok(self.management.as_ref().unwrap().ui_state())
+    }
+
+    pub(crate) fn commission_territory(&mut self, id: u64) -> Result<serde_json::Value, String> {
+        if self.management.as_ref().is_some_and(|c| c.territory_progress.last_commissioned == Some(id)) { return Ok(self.management.as_ref().unwrap().ui_state()); }
+        if self.traffic.draining() { return Err("Wait for the road network to finish its active transition".into()); }
+        let reservation = self.release_territory(id)?;
+        let city = self.management.as_ref().unwrap();
+        let quote = crate::territory::assessment(city, self.size).ok_or("No further territory is available")?;
+        if !quote.blockers.is_empty() { return Err(quote.blockers.join(". ")); }
+        if quote.target != reservation.target || quote.fee != reservation.fee || quote.starter_budget != reservation.starter_budget {
+            return Err("Ring proposal changed; reservation released. Reassess expansion".into());
+        }
+        self.apply_territory(quote.revision, quote.target)?;
+        let city = self.management.as_mut().unwrap();
+        city.territory_progress.last_commissioned = Some(id);
+        city.territory_progress.last_cancelled = None;
+        Ok(city.ui_state())
+    }
+
+    pub(crate) fn expand_territory(&mut self, revision: u64, target: usize) -> Result<serde_json::Value, String> {
+        if target == self.size && self.management.as_ref().is_some_and(|c| c.territory.as_ref().is_some_and(|t| t.revision > 0)) { return Ok(self.management.as_ref().unwrap().ui_state()); }
+        self.reserve_territory(revision, target)?;
+        let id = self.management.as_ref().unwrap().territory_progress.pending.as_ref().unwrap().id;
+        self.commission_territory(id)
+    }
+
+    fn apply_territory(&mut self,revision:u64,target:usize)->Result<serde_json::Value,String>{
+        let city=self.management.as_ref().ok_or("City not initialized")?;
+        if target==self.size && city.territory.as_ref().is_some_and(|t|t.revision>0) {return Ok(city.ui_state());}
+        let quote=crate::territory::assessment(city,self.size).ok_or("No further territory is available")?;
+        if revision!=quote.revision || target!=quote.target{return Err("Territorial assessment changed; reassess the next ring".into());}
+        if !quote.blockers.is_empty(){return Err(quote.blockers.join(". "));}
+        if self.traffic.draining(){return Err("Wait for the road network to finish its active transition".into());}
+        let map=crate::territory::ResizeMap::new(self.size,target)?;
+        // Create a detached candidate so invalid graph or journey mappings never mutate the current city.
+        let bytes=bincode::serialize(self).map_err(|error|error.to_string())?;
+        let mut candidate:Population=bincode::deserialize(&bytes).map_err(|error|error.to_string())?;
+        let next=candidate.management.as_mut().unwrap();
+        next.urban=city.urban.clone();next.events=city.events.clone();next.specializations=city.specializations.clone();next.event_world=city.event_world;
+        next.territory=city.territory.clone();
+        next.territory_progress=city.territory_progress.clone();
+        if next.territory.is_none(){next.territory=Some(crate::territory::Territory{body:"terra".into(),position:[0.26,0.42],owner:city.id.clone(),auto:false,revision:0,surface_seed:None});}
+        next.resize_territory(&map);
+        candidate.kinds=map.remap_sites(&candidate.kinds,-1);
+        candidate.road_modes=next.road_modes.clone();
+        for plot in &mut candidate.plots{*plot=plot.map(|id|map.site(id as usize) as u16);}
+        for id in candidate.home.iter_mut().chain(candidate.work.iter_mut()).chain(candidate.at.iter_mut()){
+            if *id!=TRAVELLING{*id=map.node_option(*id as usize).ok_or("An active residence or trip cannot be mapped to the new city")? as u16;}
+        }
+        for person in &mut candidate.people{if let Some(a)=&mut person.appointment{a.site=map.site(a.site);}}
+        for walk in candidate.bus_walks.values_mut(){walk.origin=map.node(walk.origin);walk.destination=map.node(walk.destination);walk.board=map.node(walk.board);walk.alight=map.node(walk.alight);for node in &mut walk.next_stops{*node=map.node(*node);}}
+        candidate.rail.resize_territory(&map);
+        let net=next.surface_network(target);
+        candidate.traffic.resize_territory(&map,net,&mut candidate.trips)?;
+        next.treasury-=quote.fee;next.spent=next.spent.saturating_add(quote.fee);next.economy.contractors+=quote.fee;
+        next.economy.post(candidate.tick,"treasury","territory survey and development",quote.fee);
+        next.territory.as_mut().unwrap().revision+=1;
+        candidate.size=target;
+        candidate.report[8]=candidate.traffic.net.nodes.len() as f64;
+        candidate.report[9]=(candidate.traffic.net.links.len()-candidate.traffic.net.closed) as f64;
+        if let Some(proposal)=quote.starter_plan {
+            candidate.management_command(crate::management::Command::Approve{proposal})?;
+        }
+        if !candidate.matches(target,self.active_count){return Err("Expanded city failed settlement validation".into());}
+        if candidate.total_funds()!=self.total_funds(){return Err("Expansion would violate cash conservation".into());}
+        *self=candidate;
+        Ok(self.management.as_ref().unwrap().ui_state())
+    }
     pub fn new(count: usize, seed: u32, size: usize, kinds: &[i8]) -> Self {
         assert!(
             count <= 100_000
@@ -230,6 +341,10 @@ impl Population {
         self.report[9] = (net.links.len() - net.closed) as f64;
         self.traffic.install(net);
     }
+    pub(crate) fn install_planet_survey(&mut self,terrain:crate::terrain::Terrain){
+        if let Some(city)=self.management.as_mut(){city.terrain=Some(terrain);city.revision+=1;}
+        self.sync_management_roads();
+    }
 
     fn sandbox_layout(
         &mut self,
@@ -366,7 +481,45 @@ impl Population {
         &mut self,
         command: crate::management::Command,
     ) -> Result<serde_json::Value, String> {
+        self.management_command_with_view(command, false)
+    }
+
+    pub fn management_command_with_view(
+        &mut self,
+        command: crate::management::Command,
+        view_only: bool,
+    ) -> Result<serde_json::Value, String> {
         use crate::management::{City, Command, Household};
+        if matches!(&command, Command::AssessTerritory) {
+            let city=self.management.as_ref().ok_or("City not initialized")?;
+            return Ok(serde_json::to_value(crate::territory::assessment(city,self.size)).unwrap());
+        }
+        if let Command::ApproveTerritory { revision, target } = &command {
+            return self.expand_territory(*revision,*target);
+        }
+        if let Command::ReserveTerritory { revision, target } = &command { return self.reserve_territory(*revision,*target); }
+        if let Command::CommissionTerritory { id } = &command { return self.commission_territory(*id); }
+        if let Command::CancelTerritory { id } = &command { return self.cancel_territory(*id); }
+        if matches!(&command, Command::AuditState) {
+            let city = self.management.as_ref().ok_or("City not initialized")?;
+            let mut cargo = std::collections::BTreeMap::<String, (usize, u64, u32)>::new();
+            for &index in &city.logistics.active_shipments {
+                let shipment = &city.logistics.shipments[index];
+                let key = format!("{:?}/{:?}", shipment.commodity, shipment.state);
+                let totals = cargo.entry(key).or_default();
+                totals.0 += 1;
+                totals.1 += shipment.quantity;
+                totals.2 = totals.2.max(self.tick.saturating_sub(shipment.departed.unwrap_or(shipment.created)));
+            }
+            return Ok(serde_json::json!({
+                "total_funds": self.total_funds(), "initial_total": city.economy.initial_total,
+                "employers": city.economy.employers, "landlords": city.economy.landlords,
+                "shops": city.economy.shops, "contractors": city.economy.contractors,
+                "departed": city.economy.departed, "ledger_records": city.economy.ledger.len(),
+                "shipment_records": city.logistics.shipments.len(), "household_records": city.households.len(),
+                "active_cargo": cargo, "trip_slots": self.trips.len()
+            }));
+        }
         if let Command::SandboxLayout {
             settings,
             kinds,
@@ -613,7 +766,19 @@ impl Population {
                 revision,
             } => city.prioritize(plan_id, priority, revision)?,
             Command::State => (),
+            Command::AuditState => unreachable!("Handled before borrowing the city"),
             Command::UiState => return Ok(city.ui_state()),
+            Command::TerritoryAuto { enabled } => {
+                if let Some(territory)=city.territory.as_mut(){territory.auto=enabled;city.revision+=1;}
+            }
+            Command::AssessTerritory | Command::ApproveTerritory { .. } | Command::ReserveTerritory { .. } | Command::CommissionTerritory { .. } | Command::CancelTerritory { .. } => unreachable!("Handled before borrowing the city"),
+            Command::TreasuryReport { days, before } => return city.treasury_report(self.tick, days, before, &[]),
+            Command::BuildingCashflows { sites } => {
+                if sites.len() > 1024 || sites.iter().any(|&site| site >= city.sites.len()) {
+                    return Err("Invalid cashflow viewport".into());
+                }
+                return Ok(serde_json::json!({"city_id":city.id,"effects":city.economy.cash_feedback.take_visible(self.tick, &sites)}));
+            }
             Command::MaintenanceCoverage { site } => {
                 if !city.services.facilities.get(&site).is_some_and(|facility| {
                     facility.kind == crate::services::ServiceKind::Maintenance
@@ -632,7 +797,7 @@ impl Population {
             Command::Initialize { .. } | Command::SandboxLayout { .. } => unreachable!(),
         }
         if refresh_events { city.observe_events(self.tick, self.seed, self.size, false); }
-        let result = city.state_json();
+        let result = if view_only { city.ui_state() } else { city.state_json() };
         if sync {
             self.sync_management_roads();
         }
@@ -762,7 +927,7 @@ impl Population {
     }
 
     fn dispatch_cargo(&mut self) {
-        use crate::logistics::CargoState;
+        use crate::logistics::{CargoState, Commodity};
         let Some(city) = self.management.as_mut() else {
             return;
         };
@@ -770,36 +935,48 @@ impl Population {
         city.prepare_cargo(self.tick, self.size, &self.traffic.net);
         city.prepare_waste(self.tick, self.size);
         let mut changed = old_count != city.logistics.shipments.len();
-        let active = city
+        let (active, active_waste) = city
             .logistics
             .active_shipments
             .iter()
             .filter(|&&id| city.logistics.shipments[id].state == CargoState::InTransit)
-            .count();
+            .fold((0usize, 0usize), |(general, waste), &id| {
+                if city.logistics.shipments[id].commodity == Commodity::Waste { (general, waste + 1) }
+                else { (general + 1, waste) }
+            });
         let mut slots = 64usize.saturating_sub(active);
+        // Commissioned treatment facilities provide dedicated collection trucks.
+        // Each remains a real routed road vehicle with a finite cargo load.
+        let waste_capacity = city.utilities.waste.facilities.values()
+            .filter(|facility| city.utilities.coverage[facility.site].supplied())
+            .map(|facility| facility.capacity as usize).sum::<usize>();
+        let mut waste_slots = (waste_capacity.div_ceil(64).min(256)).saturating_sub(active_waste);
         let mut local = vec![];
         let pending: Vec<_> = city.logistics.active_shipments.iter().copied().collect();
         for id in pending {
             let ship = &mut city.logistics.shipments[id];
-            if !matches!(ship.state, CargoState::Reserved | CargoState::Blocked) || slots == 0 {
+            if !matches!(ship.state, CargoState::Reserved | CargoState::Blocked) {
                 continue;
             }
+            let slots = if ship.commodity == Commodity::Waste { &mut waste_slots } else { &mut slots };
+            if *slots == 0 { continue; }
             if ship.origin == ship.destination {
                 ship.state = CargoState::Reserved;
                 local.push(ship.id);
                 continue;
             }
-            if ship.id >= self.trips.len() {
-                self.trips.resize_with(ship.id + 1, Trip::default);
+            let vehicle = crate::logistics::freight_vehicle(id);
+            if vehicle >= self.trips.len() {
+                self.trips.resize_with(vehicle + 1, Trip::default);
             }
-            let trip = &mut self.trips[ship.id];
+            let trip = &mut self.trips[vehicle];
             trip.goal = ship.destination;
             trip.started = self.tick;
-            if self.traffic.depart(ship.id, ship.origin, trip) {
+            if self.traffic.depart(vehicle, ship.origin, trip) {
                 changed = true;
                 ship.state = CargoState::InTransit;
                 ship.departed = Some(self.tick);
-                slots -= 1;
+                *slots -= 1;
             } else {
                 if ship.state != CargoState::Blocked {
                     changed = true;
@@ -830,7 +1007,7 @@ impl Population {
         }
         for facility in city.services.facilities.values() {
             let site = facility.site;
-            if !city.utilities.coverage[site].supplied() {
+            if !city.utilities.coverage[site].supplied() || counts[site] >= facility.staff_needed() {
                 continue;
             }
             let node = self.node_for(site);
@@ -895,6 +1072,20 @@ impl Population {
                 used[work as usize] += 1;
             }
         }
+        // A mature city may have thousands of empty plots and very few
+        // available positions. Eliminate unavailable plots once per matching
+        // pass, retaining the original ascending site order for tie-breaking.
+        let vacancies: Vec<_> = city.sites.iter().enumerate().filter_map(|(site, _)| {
+            let capacity = city.job_capacity(site);
+            (capacity > used[site] && city.utilities.coverage[site].supplied())
+                .then_some((site, capacity))
+        }).collect();
+        let mut remaining_slots: u64 = vacancies.iter()
+            .map(|&(site, capacity)| u64::from(capacity - used[site])).sum();
+        if remaining_slots == 0 {
+            return;
+        }
+        let mut reachability = std::collections::BTreeMap::new();
         for id in 0..self.plots.len() {
             if !self.active[id]
                 || self.employed[id]
@@ -905,17 +1096,14 @@ impl Population {
                 continue;
             }
             let home = self.plots[id][0] as usize;
-            let mut reachable = self.traffic.net.round_trip_reachable(self.home[id] as usize);
-            city.extend_specialty_reachability(self.home[id] as usize, &self.traffic.net, &mut reachable);
-            let site = city
-                .sites
-                .iter()
-                .enumerate()
-                .filter(|(site, _)| {
-                    city.job_capacity(*site) > used[*site]
-                        && city.utilities.coverage[*site].supplied()
-                        && reachable[self.node_for(*site) as usize]
-                })
+            let origin = self.home[id] as usize;
+            let reachable = reachability.entry(origin).or_insert_with(|| {
+                let mut reachable = self.traffic.net.round_trip_reachable(origin);
+                city.extend_specialty_reachability(origin, &self.traffic.net, &mut reachable);
+                reachable
+            });
+            let site = vacancies.iter().copied()
+                .filter(|&(site, capacity)| capacity > used[site] && reachable[self.node_for(site) as usize])
                 .min_by_key(|(site, _)| {
                     (home / self.size).abs_diff(*site / self.size)
                         + (home % self.size).abs_diff(*site % self.size)
@@ -926,6 +1114,10 @@ impl Population {
             self.plots[id][1] = site as u16;
             self.employed[id] = true;
             used[site] += 1;
+            remaining_slots -= 1;
+            if remaining_slots == 0 {
+                break;
+            }
         }
     }
     fn assign_service_visits(&mut self) {
@@ -1401,12 +1593,15 @@ impl Population {
         }
     }
     fn settle_day(&mut self) {
+        use crate::cash_feedback::CashKind;
         let Some(city) = self.management.as_mut() else {
             return;
         };
         let mut wages = 0;
         let mut attendance = std::collections::BTreeMap::<usize, u64>::new();
         let mut firm_wages = std::collections::BTreeMap::<usize, u64>::new();
+        let mut public_wages = 0;
+        let mut market_sales = std::collections::BTreeMap::<usize, u64>::new();
         let mut rents = 0;
         let mut sales = 0;
         let mut taxes = 0;
@@ -1423,8 +1618,8 @@ impl Population {
                 if let Some(f) = city.services.facilities.get_mut(&site) {
                     f.operating += paid;
                 }
-                city.economy
-                    .post(self.tick, "treasury", "public service staff", paid);
+                public_wages += paid;
+                city.economy.cash_feedback.record(self.tick, site, CashKind::Spent, paid);
                 paid
             } else if let Some(firm) = city.logistics.businesses.get_mut(&site) {
                 let reserve=city.specializations.facilities.get(&site).filter(|f|matches!(f.operation.as_str(),"bank"|"financial_center"))
@@ -1445,15 +1640,15 @@ impl Population {
             self.balance[id] -= tax as i64;
             city.treasury += tax;
             taxes += tax;
+            city.economy.cash_feedback.record(self.tick, site, CashKind::Received, tax);
         }
         for household in &mut city.households {
             if !household.active {
                 continue;
             }
-            let id = household.members[0];
             let due = u64::from(city.services.fields[household.home].rent.max(10));
-            let rent = (self.balance[id].max(0) as u64).min(due);
-            self.balance[id] -= rent as i64;
+            let rent = household_payment(&mut self.balance, &household.members, due);
+            city.economy.cash_feedback.record(self.tick, household.home, CashKind::Received, rent);
             if let Some(owner) = city.sites[household.home]
                 .owner
                 .and_then(|id| city.logistics.businesses.get_mut(&id))
@@ -1487,18 +1682,15 @@ impl Population {
                         + (firm.site % self.size).abs_diff(home % self.size)
                 });
             if let Some(market) = market {
-                if self.balance[id] >= 15 {
-                    self.balance[id] -= 15;
+                let price = crate::logistics::GOODS_RETAIL_PRICE;
+                let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
+                if savings >= price {
+                    household_payment(&mut self.balance, &household.members, price);
                     market.goods -= 1;
-                    market.balance += 15;
+                    market.balance += price;
                     market.sold += 1;
                     city.logistics.goods_sold += 1;
-                    city.economy.post(
-                        self.tick,
-                        "households",
-                        &format!("business/{}", market.site),
-                        15,
-                    );
+                    *market_sales.entry(market.site).or_default() += price;
                 }
             } else if city
                 .logistics
@@ -1506,8 +1698,7 @@ impl Population {
                 .values()
                 .all(|b| b.kind != crate::logistics::BusinessKind::Market || city.specializations.facilities.get(&b.site).is_some_and(|f|!crate::specialized::consumer_market(&f.operation)))
             {
-                let purchase = (self.balance[id].max(0) as u64).min(15);
-                self.balance[id] -= purchase as i64;
+                let purchase = household_payment(&mut self.balance, &household.members, 15);
                 city.economy.shops += purchase;
                 sales += purchase;
             }
@@ -1515,6 +1706,12 @@ impl Population {
         for (site, amount) in firm_wages {
             city.economy
                 .post(self.tick, &format!("business/{site}"), "households", amount);
+            city.economy.cash_feedback.record(self.tick, site, CashKind::Spent, amount);
+        }
+        city.economy.post(self.tick, "treasury", "public service staff", public_wages);
+        for (site, amount) in market_sales {
+            city.economy.post(self.tick, "households", &format!("business/{site}"), amount);
+            city.economy.cash_feedback.record(self.tick, site, CashKind::Received, amount);
         }
         if !city.specializations.is_empty() {
             city.sync_specializations();
@@ -1524,15 +1721,12 @@ impl Population {
             city.operate_specialty_production(self.size, &self.traffic.net, &attendance, self.tick);
             city.operate_civic_day(self.tick);
         }
+        city.reinvest_private_income(self.tick, &attendance);
         city.produce(&attendance);
         city.generate_and_process_waste(self.tick);
+        let remapped = city.logistics.prune_retired_shipments();
         if crate::management::building_damage_enabled() {
-            let wear = crate::management::profile_rules().daily_wear(self.tick);
-            for site in &mut city.sites {
-                if site.kind >= 0 {
-                    site.condition = site.condition.saturating_sub(wear);
-                }
-            }
+            city.age_buildings(self.tick, self.seed);
             city.maintain_buildings(self.size, &self.traffic.net, &attendance);
         }
         let employed = self
@@ -1546,10 +1740,57 @@ impl Population {
             ("employers", "households", wages),
             ("households", "landlords", rents),
             ("households", "retail", sales),
-            ("households", "treasury", taxes),
+            ("households/income tax", "treasury", taxes),
         ] {
             city.economy.post(self.tick, from, to, amount);
         }
+        if let Some(remapped) = remapped {
+            assert!(self.compact_freight_trips(&remapped));
+        }
+    }
+
+    fn compact_freight_trips(&mut self, mapping: &[(usize, usize)]) -> bool {
+        use crate::logistics::FREIGHT_BASE;
+        if mapping.iter().any(|&(from, to)| from >= self.trips.len() || to > u32::MAX as usize) {
+            return false;
+        }
+        let vehicles = mapping.iter().map(|&(from, to)| (from as u32, to as u32)).collect();
+        if !self.traffic.remap_freight_vehicles(&vehicles) { return false; }
+        let moving: Vec<_> = mapping.iter().map(|&(from, to)| (to, std::mem::take(&mut self.trips[from]))).collect();
+        for index in (FREIGHT_BASE..self.trips.len()).step_by(3) { self.trips[index] = Trip::default(); }
+        // Territory resizing remaps even the default trip goals. Only actual
+        // bus and emergency vehicle IDs can justify retaining nonfreight slots.
+        let mut length = self.plots.len();
+        if let Some(city) = &self.management {
+            length = length.max(city.buses.routes.iter().filter(|route| route.moving)
+                .map(|route| route.id + 1).max().unwrap_or(0));
+            length = length.max(city.services.incidents.iter().filter(|incident|
+                incident.status == crate::services::IncidentStatus::Responding)
+                .map(|incident| incident.id + 1).max().unwrap_or(0));
+        }
+        for (id, trip) in moving {
+            length = length.max(id + 1);
+            if id >= self.trips.len() { self.trips.resize_with(id + 1, Trip::default); }
+            self.trips[id] = trip;
+        }
+        self.trips.truncate(length);
+        self.trips.shrink_to_fit();
+        true
+    }
+
+    pub(crate) fn migrate_freight_slots(&mut self, legacy: bool) -> bool {
+        let Some(city) = self.management.as_ref() else { return true; };
+        if city.logistics.shipments.is_empty() { return true; }
+        if !legacy && self.trips.len() <= crate::logistics::freight_vehicle(city.logistics.shipments.len()) + 8192 {
+            return true;
+        }
+        let mapping: Vec<_> = city.logistics.shipments.iter().enumerate()
+            .filter(|(_, shipment)| shipment.state == crate::logistics::CargoState::InTransit)
+            .map(|(index, shipment)| {
+                let vehicle = crate::logistics::freight_vehicle(index);
+                (if legacy { shipment.id } else { vehicle }, vehicle)
+            }).collect();
+        self.compact_freight_trips(&mapping)
     }
     fn depart_households(&mut self) {
         let Some(city) = self.management.as_mut() else {
@@ -1623,6 +1864,37 @@ impl Population {
         city.economy.departed += savings;
         city.economy
             .post(self.tick, "households", "departed households", savings);
+    }
+
+    /// Residents retain their IDs and savings through retirement. Natural
+    /// cohort turnover releases homes only after the last member has died.
+    fn retire_old_cohorts(&mut self) {
+        let Some(city) = self.management.as_mut() else { return; };
+        let mut departed = 0;
+        for household in &mut city.households {
+            if !household.active { continue; }
+            let mut estate = 0;
+            household.members.retain(|&id| {
+                let lifespan = 80 + ((self.seed ^ (id as u32).wrapping_mul(2654435761)) % 16) as u8;
+                if self.people[id].age < lifespan || self.at[id] != self.home[id] || self.balance[id] < 0 { return true; }
+                self.active[id] = false;
+                self.employed[id] = false;
+                self.active_count -= 1;
+                self.people[id].appointment = None;
+                estate += self.balance[id].max(0) as u64;
+                self.balance[id] = 0;
+                city.revision += 1;
+                false
+            });
+            if let Some(&heir) = household.members.first() {
+                self.balance[heir] += estate as i64;
+            } else {
+                household.active = false;
+                departed += estate;
+            }
+        }
+        city.economy.departed += departed;
+        city.economy.post(self.tick, "households/estates", "departed households", departed);
     }
     pub fn recycler_staff(&self) -> u32 {
         let Some(city) = self.management.as_ref() else {
@@ -1826,6 +2098,9 @@ impl Population {
             }
         }
         if advance_management && self.tick.is_multiple_of(60) {
+            if self.tick > 0 && (self.tick as usize).is_multiple_of(DAY) {
+                self.retire_old_cohorts();
+            }
             self.depart_households();
             self.staff_services();
             self.match_jobs();
@@ -1905,7 +2180,13 @@ impl Population {
             if id >= crate::logistics::FREIGHT_BASE {
                 if let Some(city) = self.management.as_mut() {
                     match (id - crate::logistics::FREIGHT_BASE) % 3 {
-                        0 => city.receive_cargo(id, self.tick),
+                        0 => {
+                            let index = (id - crate::logistics::FREIGHT_BASE) / 3;
+                            if let Some(ship) = city.logistics.shipments.get(index) {
+                                city.receive_cargo(ship.id, self.tick);
+                            }
+                            self.trips[id] = Trip::default();
+                        },
                         1 => city.buses.arrive(id, self.tick, &mut bus_arrivals),
                         _ => city.resolve_incident(id, self.tick),
                     }
@@ -2115,6 +2396,16 @@ impl Population {
         self.sample_walks(view);
         let t = &mut self.traffic;
         t.sample(view);
+        if let Some(city) = &self.management {
+            for car in &mut t.visible {
+                let vehicle = car[0] as usize;
+                if vehicle >= crate::logistics::FREIGHT_BASE && (vehicle - crate::logistics::FREIGHT_BASE).is_multiple_of(3) {
+                    if let Some(shipment) = city.logistics.shipments.get((vehicle - crate::logistics::FREIGHT_BASE) / 3) {
+                        car[0] = shipment.id as f32;
+                    }
+                }
+            }
+        }
         let lanes = t.net.links.len() - t.net.closed;
         let nodes = t.net.nodes.len();
         let bytes = count * (27 + std::mem::size_of::<Trip>()) + t.storage();
@@ -3142,6 +3433,63 @@ mod tests {
         let report = population.step([44., 44., 300., 300.]);
         assert_eq!(report[1], 0.);
         assert_eq!(report[6], 0.);
+    }
+    #[test]
+    fn household_expenses_and_estates_use_actual_member_balances() {
+        let mut kinds = vec![-1; 144];
+        kinds[0] = 0;
+        kinds[1] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "cohort".into(), founded: true, levels: vec![1; 144], locks: vec![false; 144], view_only: false,
+        }).unwrap();
+        population.balance = vec![20, 100];
+        assert_eq!(household_payment(&mut population.balance, &[0, 1], 35), 35);
+        assert_eq!(population.balance, vec![0, 85]);
+        let conserved = population.total_funds();
+        population.at.clone_from(&population.home);
+        population.people[0].age = 96;
+        population.retire_old_cohorts();
+        assert_eq!(population.active_count, 1);
+        assert_eq!(population.balance, vec![0, 85]);
+        assert_eq!(population.total_funds(), conserved);
+        population.people[1].age = 96;
+        population.retire_old_cohorts();
+        assert_eq!(population.active_count, 0);
+        assert_eq!(population.total_funds(), conserved);
+        assert_eq!(population.plots.len(), 2);
+        assert!(population.matches(12, 0));
+    }
+    #[test]
+    fn retired_freight_slots_compact_without_losing_a_live_delivery() {
+        use crate::logistics::{CargoState, Commodity, Shipment, FREIGHT_BASE};
+        let mut population = Population::new(0, 1842, 12, &vec![-1; 144]);
+        population.management_command(Command::Initialize {
+            id: "freight-slots".into(), founded: true, levels: vec![1; 144], locks: vec![false; 144], view_only: false,
+        }).unwrap();
+        let previous_vehicle = FREIGHT_BASE + 3 * 100_000;
+        let destination = population.node_for(4) as usize;
+        let city = population.management.as_mut().unwrap();
+        city.utilities.waste.facilities.insert(4, crate::utilities::WasteFacility {
+            site: 4, capacity: 80, stock: 0, processed: 0,
+        });
+        city.utilities.waste.generated = 64;
+        city.logistics.shipments.push(Shipment {
+            id: previous_vehicle, commodity: Commodity::Waste, quantity: 64, seller: None, buyer: None,
+            project: None, waste_site: Some(4), origin: 0, destination,
+            state: CargoState::InTransit, payment: 0, created: 0, departed: Some(0), delivered: None,
+        });
+        city.logistics.active_shipments.insert(0);
+        population.trips.resize_with(previous_vehicle + 1, Trip::default);
+        population.trips[previous_vehicle].goal = destination;
+        assert!(population.traffic.depart(previous_vehicle, 0, &mut population.trips[previous_vehicle]));
+        assert!(population.migrate_freight_slots(true));
+        assert_eq!(population.trips.len(), FREIGHT_BASE + 1);
+        for _ in 0..180 { population.step([44., 44., 300., 300.]); }
+        let city = population.management.as_ref().unwrap();
+        assert_eq!(city.logistics.shipments[0].id, previous_vehicle);
+        assert_eq!(city.logistics.shipments[0].state, CargoState::Delivered);
+        assert_eq!(city.utilities.waste.collected, 64);
     }
     #[test]
     fn two_shuttles_transfer_real_passengers_without_losing_ids() {

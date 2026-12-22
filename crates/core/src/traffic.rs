@@ -47,6 +47,51 @@ pub struct Traffic {
     pub grades: Vec<f32>,
 }
 impl Traffic {
+    pub(crate) fn remap_freight_vehicles(&mut self, mapping: &std::collections::BTreeMap<u32, u32>) -> bool {
+        let mut valid = true;
+        let mut remap = |vehicle: &mut u32| {
+            if let Some(&next) = mapping.get(vehicle) { *vehicle = next; }
+            else if *vehicle != EMPTY && (*vehicle as usize) >= crate::logistics::FREIGHT_BASE
+                && (*vehicle as usize - crate::logistics::FREIGHT_BASE).is_multiple_of(3) { valid = false; }
+        };
+        for lane in &mut self.lanes {
+            for vehicle in &mut lane.slots { remap(vehicle); }
+            remap(&mut lane.incoming);
+        }
+        for queue in &mut self.pending { for vehicle in queue { remap(vehicle); } }
+        self.candidates.clear();
+        valid
+    }
+    pub(crate) fn resize_territory(&mut self, map:&crate::territory::ResizeMap, net:Network, trips:&mut [Trip]) -> Result<(),String> {
+        if self.draining(){return Err("Wait for the current road changes to finish draining".into());}
+        let mut links=vec![None;self.net.links.len()];
+        let old_street_end=4+2*crate::plan::segments(map.old);
+        for (id,edge) in self.net.links.iter().enumerate(){
+            links[id]=if id<4 {Some(id)} else if id<old_street_end {Some(4+2*map.road((id-4)/2)+(id-4)%2)} else if id>=map.old_base_links {Some(map.new_base_links+id-map.old_base_links)} else {
+                map.node_option(edge.from).zip(map.node_option(edge.to)).and_then(|(from,to)|net.links.iter().position(|e|e.from==from&&e.to==to&&e.kind==edge.kind))
+            };
+            if self.lanes[id].load>0 && links[id].is_none(){return Err("An operational peripheral road requires its vehicles to finish the journey before expansion".into());}
+        }
+        let mut new_lanes:Vec<Lane>=net.links.iter().map(|e|Lane{slots:vec![EMPTY;e.capacity],incoming:EMPTY,load:0}).collect();
+        for (id,lane) in self.lanes.iter_mut().enumerate(){
+            if let Some(next)=links[id] {
+                if lane.load>0 && lane.slots.len()!=new_lanes[next].slots.len(){return Err("A moving lane cannot change length during expansion".into());}
+                if lane.slots.len()==new_lanes[next].slots.len(){std::mem::swap(lane,&mut new_lanes[next]);}
+            }
+        }
+        let mut pending=vec![VecDeque::new();net.nodes.len()];
+        for (id,queue) in self.pending.iter_mut().enumerate(){if !queue.is_empty(){let next=map.node_option(id).ok_or("A peripheral junction still has queued vehicles")?;pending[next]=std::mem::take(queue);}}
+        for trip in trips {
+            if let Some(goal)=map.node_option(trip.goal){trip.goal=goal;}else if !trip.route.is_empty(){return Err("A journey's destination is outside the expanded street graph".into());}
+            let mut valid=true;
+            for edge in &mut trip.route{if *edge!=usize::MAX {if let Some(next)=links.get(*edge).copied().flatten(){*edge=next;}else{valid=false;break;}}}
+            if !valid{trip.route.clear();trip.route.push(usize::MAX);}
+        }
+        self.net=net;self.target=None;self.lanes=new_lanes;self.pending=pending;
+        self.router=Router::new(self.net.nodes.len());self.costs=self.net.links.iter().map(|e|e.cost).collect();
+        self.loads=vec![0;crate::plan::segments(map.new)*2];self.protected=vec![false;self.net.nodes.len()];self.candidates.clear();
+        Ok(())
+    }
     pub fn new(size: usize) -> Self {
         let net = Network::new(size);
         let router = Router::new(net.nodes.len());
@@ -365,6 +410,19 @@ impl Traffic {
                         continue;
                     }
                     let mut out = self.entry(trip);
+                    // A fully occupied cycle can otherwise lock every lane at
+                    // its exit indefinitely. A delayed vehicle may pull into
+                    // the real junction's curb queue, freeing its lane without
+                    // advancing its trip or delivering its cargo.
+                    if trip.wait >= 24 && tick.saturating_sub(trip.started) >= 600
+                        && self.lanes[out].slots[0] != EMPTY && self.pending[j].len() < 32
+                    {
+                        self.pending[j].push_back(vehicle);
+                        self.waiting += 1;
+                        *self.lanes[link].slots.last_mut().unwrap() = EMPTY;
+                        self.lanes[link].load -= 1;
+                        continue;
+                    }
                     if trip.wait >= 24 && replan_budget > 0 && self.lanes[out].slots[0] != EMPTY {
                         replan_budget -= 1;
                         self.searches += 1;
@@ -423,6 +481,14 @@ impl Traffic {
             // Curb departures merge behind through traffic.
             if let Some(&vehicle) = self.pending[j].front() {
                 let trip = &mut trips[vehicle as usize];
+                if trip.goal == j {
+                    self.pending[j].pop_front();
+                    self.waiting -= 1;
+                    arrivals.push(vehicle as usize);
+                    self.finished += 1;
+                    self.travel_ticks += u64::from(tick - trip.started);
+                    continue;
+                }
                 if !Self::refresh_route(
                     &self.net,
                     &mut self.router,

@@ -376,12 +376,12 @@ impl Station {
             .filter(|r| r.kind == 18 && r.ready <= tick)
             .count()
     }
-    pub fn exterior(&self, tick: u32) -> Option<Value> {
-        if !self.started() {
-            return None;
-        }
+    pub fn exterior(&self, tick: u32) -> Value {
+        let preview = !self.started();
+        let starter = preview.then(|| Self::starter(0));
+        let station = starter.as_ref().unwrap_or(self);
         let half = floor::AISLE_WIDTH / 2 + 2;
-        let levels:Vec<_>=std::iter::once(self).chain(self.upper_decks.iter()).enumerate().map(|(index,deck)|{
+        let levels:Vec<_>=std::iter::once(station).chain(station.upper_decks.iter()).enumerate().map(|(index,deck)|{
             let outline=Floor::outline(deck);
             let hulls:Vec<_>=deck.hulls.iter().zip(outline.positions.iter()).enumerate().map(|(id,(h,[x,y,dir]))|{
                 let len=i32::from(HULLS[h.kind as usize].1);
@@ -391,11 +391,9 @@ impl Station {
             let passages:Vec<_>=outline.passages.iter().map(|[[x,y],[u,v]]|[
                 (*x).min(*u)-half,(*y).min(*v)-half,(x-u).abs()+2*half,(y-v).abs()+2*half
             ]).collect();
-            json!({"index":index,"ready":deck.hulls[0].ready<=tick,"safe":self.safety.safe(index),"hulls":hulls,"passages":passages})
+            json!({"index":index,"ready":deck.hulls[0].ready<=tick,"safe":station.safety.safe(index),"hulls":hulls,"passages":passages})
         }).collect();
-        Some(
-            json!({"levels":levels,"moduleCount":self.hulls.len()+self.upper_decks.iter().map(|d|d.hulls.len()).sum::<usize>()}),
-        )
+        json!({"preview":preview,"levels":levels,"moduleCount":station.hulls.len()+station.upper_decks.iter().map(|d|d.hulls.len()).sum::<usize>()})
     }
     fn layout_copy(&self) -> Station {
         Station {

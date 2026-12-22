@@ -51,13 +51,6 @@ impl ProfileRules {
             _ => base,
         }
     }
-    pub fn daily_wear(self, tick: u32) -> u8 {
-        match self.wear {
-            0 => u8::from((tick / 3600).is_multiple_of(2)),
-            2 => 2,
-            _ => 1,
-        }
-    }
     pub fn grant(self, base: u64) -> u64 {
         match self.support {
             0 => base / 2,
@@ -415,6 +408,8 @@ pub struct Economy {
     pub ledger: Vec<Transaction>,
     pub initial_total: i64,
     pub next_transaction: u64,
+    #[serde(skip)]
+    pub(crate) cash_feedback: crate::cash_feedback::CashFeedback,
 }
 impl Economy {
     fn pay_builder(&mut self, tick: u32, payer: &str, contractor: &str, cost: u64) {
@@ -437,6 +432,7 @@ impl Economy {
             ledger: vec![],
             initial_total: (treasury + employers) as i64,
             next_transaction: 1,
+            cash_feedback: Default::default(),
         }
     }
     pub fn post(&mut self, tick: u32, from: &str, to: &str, amount: u64) {
@@ -486,6 +482,10 @@ pub struct City {
     pub event_world: Option<crate::campaign::World>,
     #[serde(skip)]
     pub specializations: crate::specialized::Specializations,
+    #[serde(skip)]
+    pub territory: Option<crate::territory::Territory>,
+    #[serde(skip)]
+    pub territory_progress: crate::territory::Progress,
     pub(crate) next: u64,
 }
 // Connect a new local road sketch to the existing or approved surface
@@ -660,6 +660,8 @@ impl City {
             events: crate::events::Events::default(),
             event_world: None,
             specializations: crate::specialized::Specializations::default(),
+            territory: None,
+            territory_progress: Default::default(),
             logistics: crate::logistics::Logistics::new(),
             next: 1,
         })
@@ -861,6 +863,14 @@ impl City {
         }
         let area = directive.area.lots(size)?;
         if !directive.direct_placement() {
+            // The shared Auto survey explicitly identifies a deficient local
+            // junction. Manual corridor plans retain their selected extent.
+            if directive.family == Family::Utility && directive.priority == 5 && directive.roads.is_empty()
+                && directive.area.id.starts_with("auto-utility-") {
+                if let Some(proposal) = self.assess_utility_reinforcement(&directive, &area, size, tick) {
+                    return Ok(proposal);
+                }
+            }
             if let Some(proposal) = crate::urban_design::utility_proposal(self, &directive, tick) {
                 return Ok(proposal);
             }
@@ -1812,22 +1822,36 @@ impl City {
             })
             .map(|p| if p.work == Work::Grade { 1 } else { p.capacity })
             .sum();
-        if proposal.cost > self.strategy.allocation_remaining(directive.family) {
-            proposal
-                .blockers
-                .push("Citywide allocation for this investment category is exhausted".into());
-        }
-        if proposal.cost > directive.budget {
-            proposal
-                .blockers
-                .push("Estimated cost exceeds directive budget ceiling".into());
-        }
-        if proposal.cost > self.treasury.saturating_sub(self.committed) {
-            proposal
-                .blockers
-                .push("Insufficient uncommitted treasury".into());
-        }
+        self.check_project_funding(&directive, proposal.cost, &mut proposal.blockers);
         Ok(proposal)
+    }
+
+    pub(crate) fn check_project_funding(
+        &self,
+        directive: &Directive,
+        cost: u64,
+        blockers: &mut Vec<String>,
+    ) {
+        let available = self.treasury.saturating_sub(self.committed);
+        let allocation = self.strategy.allocation_remaining(directive.family);
+        if cost > directive.budget {
+            blockers.push(format!(
+                "Estimated cost exceeds directive budget ceiling ({} required, {} limit)",
+                cost, directive.budget
+            ));
+        }
+        if cost > available {
+            blockers.push(format!(
+                "Insufficient uncommitted treasury ({} required, {} available, {} committed)",
+                cost, available, self.committed
+            ));
+        }
+        if cost > allocation {
+            blockers.push(format!(
+                "Citywide allocation for this investment category is exhausted ({} required, {} available)",
+                cost, allocation
+            ));
+        }
     }
 
     pub fn approve(
@@ -1842,8 +1866,14 @@ impl City {
         }
         let mut updated = self.assess(proposal.directive.clone(), size, proposal.tick)?;
         updated.tick = proposal.tick;
-        if updated != proposal || !updated.blockers.is_empty() || updated.projects.is_empty() {
-            return Err("Proposal changed or has unresolved blockers".into());
+        if !updated.blockers.is_empty() {
+            return Err(updated.blockers.join(" • "));
+        }
+        if updated.projects.is_empty() {
+            return Err("No eligible construction projects remain".into());
+        }
+        if updated != proposal {
+            return Err("Proposal changed since assessment. Generate an updated proposal".into());
         }
         self.commit_verified(updated, tick, baseline);
         Ok(())
@@ -1856,6 +1886,11 @@ impl City {
         baseline: Metrics,
     ) -> u64 {
         self.committed += updated.cost;
+        for project in &updated.projects {
+            if let Some(site) = project.site {
+                self.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Reserved, project.cost);
+            }
+        }
         self.next += updated.projects.len() as u64;
         let mut area = updated.directive.area.clone();
         if area.id.starts_with("free-placement/design/") {
@@ -1987,7 +2022,7 @@ impl City {
         Ok(result)
     }
 
-    fn serviceable_projects(&self, size: usize) -> BTreeSet<u64> {
+    fn prospective_utility_sites(&self) -> (Vec<Site>, Vec<(u64, usize)>) {
         let completed: BTreeSet<_> = self
             .plans
             .iter()
@@ -2021,6 +2056,11 @@ impl City {
                 projects.push((project.id, site));
             }
         }
+        (sites, projects)
+    }
+
+    fn serviceable_projects(&self, size: usize) -> BTreeSet<u64> {
+        let (sites, projects) = self.prospective_utility_sites();
         if projects.is_empty() {
             return BTreeSet::new();
         }
@@ -2032,10 +2072,59 @@ impl City {
             .collect()
     }
 
+    // A priority reinforcement must feed the actual deficient junction, including
+    // approved buildings that do not yet appear in the live utility demand.
+    fn assess_utility_reinforcement(&self, directive: &Directive, area: &[usize], size: usize, tick: u32) -> Option<Proposal> {
+        use crate::utilities::Utility;
+        let (sites, _) = self.prospective_utility_sites();
+        let topology = self.utility_topology(size);
+        let mut forecast = self.utilities.clone();
+        forecast.solve_topology(&topology, &sites, false);
+        let shortage = |service: &crate::utilities::Service| {
+            let power = if directive.utility == Some(Utility::Water) { 0 } else { service.power_demand.saturating_sub(service.power) };
+            let water = if directive.utility == Some(Utility::Power) { 0 } else { service.water_demand.saturating_sub(service.water) };
+            power + water
+        };
+        let site = area.iter().copied().filter(|&id| {
+            self.terrain.as_ref().is_none_or(|terrain| !terrain.flooded.contains(&id))
+        }).max_by_key(|&id| shortage(&forecast.coverage[id]))?;
+        if shortage(&forecast.coverage[site]) == 0 { return None; }
+        let node = self.site_node(site, size);
+        let roads = topology.commissioned_incident_roads(self, node);
+        let (power, water) = sites.iter().enumerate().filter(|(id, _)| self.site_node(*id, size) == node)
+            .map(|(_, site)| crate::utilities::load(site)).fold((0u32, 0u32), |(p, w), (a, b)| (p + a, w + b));
+        let power = if directive.utility == Some(Utility::Water) { 0 } else { power.max(directive.target).min(100_000) };
+        let water = if directive.utility == Some(Utility::Power) { 0 } else { water.max(if directive.utility.is_some() { directive.target } else { directive.target.div_ceil(2) }).min(100_000) };
+        let cost = 4000 + roads.len() as u64 * 500 + u64::from(power + water) * 40;
+        let mut blockers = vec![];
+        if roads.is_empty() { blockers.push("The undersupplied parcel has no commissioned utility corridor".into()); }
+        let previous = forecast.coverage.iter().map(shortage).sum::<u32>();
+        let work = match directive.utility {
+            Some(Utility::Power) => { forecast.commission_one_topology(Utility::Power, &topology, Some(site), &roads, power); Work::Power },
+            Some(Utility::Water) => { forecast.commission_one_topology(Utility::Water, &topology, Some(site), &roads, water); Work::Water },
+            None => { forecast.commission_topology(&topology, Some(site), &roads, power, water); Work::Utilities },
+        };
+        forecast.solve_topology(&topology, &sites, false);
+        if forecast.coverage.iter().map(shortage).sum::<u32>() >= previous || shortage(&forecast.coverage[site]) != 0 {
+            blockers.push("Reinforcement would not restore the assessed utility shortage".into());
+        }
+        self.check_project_funding(directive, cost, &mut blockers);
+        let project = Project {
+            id: self.next, work, site: Some(site), roads, road_mode: 0, kind: None,
+            levels: 1, capacity: power + water, cost, duration: 3600, dependencies: vec![],
+            status: Status::Queued, start: None, finish: None, reason: None, material_delivered: 0,
+            material_paid: 0, private_payer: None, power_capacity: power, water_capacity: water,
+            bus_stops: None, bus_capacity: 24, corridor: None,
+        };
+        Some(Proposal { revision: self.revision, tick, directive: directive.clone(), projects: vec![project],
+            cost, capacity: power + water, reserve: None, blockers,
+            notes: vec!["Reinforce the affected parcel junction using prospective construction demand".into()] })
+    }
+
     // Every project receives its own committed money and finite external
     // materials. Dependencies must commission before work can begin.
     pub fn advance(&mut self, tick: u32, size: usize, launch_ready: &BTreeSet<usize>) -> bool {
-        if !self.founded {
+        if !self.founded || self.plans.iter().flat_map(|plan| &plan.projects).all(|project| matches!(project.status, Status::Complete | Status::Cancelled)) {
             return false;
         }
         let mut changed = false;
@@ -2047,7 +2136,7 @@ impl City {
             .filter(|p| p.status == Status::Complete)
             .map(|p| p.id)
             .collect();
-        let serviceable = self.serviceable_projects(size);
+        let mut serviceable = self.serviceable_projects(size);
         for plan in &mut self.plans {
             let directly_placed = plan.directive.direct_placement();
             for project in &mut plan.projects {
@@ -2290,8 +2379,8 @@ impl City {
         if changed {
             self.sync_specializations();
             self.solve_utilities(size, false);
+            serviceable = self.serviceable_projects(size);
         }
-        let serviceable = self.serviceable_projects(size);
         let mut running = 0;
         let mut interrupted = false;
         for p in self.plans.iter().flat_map(|p| &p.projects) {
@@ -2416,7 +2505,15 @@ impl City {
                 self.spent += remaining_cost;
                 "treasury"
             };
-            self.economy.pay_builder(tick, payer, "contractors", remaining_cost);
+            let contractor = if matches!(project.work, Work::Repair | Work::Recovery) {
+                "repair contractors"
+            } else {
+                "construction contractors"
+            };
+            self.economy.pay_builder(tick, payer, contractor, remaining_cost);
+            if let Some(site) = project.site {
+                self.economy.cash_feedback.record(tick, site, crate::cash_feedback::CashKind::Spent, remaining_cost);
+            }
             project.status = Status::Building;
             project.reason = None;
             project.start = Some(tick);
@@ -2454,11 +2551,13 @@ impl City {
             .take(20)
             .collect();
         let shipments: Vec<_> = pending.into_iter().chain(recent).collect();
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "id": self.id, "name": self.name, "founded": self.founded, "greenfield": self.greenfield,
+            "size": self.sites.len().isqrt(), "territory": self.territory, "expansion": crate::territory::assessment(self,self.sites.len().isqrt()),
             "treasury": self.treasury, "committed": self.committed, "spent": self.spent, "revision": self.revision,
             "sites": self.sites, "areas": self.areas, "plans": self.plans, "serviced": self.serviced,
             "construction_shortfall": self.construction_shortfall(),
+            "job_capacity": (0..self.sites.len()).filter(|&id| self.utilities.coverage[id].supplied()).map(|id| self.job_capacity(id)).sum::<u32>(),
             "clearance": self.natural_clearance(),
             "streetscape": self.streetscape_report(),
             "maintenance_radius": crate::services::MAINTENANCE_RADIUS,
@@ -2469,7 +2568,9 @@ impl City {
                 "raw":self.logistics.raw,"external_goods":self.logistics.external_goods,
                 "material_produced":self.logistics.material_produced,"goods_produced":self.logistics.goods_produced,
                 "goods_sold":self.logistics.goods_sold,"private_escrow":self.logistics.private_escrow,"private_spent":self.logistics.private_spent}
-        })
+        });
+        value["territory_progress"] = serde_json::json!(self.territory_progress);
+        value
     }
     pub(crate) fn demolition_sites(&self) -> BTreeSet<usize> {
         self.plans
@@ -2524,7 +2625,7 @@ impl City {
                 "A truck is already delivering materials. Wait for it to reach its project".into(),
             );
         }
-        for shipment in &mut self.logistics.shipments {
+        for (shipment_index, shipment) in self.logistics.shipments.iter_mut().enumerate() {
             if !shipment.project.is_some_and(|id| ids.contains(&id))
                 || !matches!(shipment.state, CargoState::Reserved | CargoState::Blocked)
             {
@@ -2539,7 +2640,7 @@ impl City {
             shipment.state = CargoState::Cancelled;
             self.logistics
                 .active_shipments
-                .remove(&((shipment.id - crate::logistics::FREIGHT_BASE) / 3));
+                .remove(&shipment_index);
         }
         for project in &mut plan.projects {
             self.committed -= project.cost;
@@ -2715,6 +2816,12 @@ pub enum Command {
     Approve {
         proposal: Proposal,
     },
+    AssessTerritory,
+    ApproveTerritory { revision: u64, target: usize },
+    ReserveTerritory { revision: u64, target: usize },
+    CommissionTerritory { id: u64 },
+    CancelTerritory { id: u64 },
+    TerritoryAuto { enabled: bool },
     Query {
         area: Area,
     },
@@ -2760,6 +2867,14 @@ pub enum Command {
     },
     State,
     UiState,
+    AuditState,
+    TreasuryReport {
+        days: u32,
+        before: Option<u64>,
+    },
+    BuildingCashflows {
+        sites: Vec<usize>,
+    },
     MaintenanceCoverage {
         site: usize,
     },

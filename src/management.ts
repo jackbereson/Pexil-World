@@ -285,7 +285,9 @@ export type Policy = {
   allocations: [number, number, number, number];
   priorities: [number, number, number, number];
 };
-export type CityStage = "settlement" | "town" | "city" | "metropolis";
+export type CityStage = "settlement" | "town" | "city" | "metropolis" | "megacity" | "capital";
+export type Territory = { body:string; position:[number,number]; owner:string; auto:boolean; revision:number };
+export type TerritoryExpansion = { revision:number; current:number; target:number; fee:number; reserve:number; starter_budget:number; starter_assessed:boolean; available:number; stable_days:number; required_days:number; required_stage:CityStage; required_residents:number; required_occupied:number; required_employed:number; required_service:number; required_satisfaction:number; land_pressure:boolean; blockers:string[] };
 export type CityDay = {
   tick: number;
   residents: number;
@@ -322,7 +324,12 @@ export type SpecialtyRoute = {
   boarded:number; completed:number; cargo:number; lighthouse:number|null;
 };
 export type ManagedCity = {
+  size?: number;
+  territory?: Territory | null;
+  territory_progress?: { waste: {tick:number; backlog:number; generated:number}[]; pending: {id:number; target:number; fee:number; starter_budget:number} | null; sequence:number; last_commissioned:number|null; last_cancelled:number|null };
+  expansion?: TerritoryExpansion | null;
   construction_shortfall?: number;
+  job_capacity?: number;
   id: string;
   name: string;
   founded: boolean;

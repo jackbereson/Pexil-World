@@ -295,7 +295,7 @@ export function initializeGameMenu(
               <label>World seed<span class="profile-seed"><input name="seed" required type="number" min="0" max="999999999" value="1842"><button type="button" data-menu-action="random-seed" title="Random seed">🎲</button></span></label>
               <label>Starting funds<input name="budget" required type="number" min="100000" max="${maxStartingBudget}" step="10000" value="${presetBudget("Standard")}"></label>
               <label>Difficulty<select name="difficulty">${difficulties.map(difficulty => `<option ${difficulty === "Standard" ? "selected" : ""}>${difficulty}</option>`).join("")}</select></label>
-              <label>Map size<select name="mapSize">${mapSizes.map(size => `<option value="${size}">${size} × ${size}</option>`).join("")}</select></label>
+              <label>Starting map size<select name="mapSize" disabled>${mapSizes.map(size => `<option value="${size}">${size} × ${size}</option>`).join("")}</select></label>
             </div>
             <h2>World and gameplay mode</h2>
             <div class="menu-world-grid">${worlds
@@ -310,14 +310,14 @@ export function initializeGameMenu(
               <label>Event frequency<select name="frequency">${intensityOptions}</select></label>
               <label>Event severity<select name="severity">${intensityOptions}</select></label>
               <label>Regional milestone grants<select name="support">${intensityOptions}</select></label>
-              <label>Building deterioration<select name="wear">${intensityOptions}</select></label>
+              <label>Buildings aging every 1,000 years<select name="wear">${intensityOptions}</select><small>Low: 1 · Normal: 2 · High: 3</small></label>
             </div>
             <h2>World events</h2>
             <div class="profile-option-grid">${eventGroups.map(([id, label, status]) => `<label class="profile-toggle"><input type="checkbox" name="event-${id}" checked><span><strong>${label}</strong><small>${status}</small></span></label>`).join("")}</div>
             <p>Planned event choices are saved with this profile and will apply when their simulation systems are available.</p>
             <h2>Gameplay options</h2>
             <div class="profile-option-grid">
-              <label class="profile-toggle"><input type="checkbox" name="buildingDamage" checked><span><strong>Building damage</strong><small>Wear and incident damage</small></span></label>
+              <label class="profile-toggle"><input type="checkbox" name="buildingDamage" checked><span><strong>Building damage</strong><small>Rare millennium-scale aging and incident damage</small></span></label>
               <label class="profile-toggle"><input type="checkbox" name="advisor" checked><span><strong>PEXI advisor</strong><small>Show city guidance</small></span></label>
               <label class="profile-toggle"><input type="checkbox" name="criticalPause" checked><span><strong>Pause on critical events</strong><small>Pause when a disaster or serious incident is reported</small></span></label>
               <label class="profile-fields profile-speed">Starting speed<select name="initialSpeed"><option value="0">Paused</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
@@ -357,7 +357,7 @@ export function initializeGameMenu(
             <h2>City guidance</h2>
             <label class="menu-setting-toggle"><span><strong>PEXI advisor</strong><small>Expand the advisor's recommendations while managing your city.</small></span><input id="settingsAdvisor" type="checkbox"></label>
             <h2>City simulation</h2>
-            <label class="menu-setting-toggle"><span><strong>Building damage</strong><small>Buildings deteriorate and require maintenance. When disabled, existing buildings are restored and stay at full condition.</small></span><input id="settingsBuildingDamage" type="checkbox"></label>
+            <label class="menu-setting-toggle"><span><strong>Building damage</strong><small>A few buildings age every 1,000 city years. Incidents can also damage buildings. Turning this off restores existing buildings to full condition.</small></span><input id="settingsBuildingDamage" type="checkbox"></label>
             <p id="settingsGameplayStatus" class="profile-error" role="status"></p>
           </div>
         </div>
@@ -459,10 +459,11 @@ export function initializeGameMenu(
         const values = new FormData(form);
         const world = worlds[Number(values.get("world"))];
         if (!world) throw new Error("Select a world.");
-        const size = Number(values.get("mapSize"));
+        const size = new URLSearchParams(world[2]).get("mode")==="planning" ? 12 : Number(values.get("mapSize"));
         if (!mapSizes.some(side => side === size)) throw Error("Select a supported map size.");
         const query = new URLSearchParams(world[2]);
-        query.set("size", String(size));
+        query.set("size", String(query.get("mode")==="planning" ? 12 : size));
+        if(query.get("mode")==="planning")query.delete("scenario");
         const profile = await createProfile({
           name: String(values.get("profileName")),
           cityName: String(values.get("cityName") ?? "Neon Bay"),
@@ -500,9 +501,8 @@ export function initializeGameMenu(
       if (!world) return;
       const params = new URLSearchParams(world[2]);
       const size = input.form?.elements.namedItem("mapSize") as HTMLSelectElement | null;
-      if (size) size.value = params.get("size") ?? "12";
-      const founding =
-        params.get("mode") === "planning" && params.get("scenario") !== "city";
+      if (size){size.value=params.get("mode")==="planning"?"12":params.get("size")??"12";size.disabled=params.get("mode")==="planning";}
+      const founding = params.get("mode") === "planning";
       for (const name of ["cityName", "budget"]) {
         const field = input.form?.elements.namedItem(
           name,
