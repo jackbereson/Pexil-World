@@ -565,6 +565,25 @@ impl Population {
                 households_below_rent_reserve += usize::from(savings < rent * 3);
                 retired_residents += household.members.iter().filter(|&&id| self.people[id].age >= 65).count();
             }
+            let mut commute_count = 0u64;
+            let mut commute_ticks = 0u64;
+            let mut long_commutes = std::collections::BTreeMap::<(u16, u16), (u32, u64)>::new();
+            for id in 0..self.plots.len() {
+                if !self.active[id] || !self.employed[id] || self.recent_travel[id] == 0 || self.home[id] == self.work[id] {
+                    continue;
+                }
+                let duration = u64::from(self.recent_travel[id]) / 16;
+                commute_count += 1;
+                commute_ticks += duration;
+                if duration >= 90 {
+                    let group = long_commutes.entry((self.home[id], self.work[id])).or_default();
+                    group.0 += 1;
+                    group.1 += duration;
+                }
+            }
+            let mut commute_groups: Vec<_> = long_commutes.into_iter().collect();
+            commute_groups.sort_unstable_by_key(|&(stops, (count, _))| (std::cmp::Reverse(count), stops));
+            commute_groups.truncate(8);
             let mut cargo = std::collections::BTreeMap::<String, (usize, u64, u32)>::new();
             for &index in &city.logistics.active_shipments {
                 let shipment = &city.logistics.shipments[index];
@@ -609,6 +628,9 @@ impl Population {
                     "households_without_employment": households_without_employment,
                     "households_below_rent_reserve": households_below_rent_reserve,
                     "retired_residents": retired_residents },
+                "commute": { "observed_workers": commute_count,
+                    "average_ticks": commute_ticks.checked_div(commute_count).unwrap_or(0),
+                    "long_commute_groups": commute_groups },
                 "active_cargo": cargo, "trip_slots": self.trips.len()
             }));
         }

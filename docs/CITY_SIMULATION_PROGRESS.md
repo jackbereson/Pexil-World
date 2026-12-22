@@ -306,3 +306,5 @@ Daily job matching lets residents at home in an underfunded private assignment a
 A household reserves three days of actual rent before non-housing purchases, consistent with the arrears window. The headless audit reports household liquidity, unpaid rent, employment and retirement measures, permitting direct comparison of housing stability and funded payroll.
 
 Monthly fiscal policy also reviews an annualized 90-day deficit to respond to sustained emerging operating losses before a trailing annual average reaches the reserve threshold. The policy command retains the existing legal rate limits.
+
+The long-play audit includes observed recent journey duration for employed residents and real home/work junction groups. The territory plan records an isolated, normally funded shuttle replay and observed passenger completion and journey-time outcomes.
