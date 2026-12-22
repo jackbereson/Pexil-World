@@ -74,16 +74,24 @@ test("M5: overcrowding, staffed school expansion, real attendance, clinical visi
     run,
     directive(area, "service", 48, { service: "school", levels: 1 }),
   );
+  const withoutClinic = residents(
+    { ...census, count: run.inspect(view, false).count },
+    run.snapshot(),
+  );
   approve(
     run,
     directive(area, "service", 32, { service: "clinic", levels: 1 }),
   );
   let report = advance(run, 9);
+  advance(withoutClinic, 9);
   const after = run.command({ command: "query", area });
+  const withoutTreatment = withoutClinic.command({ command: "query", area });
   assert(after.school_capacity > small.school_capacity);
   assert(after.school_visits > small.school_visits);
   assert(after.student_skill_tenths > small.student_skill_tenths);
-  assert(after.average_health > small.average_health);
+  // Compare the two cities at the same time and with the same initial exposure.
+  // Health can otherwise be affected by ordinary daily turnover and pollution.
+  assert(after.average_health > withoutTreatment.average_health);
   assert(after.clinic_visits > 0);
   const restored = residents(
     { ...census, count: report.count },

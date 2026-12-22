@@ -1410,12 +1410,12 @@ impl Population {
         }
     }
 
-    fn update_wellbeing(&mut self) {
+    fn update_wellbeing(&mut self, uncollected_waste: &[u64]) {
         let Some(city) = self.management.as_mut() else {
             return;
         };
         let loads = self.traffic.lane_snapshot();
-        city.update_environment(self.size, &loads, &self.traffic.net);
+        city.update_environment(self.size, &loads, &self.traffic.net, uncollected_waste);
         city.update_specialty_coverage(self.size, &self.traffic.net);
         let weather_exposure = city.events.weather().map_or(0, crate::events::Kind::exposure);
         for (id, person) in self.people.iter_mut().enumerate() {
@@ -1746,10 +1746,10 @@ impl Population {
             }
         }
     }
-    fn settle_day(&mut self) {
+    fn settle_day(&mut self) -> Vec<u64> {
         use crate::cash_feedback::CashKind;
         let Some(city) = self.management.as_mut() else {
-            return;
+            return Vec::new();
         };
         let mut wages = 0;
         let mut attendance = std::collections::BTreeMap::<usize, u64>::new();
@@ -1924,6 +1924,9 @@ impl Population {
         }
         city.reinvest_private_income(self.tick, &attendance);
         city.produce(&attendance);
+        // Today's refuse has not yet had a collection window. Retain the
+        // actual outstanding stock from the preceding day for pollution.
+        let uncollected_waste = city.utilities.waste.stored.clone();
         city.generate_and_process_waste(self.tick);
         let remapped = city.logistics.prune_retired_shipments();
         if crate::management::building_damage_enabled() {
@@ -1948,6 +1951,7 @@ impl Population {
         if let Some(remapped) = remapped {
             assert!(self.compact_freight_trips(&remapped));
         }
+        uncollected_waste
     }
 
     fn compact_freight_trips(&mut self, mapping: &[(usize, usize)]) -> bool {
@@ -2577,8 +2581,8 @@ impl Population {
             && self.management.is_some()
             && (self.tick as usize).is_multiple_of(DAY)
         {
-            self.settle_day();
-            self.update_wellbeing();
+            let uncollected_waste = self.settle_day();
+            self.update_wellbeing(&uncollected_waste);
             if !habitat_operational {
                 for (person, active) in self.people.iter_mut().zip(&self.active) {
                     if *active {
@@ -3582,6 +3586,23 @@ mod tests {
         let hybrid = measure(&mut population, 3600);
         println!("p95_change_percent={:.2}", (hybrid / baseline - 1.) * 100.);
         assert!(population.completed.iter().sum::<u32>() > 0);
+    }
+
+    #[test]
+    fn only_refuse_that_missed_a_collection_window_contributes_to_pollution() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "waste-collection-window".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        population.management.as_mut().unwrap().utilities.waste.stored[0] = 30;
+        let uncollected = population.settle_day();
+        assert_eq!(uncollected[0], 30);
+        assert_eq!(population.management.as_ref().unwrap().utilities.waste.stored[0], 32);
+        population.update_wellbeing(&uncollected);
+        assert_eq!(population.management.as_ref().unwrap().services.fields[0].pollution, 7);
     }
 
     #[test]

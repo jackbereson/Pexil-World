@@ -1,4 +1,4 @@
-import { clickTool, toggleSimulation } from "./planning-tools.mjs";
+import { clickTool, setSimulationRate } from "./planning-tools.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 const browser = await chromium.launch({
@@ -16,10 +16,29 @@ try {
     if (m.type() === "error") errors.push(m.text());
   });
   const base = process.env.PIXELCITY_TEST_URL ?? "http://localhost:5194";
-  await page.goto(base + "/?mode=planning&size=12");
-  await page.waitForSelector("#foundSettlement");
-  await toggleSimulation(page);
-  await page.click("#foundSettlement");
+  await page.goto(base + "/");
+  await page.click('[data-menu-action="profiles"]');
+  await page.click('[data-menu-action="new"]');
+  await page.fill('[name="profileName"]', "Civic services smoke");
+  await page.fill('[name="cityName"]', "Civic Horizon");
+  await page.locator('#profileForm button[type="submit"]').click();
+  await page.waitForURL(/profile=/);
+  await page.waitForSelector("#freeFoundingFields", { timeout: 60000 });
+  const bounds = await page.locator("#regionalCanvas").boundingBox();
+  assert(bounds);
+  const confirm = page.locator("#confirmCitySite");
+  for (const [x, y] of [
+    [0.48, 0.5], [0.44, 0.4], [0.36, 0.5], [0.55, 0.38],
+    [0.5, 0.62], [0.58, 0.54], [0.33, 0.38],
+  ]) {
+    await page.mouse.click(bounds.x + bounds.width * x, bounds.y + bounds.height * y);
+    await page.waitForTimeout(300);
+    if (await confirm.isEnabled()) break;
+  }
+  assert(await confirm.isEnabled(), await page.locator("#foundingSiteStatus").textContent());
+  await confirm.click();
+  await page.waitForSelector("#regionalCanvas", { state: "hidden", timeout: 60000 });
+  await setSimulationRate(page, 0);
   await page.waitForSelector("#directiveForm");
   await page.fill("#directiveTarget", "48");
   await page.fill("#starterJobs", "32");
@@ -68,7 +87,7 @@ try {
   await page.locator('canvas[data-maintenance-range="preview"]').waitFor();
   const previewPlots = Number(await page.locator('canvas[data-maintenance-range="preview"]').getAttribute("data-maintenance-range-plots"));
   assert(previewPlots > 0 && previewPlots <= 85);
-  await page.screenshot({ path: "bench/maintenance-placement-range.png" });
+  if (process.env.PEXI_CAPTURE_DIR) await page.screenshot({ path: `${process.env.PEXI_CAPTURE_DIR}/maintenance-placement-range.png` });
   await page.click("#planDistrictInstead");
   assert.equal(await page.locator("#directiveService").inputValue(), "maintenance");
   await page.fill("#directiveTarget", "12");
@@ -89,8 +108,7 @@ try {
   await page.waitForFunction(() => Number(document.querySelector('canvas[data-maintenance-range="selected"]')?.dataset.maintenanceConnectedPlots) > 0);
   assert(await page.locator("#maintenanceRangeLegend").isVisible());
   assert.match(await page.locator("#maintenanceRangeTitle").textContent(), /6-plot radius/);
-  await page.screenshot({ path: "bench/maintenance-center.png" });
-  await page.screenshot({ path: "bench/m5-services.png" });
+  if (process.env.PEXI_CAPTURE_DIR) await page.screenshot({ path: `${process.env.PEXI_CAPTURE_DIR}/maintenance-center.png` });
   await clickTool(page, "planningLayers");
   await page.selectOption("#dataLayer", "school_access");
   await page.waitForFunction(() =>
@@ -100,7 +118,7 @@ try {
     await page.locator("#dataLegend").textContent(),
     /school access/,
   );
-  await page.screenshot({ path: "bench/m5-coverage.png" });
+  if (process.env.PEXI_CAPTURE_DIR) await page.screenshot({ path: `${process.env.PEXI_CAPTURE_DIR}/m5-coverage.png` });
   assert.deepEqual(errors, []);
   console.log(
     "PASS M5 browser: actual school, clinic and staffed maintenance center, access layer and service details",

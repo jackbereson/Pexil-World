@@ -422,6 +422,7 @@ impl City {
         size: usize,
         road_loads: &[u8],
         net: &crate::roads::Network,
+        uncollected_waste: &[u64],
     ) {
         let mut emissions = vec![0u16; size * size];
         let mut noise = vec![0u16; net.nodes.len()];
@@ -440,7 +441,7 @@ impl City {
                     0
                 }
             });
-            let waste = (self.utilities.waste.stored[id] / 4).min(80) as u16;
+            let waste = (uncollected_waste[id] / 4).min(80) as u16;
             emissions[id] = if site.kind == 3 { industry } else { 0 } + waste;
         }
         let reachable: BTreeMap<_, _> = self
