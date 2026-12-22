@@ -303,12 +303,34 @@ const TERRITORY_VERSION:u32=30;
 const TERRITORY_PROGRESS_VERSION:u32=31;
 const FREIGHT_SLOTS_VERSION:u32=32;
 const RECENT_TRAVEL_VERSION:u32=33;
+const COMPACT_STATE_VERSION: u32 = 34;
 const SNAPSHOT_LIMIT: u64 = 128 * 1024 * 1024;
 fn snapshot_options() -> impl Options {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
         .with_limit(SNAPSHOT_LIMIT)
         .reject_trailing_bytes()
+}
+fn compact_snapshot_options() -> impl Options {
+    bincode::DefaultOptions::new()
+        .with_varint_encoding()
+        .with_limit(SNAPSHOT_LIMIT - 4)
+        .reject_trailing_bytes()
+}
+fn needs_compact_snapshot(active: &Population, campaign: Option<&campaign::Campaign>) -> bool {
+    // Mature cities retain detailed account transactions. Their repeated
+    // small integer fields benefit from compact encoding; smaller saves keep
+    // the existing format and the same 128 MiB encoded snapshot limit.
+    std::iter::once(active).chain(campaign.into_iter().flat_map(|region| region.offscreen.values()))
+        .filter_map(|population| population.management.as_ref())
+        .map(|city| city.economy.ledger.len()).sum::<usize>() >= 500_000
+}
+fn compact_snapshot<T: serde::Serialize>(state: &T) -> Vec<u8> {
+    // The fixed-width version header remains recognizable before decoding the
+    // variable-width payload. Every field of the full state is retained.
+    let mut bytes = COMPACT_STATE_VERSION.to_le_bytes().to_vec();
+    compact_snapshot_options().serialize_into(&mut bytes, state).unwrap();
+    bytes
 }
 #[no_mangle]
 pub extern "C" fn snapshot_save() -> usize {
@@ -324,6 +346,10 @@ pub extern "C" fn snapshot_save() -> usize {
                 let recent_travel=population::capture_recent_travel(active,campaign.as_ref());
                 let freight = std::iter::once(active).chain(campaign.iter().flat_map(|c| c.offscreen.values()))
                     .any(|p| p.management.as_ref().is_some_and(|city| !city.logistics.shipments.is_empty()));
+                if needs_compact_snapshot(active, campaign.as_ref()) {
+                    let strategic = campaign.as_ref().map(|r| (&r.frontier, &r.station, &r.station.operations, &r.station.upper_decks, &r.station.safety));
+                    return compact_snapshot(&(active, campaign, urban, incidents, operations, territories, strategic, progress, recent_travel));
+                }
                 if !recent_travel.is_empty() {
                     let strategic=campaign.as_ref().map(|r|(&r.frontier,&r.station,&r.station.operations,&r.station.upper_decks,&r.station.safety));
                     return snapshot_options().serialize(&(RECENT_TRAVEL_VERSION,active,campaign,urban,incidents,operations,territories,strategic,progress,recent_travel)).unwrap();
@@ -368,6 +394,13 @@ pub extern "C" fn motion_snapshot_save() -> usize {
         SNAPSHOT.with_borrow_mut(|bytes| {
             let active = p.as_ref().unwrap();
             let recent_travel = population::capture_recent_travel(active, None);
+            if needs_compact_snapshot(active, None) {
+                type Strategic = (frontier::Frontier, station::Station, station::operations::Operations, Vec<station::Station>, station::safety::Safety);
+                *bytes = compact_snapshot(&(active, None::<campaign::Campaign>,
+                    urban_geometry::capture(active, None), events::capture(active, None), specialized::capture(active, None),
+                    territory::capture(active, None), None::<Strategic>, territory::capture_progress(active, None), recent_travel));
+                return bytes.len();
+            }
             if !recent_travel.is_empty() {
                 type Strategic = (frontier::Frontier, station::Station, station::operations::Operations, Vec<station::Station>, station::safety::Safety);
                 *bytes = snapshot_options().serialize(&(RECENT_TRAVEL_VERSION, active, None::<campaign::Campaign>,
@@ -445,10 +478,13 @@ fn install_snapshot(mut pop: Population, mut campaign: Option<campaign::Campaign
 
 #[no_mangle]
 pub extern "C" fn snapshot_load(size: usize, count: usize) -> bool {
-    if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&TERRITORY_PROGRESS_VERSION.to_le_bytes()) || bytes.starts_with(&FREIGHT_SLOTS_VERSION.to_le_bytes()) || bytes.starts_with(&RECENT_TRAVEL_VERSION.to_le_bytes())) {
+    if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&TERRITORY_PROGRESS_VERSION.to_le_bytes()) || bytes.starts_with(&FREIGHT_SLOTS_VERSION.to_le_bytes()) || bytes.starts_with(&RECENT_TRAVEL_VERSION.to_le_bytes()) || bytes.starts_with(&COMPACT_STATE_VERSION.to_le_bytes())) {
         type Strategic=(frontier::Frontier,station::Station,station::operations::Operations,Vec<station::Station>,station::safety::Safety);
         let decoded = SNAPSHOT.with_borrow(|bytes| {
-            if bytes.starts_with(&RECENT_TRAVEL_VERSION.to_le_bytes()) {
+            if bytes.starts_with(&COMPACT_STATE_VERSION.to_le_bytes()) {
+                compact_snapshot_options().deserialize::<(Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>,territory::ProgressSnapshot,population::RecentTravelSnapshot)>(&bytes[4..])
+                    .map(|(pop,region,urban,incidents,operations,territories,strategic,progress,recent_travel)| (COMPACT_STATE_VERSION,pop,region,urban,incidents,operations,territories,strategic,progress,recent_travel))
+            } else if bytes.starts_with(&RECENT_TRAVEL_VERSION.to_le_bytes()) {
                 snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>,territory::ProgressSnapshot,population::RecentTravelSnapshot)>(bytes)
             } else {
                 snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>,territory::ProgressSnapshot)>(bytes)
@@ -750,6 +786,37 @@ pub extern "C" fn lot_counts() -> *const [u32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_state_preserves_transactions_and_rejects_truncation() {
+        let size = 12;
+        let mut pop = Population::new(0, 1842, size, &[-1; 144]);
+        pop.management_command(management::Command::Initialize {
+            id: "compact-save".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = pop.management.as_mut().unwrap();
+        city.treasury -= 100;
+        city.economy.contractors += 100;
+        city.economy.post(0, "treasury", "utility operators", 100);
+        let expected_ledger = serde_json::to_value(&city.economy.ledger).unwrap();
+        let expected_total = pop.total_funds();
+        type Strategic = (frontier::Frontier, station::Station, station::operations::Operations, Vec<station::Station>, station::safety::Safety);
+        let bytes = compact_snapshot(&(&pop, None::<campaign::Campaign>, urban_geometry::capture(&pop, None),
+            events::capture(&pop, None), specialized::capture(&pop, None), territory::capture(&pop, None),
+            None::<Strategic>, territory::capture_progress(&pop, None), population::capture_recent_travel(&pop, None)));
+        assert!(bytes.starts_with(&COMPACT_STATE_VERSION.to_le_bytes()));
+        SNAPSHOT.with_borrow_mut(|slot| *slot = bytes.clone());
+        assert!(snapshot_load(size, 0));
+        let verify = || PEOPLE.with_borrow(|slot| {
+            let restored = slot.as_ref().unwrap();
+            assert_eq!(restored.total_funds(), expected_total);
+            assert_eq!(serde_json::to_value(&restored.management.as_ref().unwrap().economy.ledger).unwrap(), expected_ledger);
+        });
+        verify();
+        SNAPSHOT.with_borrow_mut(|slot| *slot = bytes[..bytes.len() - 1].to_vec());
+        assert!(!snapshot_load(size, 0));
+        verify();
+    }
     #[test]
     fn version_twenty_active_flood_migrates_without_reapplying_damage() {
         let size = 32;
