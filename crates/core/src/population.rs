@@ -1110,7 +1110,7 @@ impl Population {
             return;
         };
         let old_count = city.logistics.shipments.len();
-        city.prepare_cargo(self.tick, self.size, &self.traffic.net);
+        city.prepare_cargo(self.tick, self.size, &self.traffic.net, |origin| self.traffic.freight_source_available(origin));
         city.prepare_waste(self.tick, self.size, &self.traffic.net);
         let mut changed = old_count != city.logistics.shipments.len();
         let (active, active_waste) = city

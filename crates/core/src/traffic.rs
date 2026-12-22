@@ -60,6 +60,10 @@ impl Traffic {
         self.pending.get(node).map_or(0, VecDeque::len)
     }
 
+    pub(crate) fn freight_source_available(&self, node: Id) -> bool {
+        self.pending.get(node).is_some_and(|queue| queue.len() < DEPARTURE_QUEUE_LIMIT)
+    }
+
     pub(crate) fn cargo_locations(&self, vehicles: &std::collections::BTreeSet<u32>, trips: &[Trip]) -> std::collections::BTreeMap<u32, serde_json::Value> {
         let mut result = std::collections::BTreeMap::new();
         if vehicles.is_empty() { return result; }
@@ -357,10 +361,12 @@ impl Traffic {
         // Scheduled service vehicles approach less frequently than commuters.
         // Reserve admission space so continuous resident retries cannot undo
         // every opening before the next actual delivery dispatch.
-        let limit = if id >= crate::logistics::FREIGHT_BASE {
-            DEPARTURE_QUEUE_LIMIT
-        } else { DEPARTURE_QUEUE_LIMIT - SERVICE_QUEUE_RESERVE };
-        if self.pending.get(from).is_none_or(|queue| queue.len() >= limit) { return false; }
+        let available = if id >= crate::logistics::FREIGHT_BASE {
+            self.freight_source_available(from)
+        } else {
+            self.pending.get(from).is_some_and(|queue| queue.len() < DEPARTURE_QUEUE_LIMIT - SERVICE_QUEUE_RESERVE)
+        };
+        if !available { return false; }
         self.searches += 1;
         if !self
             .router

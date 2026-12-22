@@ -75,17 +75,55 @@ mod fiscal_tests {
         buyer.goods = 0;
         buyer.balance = 2_000;
         let mut net = Network::new(12);
-        city.prepare_cargo(60, 12, &net);
+        city.prepare_cargo(60, 12, &net, |_| true);
         assert_eq!(city.logistics.active_shipments.len(), 1);
         assert_eq!(city.logistics.escrow, 80 * GOODS_PRICE);
         let destination = city.site_node(2, 12);
         disconnect_node(&mut net, destination);
-        city.prepare_cargo(60 + BLOCKED_ROUTE_REASSESS_TICKS, 12, &net);
+        city.prepare_cargo(60 + BLOCKED_ROUTE_REASSESS_TICKS, 12, &net, |_| true);
         assert!(city.logistics.active_shipments.is_empty());
         assert_eq!(city.logistics.shipments[0].state, CargoState::Cancelled);
         assert_eq!(city.logistics.businesses[&0].goods, 100);
         assert_eq!(city.logistics.businesses[&2].balance, 2_000);
         assert_eq!(city.logistics.escrow, 0);
+    }
+
+    #[test]
+    fn congested_construction_load_uses_an_available_stocked_supplier() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 3;
+        kinds[4] = 3;
+        let mut city = City::new("construction-source".into(), true, &kinds, vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.open_businesses(0);
+        city.logistics.raw = 0;
+        city.economy.materials = 0;
+        city.logistics.businesses.get_mut(&0).unwrap().material = 0;
+        city.logistics.businesses.get_mut(&4).unwrap().material = 20;
+        let origin = city.site_node(0, 12);
+        let alternate = city.site_node(4, 12);
+        let destination = city.site_node(8, 12);
+        assert_ne!(origin, alternate);
+        let net = Network::new(12);
+        city.logistics.reserve(Shipment {
+            id: 0, commodity: Commodity::Material, quantity: 20, seller: Some(0), buyer: None,
+            project: Some(1), waste_site: None, origin, destination, state: CargoState::Blocked,
+            payment: 20 * MATERIAL_PRICE, created: 0, departed: None, delivered: None,
+        });
+        let treasury = city.treasury;
+        city.prepare_cargo(BLOCKED_ROUTE_REASSESS_TICKS - 1, 12, &net, |node| node != origin);
+        assert_eq!(city.logistics.shipments[0].seller, Some(0));
+        city.prepare_cargo(BLOCKED_ROUTE_REASSESS_TICKS, 12, &net, |_| false);
+        assert_eq!(city.logistics.shipments[0].seller, Some(0));
+        city.prepare_cargo(BLOCKED_ROUTE_REASSESS_TICKS, 12, &net, |node| node != origin);
+        let shipment = &city.logistics.shipments[0];
+        assert_eq!(shipment.seller, Some(4));
+        assert_eq!(shipment.origin, alternate);
+        assert_eq!(shipment.quantity, 20);
+        assert_eq!(shipment.payment, 20 * MATERIAL_PRICE);
+        assert_eq!(shipment.state, CargoState::Reserved);
+        assert_eq!(city.logistics.businesses[&0].material, 20);
+        assert_eq!(city.logistics.businesses[&4].material, 0);
+        assert_eq!(city.treasury, treasury);
     }
 
     #[test]
@@ -202,10 +240,10 @@ mod fiscal_tests {
             business.balance = 5_000;
         }
         let net = Network::new(12);
-        city.prepare_cargo(60, 12, &net);
+        city.prepare_cargo(60, 12, &net, |_| true);
         assert!(city.logistics.active_shipments.is_empty());
         city.logistics.businesses.get_mut(&0).unwrap().material = 300;
-        city.prepare_cargo(120, 12, &net);
+        city.prepare_cargo(120, 12, &net, |_| true);
         let shipments: Vec<_> = city.logistics.active_shipments.iter()
             .map(|&id| &city.logistics.shipments[id]).collect();
         assert_eq!(shipments.len(), 1);
@@ -231,7 +269,7 @@ mod fiscal_tests {
         let treasury = city.treasury;
         let contractors = city.economy.contractors;
         let net = Network::new(12);
-        city.prepare_cargo(60, 12, &net);
+        city.prepare_cargo(60, 12, &net, |_| true);
         let shipment = city.logistics.shipments.last().unwrap().clone();
         assert_eq!(shipment.commodity, Commodity::Material);
         assert_eq!(shipment.seller, None);
@@ -249,7 +287,7 @@ mod fiscal_tests {
         assert_eq!(city.treasury, treasury);
 
         city.logistics.raw = 128;
-        city.prepare_cargo(180, 12, &net);
+        city.prepare_cargo(180, 12, &net, |_| true);
         let import = city.logistics.shipments.last().unwrap().clone();
         assert_eq!(import.commodity, Commodity::Raw);
         assert_eq!(import.quantity, 128);
@@ -718,12 +756,55 @@ impl City {
         self.staging_node(size, net)
     }
 
-    pub fn prepare_cargo(&mut self, tick: u32, size: usize, net: &Network) {
+    pub fn prepare_cargo(&mut self, tick: u32, size: usize, net: &Network, source_available: impl Fn(usize) -> bool) {
         if !self.founded {
             return;
         }
         self.open_businesses(tick);
         let mut routes = CargoRoutes::new(net);
+        // A connected supplier can still be unable to dispatch from a full
+        // curb. Reassign an aged, unlaunched construction load only if another
+        // reachable supplier has the entire quantity and can admit a truck.
+        let congested: Vec<_> = self.logistics.active_shipments.iter().copied().filter(|&index| {
+            let shipment = &self.logistics.shipments[index];
+            shipment.project.is_some() && shipment.commodity == Commodity::Material &&
+                shipment.state == CargoState::Blocked &&
+                tick.saturating_sub(shipment.created) >= BLOCKED_ROUTE_REASSESS_TICKS &&
+                !source_available(shipment.origin)
+        }).collect();
+        for index in congested {
+            let shipment = &self.logistics.shipments[index];
+            let quantity = shipment.quantity;
+            let destination = shipment.destination;
+            let eligible = |origin: usize| origin != shipment.origin &&
+                (origin == destination || source_available(origin));
+            let supplier = self.logistics.businesses.iter()
+                .filter(|(_, business)| business.kind != BusinessKind::Market && business.material >= quantity)
+                .map(|(&site, business)| (site, business.kind, self.urban.site_node(site, size)))
+                .filter(|&(_, _, origin)| eligible(origin) && routes.can_reach(origin, destination))
+                .min_by_key(|&(_, kind, origin)| (kind != BusinessKind::Warehouse, origin.abs_diff(destination)))
+                .map(|(site, _, origin)| (Some(site), origin))
+                .or_else(|| self.staging_node(size, net)
+                    .filter(|&origin| self.economy.materials >= quantity && eligible(origin) && routes.can_reach(origin, destination))
+                    .map(|origin| (None, origin)));
+            let Some((seller, origin)) = supplier else { continue; };
+            let old_seller = shipment.seller;
+            if let Some(seller) = old_seller {
+                self.logistics.businesses.get_mut(&seller).unwrap().material += quantity;
+            } else {
+                self.economy.materials += quantity;
+            }
+            if let Some(seller) = seller {
+                self.logistics.businesses.get_mut(&seller).unwrap().material -= quantity;
+            } else {
+                self.economy.materials -= quantity;
+            }
+            let shipment = &mut self.logistics.shipments[index];
+            shipment.seller = seller;
+            shipment.origin = origin;
+            shipment.state = CargoState::Reserved;
+            self.revision += 1;
+        }
         // Preserve reservations during temporary road closures. After a
         // sustained outage, release unlaunched private orders or public
         // reservations with reachable alternatives. Moving trucks are preserved.
@@ -860,7 +941,7 @@ impl City {
                 .filter(|&(_, _, _, reachable)| reachable ||
                     (!directly_placed && !(staging_reachable && self.economy.materials > 0)))
                 .min_by_key(|&(_, kind, origin, reachable)| {
-                    (!reachable, kind != BusinessKind::Warehouse, origin.abs_diff(destination))
+                    (!reachable, origin != destination && !source_available(origin), kind != BusinessKind::Warehouse, origin.abs_diff(destination))
                 })
                 .map(|(site, _, _, _)| site);
             let (seller, origin, quantity) = if let Some(supplier) = supplier {
