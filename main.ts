@@ -1413,7 +1413,9 @@ async function restoreProject(project: string, importing = false) {
     ![1, 2].includes(next.version) ||
     !Number.isFinite(next.seconds) ||
     typeof next.paused !== "boolean" ||
-    !num(next.seed, 0, 999999999) ||
+    // Planetary founding derives the city's persistent seed from its address.
+    // Unlike the profile's manual seed input, that seed can use all 32 bits.
+    !num(next.seed, 0, 4294967295) ||
     !num(next.zoom, 0, 6) ||
     !num(next.time, 0, 2) ||
     !num(next.density, 20, 100) ||

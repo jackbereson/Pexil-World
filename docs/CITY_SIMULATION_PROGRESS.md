@@ -290,3 +290,5 @@ Household discretionary commercial spending is bounded by attended capacity, act
 Auto can widen a rejected large-city waste catchment before surveying distant sites. At maximum territory it prioritizes housing for funded vacancies when residences are almost full and satisfaction supports development.
 
 Power and water allocation uses dense per-pass conduit capacity and flow arrays while retaining authoritative grid loads and deterministic traversal. Actual three-day replay snapshots matched byte-for-byte across all four terrain checkpoints.
+
+Mixed-size profile restoration accepts the full unsigned 32-bit procedural seed range used by planetary founding. The archived Coastal Capital browser round trip verified a newly founded 12 × 12 city with seed 3,563,704,533.

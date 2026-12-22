@@ -251,6 +251,8 @@ try {
       (item) => item.name === "Small Colony",
     );
     assert(small);
+    const smallSeed = campaign.cities.find((item) => item.id === small.city)?.seed;
+    assert(Number.isInteger(smallSeed) && smallSeed >= 0 && smallSeed <= 4294967295);
     const home = campaign.locations.find(
       (item) => item.city === campaign.active,
     );
@@ -277,12 +279,23 @@ try {
     await page.waitForURL((url) => url.searchParams.get("size") === "12", {
       timeout: 90000,
     });
-    await page.waitForFunction(
-      () =>
-        document.querySelector("#cityTitle")?.textContent === "SMALL COLONY",
-      null,
-      { timeout: 90000 },
-    );
+    try {
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#cityTitle")?.textContent === "SMALL COLONY",
+        null,
+        { timeout: 90000 },
+      );
+    } catch (error) {
+      console.log(await page.evaluate(() => ({
+        url: location.href,
+        title: document.querySelector("#cityTitle")?.textContent,
+        notice: document.querySelector("#notice")?.textContent,
+        autosave: document.querySelector("#autosaveStatus")?.textContent,
+        regionHidden: document.querySelector("#regionalCanvas")?.hidden,
+      })), errors);
+      throw error;
+    }
     await page.click("#regionTool");
     await page.waitForSelector("#regionalCanvas");
     await page.locator("#regionLocation").selectOption(home.id);
@@ -298,7 +311,7 @@ try {
       { timeout: 90000 },
     );
     console.log(
-      `Mixed-size browser save import and round trip verified ${checkpoint.size}→12→${checkpoint.size}.`,
+      `Mixed-size browser save import and round trip verified ${checkpoint.size}→12→${checkpoint.size} with colony seed ${smallSeed}.`,
     );
   }
   if (process.env.PEXI_READY_FIXTURE) {
