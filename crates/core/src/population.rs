@@ -1250,11 +1250,14 @@ impl Population {
                 (home / self.size).abs_diff(site / self.size)
                     + (home % self.size).abs_diff(site % self.size)
             };
-            // Revisit long private-sector commutes once per day when a new
-            // nearby vacancy becomes available. Do not remove civic staff or
-            // interrupt anyone who is travelling or attending an appointment.
+            // Revisit long private-sector commutes and posts that cannot fund
+            // their assigned payroll once per day. Preserve employment until
+            // there is a real reachable alternative, leaving civic staff and
+            // residents in transit or appointments undisturbed.
             let employed = self.employed[id];
-            if employed && (!rebalance || distance(old_work) < 8 || city.services.facilities.contains_key(&old_work)) {
+            let unfunded = employed && rebalance && city.logistics.businesses.contains_key(&old_work)
+                && used[old_work] > city.operating_job_capacity(old_work, &staff_targets);
+            if employed && (!rebalance || (!unfunded && distance(old_work) < 8) || city.services.facilities.contains_key(&old_work)) {
                 continue;
             }
             let origin = self.home[id] as usize;
@@ -1265,7 +1268,7 @@ impl Population {
             });
             let site = vacancies.iter().copied()
                 .filter(|&(site, capacity)| capacity > used[site] && reachable[self.node_for(site) as usize] &&
-                    (!employed || distance(site) + 3 <= distance(old_work)))
+                    (!employed || unfunded || distance(site) + 3 <= distance(old_work)))
                 .min_by_key(|(site, _)| distance(*site))
                 .map(|(site, _)| site);
             let Some(site) = site else { continue };
@@ -3743,6 +3746,38 @@ mod tests {
         assert_eq!(population.plots.len(), 2);
         assert!(population.matches(12, 0));
     }
+    #[test]
+    fn residents_can_accept_funded_vacancies_when_existing_payroll_is_short() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        kinds[120] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "payroll-reassignment".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        population.tick = 3600;
+        population.people[0].age = 30;
+        population.people[1].age = 10;
+        population.at[0] = population.home[0];
+        population.work[0] = population.node_for(8);
+        population.plots[0][1] = 8;
+        population.employed[0] = true;
+        population.employed[1] = false;
+        let city = population.management.as_mut().unwrap();
+        city.logistics.businesses.get_mut(&8).unwrap().balance = 120;
+        city.logistics.businesses.get_mut(&120).unwrap().balance = 1200;
+        population.match_jobs();
+        assert_eq!(population.plots[0][1], 8);
+        population.management.as_mut().unwrap().logistics.businesses.get_mut(&8).unwrap().balance = 0;
+        let total = population.total_funds();
+        population.match_jobs();
+        assert_eq!(population.plots[0][1], 120);
+        assert!(population.employed[0]);
+        assert_eq!(population.total_funds(), total);
+    }
+
     #[test]
     fn retired_household_history_is_bounded_and_active_ids_survive() {
         use crate::management::Household;

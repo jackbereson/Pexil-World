@@ -300,3 +300,5 @@ Daily geographic waste pollution is derived from outstanding stored refuse befor
 The monthly persistence retention pass now compacts older inactive households while preserving every active household and monotonic IDs. Actual month-long checkpoint replays preserve live simulation, spending and transport state, reducing historical storage without changing the snapshot schema.
 
 PEXI now reviews tax relief monthly when measured annual operations and the conservative post-cut fiscal reserve support a one-point reduction. It uses the authoritative policy command within the existing tax limits.
+
+Daily job matching lets residents at home in an underfunded private assignment accept available funded employment with actual return-route reachability. Existing civic staff, active appointments and funded jobs retain their prior rules.
