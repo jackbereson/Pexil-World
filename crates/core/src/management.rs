@@ -2551,13 +2551,19 @@ impl City {
             .take(20)
             .collect();
         let shipments: Vec<_> = pending.into_iter().chain(recent).collect();
+        let mut residents_by_site = vec![0usize; self.sites.len()];
+        for household in self.households.iter().filter(|household| household.active) {
+            residents_by_site[household.home] += household.members.len();
+        }
+        let staff_targets = self.operating_staff_targets();
+        let operating_jobs = (0..self.sites.len()).map(|id| self.operating_job_capacity(id, &staff_targets)).sum::<u32>();
         let mut value = serde_json::json!({
             "id": self.id, "name": self.name, "founded": self.founded, "greenfield": self.greenfield,
             "size": self.sites.len().isqrt(), "territory": self.territory, "expansion": crate::territory::assessment(self,self.sites.len().isqrt()),
             "treasury": self.treasury, "committed": self.committed, "spent": self.spent, "revision": self.revision,
             "sites": self.sites, "areas": self.areas, "plans": self.plans, "serviced": self.serviced,
             "construction_shortfall": self.construction_shortfall(),
-            "job_capacity": (0..self.sites.len()).filter(|&id| self.utilities.coverage[id].supplied()).map(|id| self.job_capacity(id)).sum::<u32>(),
+            "job_capacity": operating_jobs,
             "clearance": self.natural_clearance(),
             "streetscape": self.streetscape_report(),
             "maintenance_radius": crate::services::MAINTENANCE_RADIUS,
@@ -2570,6 +2576,7 @@ impl City {
                 "goods_sold":self.logistics.goods_sold,"private_escrow":self.logistics.private_escrow,"private_spent":self.logistics.private_spent}
         });
         value["territory_progress"] = serde_json::json!(self.territory_progress);
+        value["residents_by_site"] = serde_json::json!(residents_by_site);
         value
     }
     pub(crate) fn demolition_sites(&self) -> BTreeSet<usize> {

@@ -341,6 +341,7 @@ export type ManagedCity = {
   spent: number;
   revision: number;
   sites: Site[];
+  residents_by_site: number[];
   maintenance_radius: number;
   areas: Area[];
   plans: ApprovedPlan[];

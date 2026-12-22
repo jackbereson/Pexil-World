@@ -65,6 +65,10 @@ pub struct Population {
     balance: Vec<i64>,
     employed: Vec<bool>,
     active: Vec<bool>,
+    // Retired residents retain their persistent IDs. Iterate a derived,
+    // ascending index during ticks without scanning their historical records.
+    #[serde(skip)]
+    active_ids: Option<Vec<usize>>,
     active_count: usize,
     attendance: Vec<u16>,
     completed: Vec<u32>,
@@ -235,6 +239,7 @@ impl Population {
             balance: vec![0; count],
             employed: vec![true; count],
             active: vec![true; count],
+            active_ids: None,
             active_count: count,
             attendance: vec![0; count],
             completed: vec![0; count],
@@ -554,7 +559,27 @@ impl Population {
                 totals.1 += shipment.quantity;
                 totals.2 = totals.2.max(self.tick.saturating_sub(shipment.departed.unwrap_or(shipment.created)));
             }
+            let delayed: Vec<_> = city.logistics.active_shipments.iter().copied()
+                .filter(|&index| {
+                    let shipment = &city.logistics.shipments[index];
+                    shipment.state == crate::logistics::CargoState::InTransit &&
+                        self.tick.saturating_sub(shipment.departed.unwrap_or(shipment.created)) > DAY as u32
+                }).take(64).collect();
+            let vehicles = delayed.iter().map(|&index| crate::logistics::freight_vehicle(index) as u32).collect();
+            let locations = self.traffic.cargo_locations(&vehicles, &self.trips);
+            let delayed_cargo: Vec<_> = delayed.iter().map(|&index| {
+                let shipment = &city.logistics.shipments[index];
+                let vehicle = crate::logistics::freight_vehicle(index);
+                let trip = self.trips.get(vehicle);
+                serde_json::json!({
+                    "shipment": shipment, "vehicle": vehicle, "location": locations.get(&(vehicle as u32)),
+                    "next_lane": trip.and_then(|trip| trip.route.last()),
+                    "remaining_lanes": trip.map(|trip| trip.route.len()),
+                    "wait": trip.map(|trip| trip.wait)
+                })
+            }).collect();
             return Ok(serde_json::json!({
+                "delayed_cargo": delayed_cargo,
                 "total_funds": self.total_funds(), "initial_total": city.economy.initial_total,
                 "employers": city.economy.employers, "landlords": city.economy.landlords,
                 "shops": city.economy.shops, "contractors": city.economy.contractors,
@@ -847,6 +872,85 @@ impl Population {
         Ok(result)
     }
 
+    /// The physical resident namespace must remain below the freight namespace.
+    /// A departed person with an outstanding financial, civic or transport
+    /// reference keeps their slot until that reference is resolved.
+    fn reusable_resident_slots(&self, city: &crate::management::City, limit: usize) -> Vec<usize> {
+        use std::collections::BTreeSet;
+        if limit == 0 { return Vec::new(); }
+        let mut referenced: BTreeSet<usize> = city.households.iter().filter(|household| household.active)
+            .flat_map(|household| household.members.iter().copied()).collect();
+        referenced.extend(self.rail.active_rider_ids());
+        referenced.extend(self.bus_walks.keys().copied());
+        for route in &city.buses.routes {
+            referenced.extend(route.queues.iter().flatten().copied());
+            referenced.extend(route.onboard.iter().copied());
+        }
+        for facility in city.specializations.facilities.values() {
+            referenced.extend(facility.books.keys().copied());
+            referenced.extend(facility.deposits.keys().copied());
+        }
+        referenced.extend(city.specializations.civic.cases.iter().map(|case| case.resident));
+        referenced.extend(city.specializations.civic.household_loans.keys()
+            .filter_map(|key| key.split_once('/').and_then(|(_, resident)| resident.parse::<usize>().ok())));
+        let mobility = &city.specializations.mobility;
+        referenced.extend(mobility.rides.keys().copied());
+        referenced.extend(mobility.charging.keys().copied());
+        referenced.extend(mobility.transfer_starts.keys().copied());
+        let candidates: Vec<_> = self.active.iter().enumerate().filter_map(|(id, &active)| {
+            (!active && self.balance[id] == 0 && self.at[id] == self.home[id] && !referenced.contains(&id))
+                .then_some(id)
+        }).take(limit * 2).collect();
+        let vehicles = candidates.iter().map(|&id| id as u32).collect();
+        let locations = self.traffic.cargo_locations(&vehicles, &self.trips);
+        candidates.into_iter().filter(|id| !locations.contains_key(&(*id as u32))).take(limit).collect()
+    }
+
+    fn add_migrant(&mut self, home: usize, job: usize, employed: bool, recycled_slot: Option<usize>) -> usize {
+        let id = recycled_slot.unwrap_or(self.plots.len());
+        let home_node = self.node_for(home);
+        let work_node = self.node_for(job);
+        let seed = self.seed ^ (id as u32).wrapping_mul(2654435761)
+            ^ recycled_slot.map_or(0, |_| self.tick.rotate_left(13));
+        let phase = Random(seed).pick(DAY) as u16;
+        let person = if employed { crate::services::Person::adult(seed) }
+            else { crate::services::Person::child(seed) };
+        if recycled_slot.is_some() {
+            self.plots[id] = [home as u16, job as u16];
+            self.home[id] = home_node;
+            self.work[id] = work_node;
+            self.at[id] = home_node;
+            self.phase[id] = phase;
+            self.balance[id] = 0;
+            self.employed[id] = employed;
+            self.active[id] = true;
+            self.attendance[id] = 0;
+            self.completed[id] = 0;
+            self.travel_ticks[id] = 0;
+            self.recent_travel[id] = 0;
+            self.people[id] = person;
+        } else {
+            self.plots.push([home as u16, job as u16]);
+            self.home.push(home_node);
+            self.work.push(work_node);
+            self.at.push(home_node);
+            self.phase.push(phase);
+            self.balance.push(0);
+            self.employed.push(employed);
+            self.active.push(true);
+            self.attendance.push(0);
+            self.completed.push(0);
+            self.travel_ticks.push(0);
+            self.recent_travel.push(0);
+            self.people.push(person);
+        }
+        if id >= self.trips.len() { self.trips.resize_with(id + 1, Trip::default); }
+        self.trips[id] = Trip::default();
+        self.active_ids = None;
+        self.active_count += 1;
+        id
+    }
+
     fn migrate(&mut self, migration_cap: usize) {
         use crate::management::Household;
         let Some(city) = self.management.as_ref() else {
@@ -858,7 +962,7 @@ impl Population {
         let mut used_homes = vec![0; self.kinds.len()];
         let mut used_jobs = vec![0; self.kinds.len()];
         let staff_targets = city.operating_staff_targets();
-        let jobs = |site| staff_targets.get(&site).map_or_else(|| city.job_capacity(site), |&staff| city.specialty_job_capacity(site, staff));
+        let jobs = |site| city.operating_job_capacity(site, &staff_targets);
         for household in &city.households {
             if household.active {
                 used_homes[household.home] += 1;
@@ -873,30 +977,21 @@ impl Population {
             .sites
             .iter()
             .enumerate()
-            .filter(|(id, _)| {
-                jobs(*id) > used_jobs[*id]
-                    && city.utilities.coverage[*id].supplied()
-                    && (if city.services.facilities.contains_key(id) {
-                        city.treasury.saturating_sub(city.committed) >= 120
-                    } else {
-                        city.logistics
-                            .businesses
-                            .get(id)
-                            .map_or(city.economy.employers >= 120, |firm| firm.balance >= 120)
-                    })
+            .filter_map(|(id, _)| {
+                let vacancy = jobs(id).saturating_sub(used_jobs[id]);
+                (vacancy > 0).then_some((id, vacancy))
             })
-            .map(|(id, _)| (id, jobs(id) - used_jobs[id]))
             .collect();
         let mut arrivals = Vec::new();
         let demolition = city.demolition_sites();
-        let mut limit = 12;
+        // The migration cap applies to living residents, and retired slots
+        // permit long-running cities to admit new cohorts within the ID range.
+        let appendable = crate::logistics::FREIGHT_BASE.saturating_sub(self.plots.len());
+        let migration_limit = 12.min(migration_cap.saturating_sub(self.active_count) / 2);
+        let recycled = self.reusable_resident_slots(city, (migration_limit * 2).saturating_sub(appendable));
+        let mut limit = migration_limit.min((appendable + recycled.len()) / 2);
         for (home, site) in city.sites.iter().enumerate() {
-            if limit == 0
-                || self.plots.len() + arrivals.len() * 2 >= 100_000
-                || self.active_count + arrivals.len() * 2 + 2 > migration_cap
-            {
-                break;
-            }
+            if limit == 0 { break; }
             if demolition.contains(&home)
                 || site.housing() <= used_homes[home]
                 || available.is_empty()
@@ -911,9 +1006,7 @@ impl Population {
             let mut reachable = self.traffic.net.round_trip_reachable(home_node);
             city.extend_specialty_reachability(home_node, &self.traffic.net, &mut reachable);
             for _ in used_homes[home]..site.housing() {
-                if limit == 0 || self.plots.len() + arrivals.len() * 2 >= 100_000 {
-                    break;
-                }
+                if limit == 0 { break; }
                 let nearest = available
                     .iter()
                     .enumerate()
@@ -932,43 +1025,33 @@ impl Population {
                 limit -= 1;
             }
         }
+        let mut recycled = recycled.into_iter();
+        let mut reused = std::collections::BTreeSet::new();
         for (home, work) in arrivals {
-            let first = self.plots.len();
+            let mut members = Vec::with_capacity(2);
             for (job, employed) in [(work, true), (home, false)] {
-                let id = self.plots.len();
-                self.plots.push([home as u16, job as u16]);
-                self.home.push(self.node_for(home));
-                self.work.push(self.node_for(job));
-                self.at.push(self.node_for(home));
-                self.phase.push(
-                    Random(self.seed ^ (id as u32).wrapping_mul(2654435761)).pick(DAY) as u16,
-                );
-                self.balance.push(0);
-                self.employed.push(employed);
-                self.active.push(true);
-                self.active_count += 1;
-                self.attendance.push(0);
-                self.completed.push(0);
-                self.travel_ticks.push(0);
-                self.recent_travel.push(0);
-                let seed = self.seed ^ (id as u32).wrapping_mul(2654435761);
-                self.people.push(if employed {
-                    crate::services::Person::adult(seed)
-                } else {
-                    crate::services::Person::child(seed)
-                });
-                if id >= self.trips.len() {
-                    self.trips.resize_with(id + 1, Trip::default);
-                }
+                let slot = if self.plots.len() == crate::logistics::FREIGHT_BASE {
+                    let id = recycled.next().expect("migration reserved a reusable resident slot");
+                    reused.insert(id);
+                    Some(id)
+                } else { None };
+                members.push(self.add_migrant(home, job, employed, slot));
             }
             let city = self.management.as_mut().unwrap();
             city.households.push(Household {
                 id: city.households.len(),
                 home,
-                members: vec![first, first + 1],
+                members,
                 active: true,
                 unpaid_days: 0,
             });
+        }
+        if !reused.is_empty() {
+            for household in self.management.as_mut().unwrap().households.iter_mut().filter(|household| !household.active) {
+                // Historical household records remain, but their released slots
+                // must never be interpreted as members of the new household.
+                household.members.retain(|id| !reused.contains(id));
+            }
         }
     }
 
@@ -1139,14 +1222,8 @@ impl Population {
         // pass, retaining the original ascending site order for tie-breaking.
         let staff_targets = city.operating_staff_targets();
         let vacancies: Vec<_> = city.sites.iter().enumerate().filter_map(|(site, _)| {
-            let capacity = staff_targets.get(&site).map_or_else(|| city.job_capacity(site), |&staff| city.specialty_job_capacity(site, staff));
-            let funded = if city.services.facilities.contains_key(&site) {
-                city.treasury.saturating_sub(city.committed) >= 120
-            } else {
-                city.logistics.businesses.get(&site).map_or(city.economy.employers >= 120, |firm| firm.balance >= 120)
-            };
-            (capacity > used[site] && city.utilities.coverage[site].supplied() && funded)
-                .then_some((site, capacity))
+            let capacity = city.operating_job_capacity(site, &staff_targets);
+            (capacity > used[site]).then_some((site, capacity))
         }).collect();
         let mut remaining_slots: u64 = vacancies.iter()
             .map(|&(site, capacity)| u64::from(capacity - used[site])).sum();
@@ -1757,13 +1834,17 @@ impl Population {
             if let Some(market) = market {
                 let price = crate::logistics::GOODS_RETAIL_PRICE;
                 let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
-                if savings >= price {
-                    household_payment(&mut self.balance, &household.members, price);
-                    market.goods -= 1;
-                    market.balance += price;
-                    market.sold += 1;
-                    city.logistics.goods_sold += 1;
-                    *market_sales.entry(market.site).or_default() += price;
+                // Each household member has ordinary consumer demand.
+                // Purchases remain limited by actual inventory and savings.
+                let quantity = (household.members.len() as u64).min(market.goods).min(savings / price);
+                if quantity > 0 {
+                    let payment = household_payment(&mut self.balance, &household.members, quantity * price);
+                    debug_assert_eq!(payment, quantity * price);
+                    market.goods -= quantity;
+                    market.balance += payment;
+                    market.sold += quantity;
+                    city.logistics.goods_sold += quantity;
+                    *market_sales.entry(market.site).or_default() += payment;
                 }
             } else if city
                 .logistics
@@ -1927,6 +2008,7 @@ impl Population {
             }
             for &id in &household.members {
                 self.active[id] = false;
+                self.active_ids = None;
                 self.active_count -= 1;
                 savings += self.balance[id].max(0) as u64;
                 self.balance[id] = 0;
@@ -1951,6 +2033,7 @@ impl Population {
                 let lifespan = 80 + ((self.seed ^ (id as u32).wrapping_mul(2654435761)) % 16) as u8;
                 if self.people[id].age < lifespan || self.at[id] != self.home[id] || self.balance[id] < 0 { return true; }
                 self.active[id] = false;
+                self.active_ids = None;
                 self.employed[id] = false;
                 self.active_count -= 1;
                 self.people[id].appointment = None;
@@ -2309,10 +2392,12 @@ impl Population {
             self.pay_transit_fare(id);
         }
         let (mut moving, mut working, mut net) = (0usize, 0usize, 0i64);
-        for i in 0..self.at.len() {
-            if !self.active[i] {
-                continue;
-            }
+        if self.active_ids.is_none() {
+            self.active_ids = Some(self.active.iter().enumerate()
+                .filter_map(|(id, &active)| active.then_some(id)).collect());
+        }
+        for index in 0..self.active_ids.as_ref().unwrap().len() {
+            let i = self.active_ids.as_ref().unwrap()[index];
             let mut appointment_dest = None;
             if self.people[i].appointment.as_ref().is_some_and(|appointment| {
                 appointment.kind == crate::services::ServiceKind::Park
@@ -2382,15 +2467,19 @@ impl Population {
             let dest = appointment_dest.unwrap_or(if shift { self.work[i] } else { self.home[i] });
             let node = self.at[i];
             if node != TRAVELLING && node != dest {
-                self.trips[i].goal = dest as usize;
-                self.trips[i].started = self.management.as_mut().and_then(|city|city.specializations.mobility.transfer_starts.remove(&i)).filter(|(goal,_)|*goal==dest as usize).map_or(self.tick,|(_,start)|start);
+                // Repeated attempts to enter a congested departure queue still
+                // belong to the same journey and count toward its travel time.
+                if self.trips[i].goal != dest as usize || self.trips[i].wait == 0 {
+                    self.trips[i].goal = dest as usize;
+                    self.trips[i].started = self.management.as_mut().and_then(|city|city.specializations.mobility.transfer_starts.remove(&i)).filter(|(goal,_)|*goal==dest as usize).map_or(self.tick,|(_,start)|start);
+                }
                 self.trips[i].wait = 0;
                 let [home, work] = self.plots[i];
                 let (start, end) = if shift { (home, work) } else { (work, home) };
                 if self.start_specialty_transport(i,node as usize,dest as usize)
                     || self.start_bus_walk(i, node as usize, dest as usize)
                     || (appointment_dest.is_none()
-                        && i % 4 != 0
+                        && !i.is_multiple_of(4)
                         && self.management.as_ref().is_none_or(|city| !city.greenfield)
                         && node == if shift { self.home[i] } else { self.work[i] }
                         && self.rail.depart(i, start, end, self.tick, shift))
@@ -2398,7 +2487,12 @@ impl Population {
                     || self.traffic.depart(i, node as usize, &mut self.trips[i])
                 {
                     self.at[i] = TRAVELLING
+                } else {
+                    self.trips[i].wait = 1;
                 }
+            } else if node != TRAVELLING {
+                // A shift or appointment can end before the person departs.
+                self.trips[i].wait = 0;
             }
             let wage = if self.at[i] == TRAVELLING {
                 moving += 1;
@@ -3447,6 +3541,28 @@ mod tests {
     }
 
     #[test]
+    fn household_members_purchase_only_real_stock_and_conserve_cash() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "consumer-demand".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = population.management.as_mut().unwrap();
+        city.treasury -= 200;
+        population.balance.fill(100);
+        city.logistics.businesses.get_mut(&8).unwrap().goods = 10;
+        let total = population.total_funds();
+        population.settle_day();
+        let city = population.management.as_ref().unwrap();
+        assert_eq!(city.logistics.goods_sold, 2);
+        assert_eq!(city.logistics.businesses[&8].goods, 8);
+        assert_eq!(population.total_funds(), total);
+    }
+
+    #[test]
     fn an_unaffordable_household_can_depart_without_reusing_person_ids() {
         let mut kinds = vec![-1; 144];
         kinds[0] = 0;
@@ -3512,6 +3628,46 @@ mod tests {
         assert_eq!(population.plots.len(), 2);
         assert!(population.matches(12, 0));
     }
+    #[test]
+    fn long_running_city_can_replace_retired_residents_at_the_slot_limit() {
+        use crate::logistics::FREIGHT_BASE;
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[1] = 0;
+        kinds[8] = 1;
+        kinds[9] = 1;
+        let mut population = Population::new(FREIGHT_BASE, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "retired-slots".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = population.management.as_mut().unwrap();
+        let original = city.households[0].members.clone();
+        let protected = city.households[1].members[0];
+        city.specializations.civic.household_loans.insert(format!("8/{protected}"), 10);
+        for household in city.households.iter_mut().skip(1) { household.active = false; }
+        for id in 0..population.plots.len() {
+            population.active[id] = original.contains(&id);
+            if !population.active[id] {
+                population.employed[id] = false;
+                population.at[id] = population.home[id];
+                population.balance[id] = 0;
+            }
+        }
+        population.active_count = original.len();
+        population.migrate(FREIGHT_BASE);
+        assert!(population.active_count > original.len());
+        assert_eq!(population.plots.len(), FREIGHT_BASE);
+        assert!(!population.active[protected], "A departed debtor's slot remains reserved");
+        assert!(original.iter().all(|&id| population.active[id]));
+        let city = population.management.as_ref().unwrap();
+        let live: std::collections::BTreeSet<_> = city.households.iter().filter(|household| household.active)
+            .flat_map(|household| household.members.iter().copied()).collect();
+        assert_eq!(live.len(), population.active_count);
+        assert!(city.households.iter().filter(|household| !household.active)
+            .all(|household| household.members.iter().all(|id| !live.contains(id))));
+    }
+
     #[test]
     fn retired_freight_slots_compact_without_losing_a_live_delivery() {
         use crate::logistics::{CargoState, Commodity, Shipment, FREIGHT_BASE};

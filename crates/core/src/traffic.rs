@@ -3,6 +3,8 @@ use std::collections::VecDeque;
 
 const EMPTY: u32 = u32::MAX;
 const VISIBLE_LIMIT: usize = 128;
+const DEPARTURE_QUEUE_LIMIT: usize = 64;
+const CONGESTED_TRIP_AGE: u32 = 600;
 pub const HALF_DAY: usize = 1800;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -28,6 +30,10 @@ pub struct Traffic {
     router: Router,
     lanes: Vec<Lane>,
     costs: Vec<u32>,
+    // The commissioned graph can leave most of a large territory's lane slots
+    // unused. The derived index is rebuilt after road changes or snapshot load.
+    #[serde(skip)]
+    lanes_to_step: Option<Vec<Id>>,
     pending: Vec<VecDeque<u32>>,
     pub waiting: usize,
     pub stopped: usize,
@@ -47,6 +53,44 @@ pub struct Traffic {
     pub grades: Vec<f32>,
 }
 impl Traffic {
+    /// Locate an old shipment's actual vehicle without changing its journey.
+    pub(crate) fn cargo_locations(&self, vehicles: &std::collections::BTreeSet<u32>, trips: &[Trip]) -> std::collections::BTreeMap<u32, serde_json::Value> {
+        let mut result = std::collections::BTreeMap::new();
+        if vehicles.is_empty() { return result; }
+        for (id, lane) in self.lanes.iter().enumerate() {
+            let link = &self.net.links[id];
+            for (slot, &vehicle) in lane.slots.iter().enumerate() {
+                if vehicles.contains(&vehicle) {
+                    result.insert(vehicle, serde_json::json!({
+                        "lane": id, "from": link.from, "to": link.to,
+                        "slot": slot, "capacity": lane.slots.len(), "load": lane.load
+                    }));
+                }
+            }
+            if vehicles.contains(&lane.incoming) {
+                result.insert(lane.incoming, serde_json::json!({"incoming_lane": id}));
+            }
+        }
+        for (node, queue) in self.pending.iter().enumerate() {
+            for (position, &vehicle) in queue.iter().enumerate() {
+                if vehicles.contains(&vehicle) {
+                    let head = queue.front().and_then(|id| trips.get(*id as usize));
+                    let head_lane = head.and_then(|trip| trip.route.last().copied()).filter(|&id| id < self.lanes.len());
+                    result.insert(vehicle, serde_json::json!({
+                        "junction": node, "queue_position": position, "queue_length": queue.len(),
+                        "queue_head": queue.front(), "head_goal": head.map(|trip| trip.goal),
+                        "head_next_lane": head.and_then(|trip| trip.route.last()),
+                        "head_lane_open": head_lane.map(|id| self.net.nodes[node].outgoing.contains(&id)),
+                        "head_lane_load": head_lane.map(|id| self.lanes[id].load),
+                        "head_lane_capacity": head_lane.map(|id| self.lanes[id].slots.len()),
+                        "head_lane_entry_occupied": head_lane.map(|id| self.lanes[id].slots[0] != EMPTY)
+                    }));
+                }
+            }
+        }
+        result
+    }
+
     pub(crate) fn remap_freight_vehicles(&mut self, mapping: &std::collections::BTreeMap<u32, u32>) -> bool {
         let mut valid = true;
         let mut remap = |vehicle: &mut u32| {
@@ -87,7 +131,7 @@ impl Traffic {
             for edge in &mut trip.route{if *edge!=usize::MAX {if let Some(next)=links.get(*edge).copied().flatten(){*edge=next;}else{valid=false;break;}}}
             if !valid{trip.route.clear();trip.route.push(usize::MAX);}
         }
-        self.net=net;self.target=None;self.lanes=new_lanes;self.pending=pending;
+        self.net=net;self.target=None;self.lanes=new_lanes;self.pending=pending;self.lanes_to_step=None;
         self.router=Router::new(self.net.nodes.len());self.costs=self.net.links.iter().map(|e|e.cost).collect();
         self.loads=vec![0;crate::plan::segments(map.new)*2];self.protected=vec![false;self.net.nodes.len()];self.candidates.clear();
         Ok(())
@@ -113,6 +157,7 @@ impl Traffic {
             router,
             lanes,
             costs,
+            lanes_to_step: None,
             pending,
             waiting: 0,
             stopped: 0,
@@ -187,6 +232,7 @@ impl Traffic {
         let Some(target) = self.target.as_ref() else {
             return;
         };
+        self.lanes_to_step = None;
         let mut draining = false;
         for id in 0..self.net.links.len() {
             let old = &self.net.links[id];
@@ -300,6 +346,9 @@ impl Traffic {
         }
     }
     pub fn depart(&mut self, id: usize, from: Id, trip: &mut Trip) -> bool {
+        // New requests wait at their source while the local curb is congested.
+        // Keep room to release vehicles that are already occupying road lanes.
+        if self.pending.get(from).is_none_or(|queue| queue.len() >= DEPARTURE_QUEUE_LIMIT) { return false; }
         self.searches += 1;
         if !self
             .router
@@ -312,6 +361,41 @@ impl Traffic {
         self.waiting += 1;
         true
     }
+    fn merge_curb(&mut self, node: Id, tick: u32, trips: &mut [Trip], arrivals: &mut Vec<usize>, replan_budget: &mut usize) {
+        let length = self.pending[node].len();
+        let Some(&head) = self.pending[node].front() else { return; };
+        let aged = tick.saturating_sub(trips[head as usize].started) >= CONGESTED_TRIP_AGE;
+        // Ordinary departures remain FIFO. At a congested curb, a waiting
+        // vehicle for an independently available exit can pass a blocked head.
+        // The cyclic scan gives long queues a bounded opportunity to progress.
+        let alternatives = if aged { (length - 1).min(16) } else { 0 };
+        for attempt in 0..=alternatives {
+            let index = if attempt == 0 { 0 } else { 1 + (tick as usize + node + attempt - 1) % (length - 1) };
+            let vehicle = self.pending[node][index];
+            let trip = &mut trips[vehicle as usize];
+            if trip.goal == node {
+                self.pending[node].remove(index);
+                self.waiting -= 1;
+                arrivals.push(vehicle as usize);
+                self.finished += 1;
+                self.travel_ticks += u64::from(tick - trip.started);
+                return;
+            }
+            if !Self::refresh_route(
+                &self.net, &mut self.router, &self.costs, (&mut self.searches, &mut self.reroutes),
+                node, trip, replan_budget,
+            ) { continue; }
+            let out = self.entry(trip);
+            if self.lanes[out].incoming != EMPTY || self.lanes[out].slots[0] != EMPTY { continue; }
+            if self.net.links[out].kind == Kind::Ramp { self.ramps += 1; }
+            self.lanes[out].incoming = vehicle;
+            trip.route.pop();
+            self.pending[node].remove(index);
+            self.waiting -= 1;
+            return;
+        }
+    }
+
     // Resolve each junction using occupancy at the start of the tick. Only
     // reserve an exit if its first cell is free. Advance all lanes afterwards.
     pub fn step(&mut self, tick: u32, trips: &mut [Trip], arrivals: &mut Vec<usize>) {
@@ -326,6 +410,9 @@ impl Traffic {
         for j in 0..n {
             let node = &self.net.nodes[j];
             let degree = node.incoming.len();
+            if degree == 0 && self.pending[j].is_empty() {
+                continue;
+            }
             let crossing = if node.circle {
                 self.protected
                     .iter()
@@ -342,6 +429,13 @@ impl Traffic {
                     .count() as u64;
                 continue;
             }
+            // Periodically reserve a free entry for an aged curb departure.
+            // Through traffic otherwise receives priority at the junction.
+            let curb_priority = (tick as usize + j).is_multiple_of(4)
+                && self.pending[j].front().is_some_and(|&vehicle|
+                    tick.saturating_sub(trips[vehicle as usize].started) >= CONGESTED_TRIP_AGE);
+            if curb_priority { self.merge_curb(j, tick, trips, arrivals, &mut replan_budget); }
+            let node = &self.net.nodes[j];
             let raised = node
                 .incoming
                 .iter()
@@ -351,6 +445,7 @@ impl Traffic {
             // reserves the whole junction for this tick.
             let mut crossed = false;
             let mut straight_only = false;
+            let mut released_to_curb = false;
             for k in 0..degree {
                 let link = if node.circle {
                     // Vehicles already on the one-way ring have priority over entering traffic.
@@ -407,6 +502,14 @@ impl Traffic {
                         trip,
                         &mut replan_budget,
                     ) {
+                        if !released_to_curb && trip.wait >= 24 &&
+                            tick.saturating_sub(trip.started) >= CONGESTED_TRIP_AGE {
+                            released_to_curb = true;
+                            self.pending[j].push_back(vehicle);
+                            self.waiting += 1;
+                            *self.lanes[link].slots.last_mut().unwrap() = EMPTY;
+                            self.lanes[link].load -= 1;
+                        }
                         continue;
                     }
                     let mut out = self.entry(trip);
@@ -414,9 +517,13 @@ impl Traffic {
                     // its exit indefinitely. A delayed vehicle may pull into
                     // the real junction's curb queue, freeing its lane without
                     // advancing its trip or delivering its cargo.
-                    if trip.wait >= 24 && tick.saturating_sub(trip.started) >= 600
-                        && self.lanes[out].slots[0] != EMPTY && self.pending[j].len() < 32
+                    if !released_to_curb && trip.wait >= 24
+                        && tick.saturating_sub(trip.started) >= CONGESTED_TRIP_AGE
+                        && self.lanes[out].slots[0] != EMPTY
                     {
+                        // A filled curb cannot prevent a vehicle from freeing
+                        // the road cycle. New requests are held at their source.
+                        released_to_curb = true;
                         self.pending[j].push_back(vehicle);
                         self.waiting += 1;
                         *self.lanes[link].slots.last_mut().unwrap() = EMPTY;
@@ -478,43 +585,23 @@ impl Traffic {
                 *self.lanes[link].slots.last_mut().unwrap() = EMPTY;
                 self.lanes[link].load -= 1;
             }
-            // Curb departures merge behind through traffic.
-            if let Some(&vehicle) = self.pending[j].front() {
-                let trip = &mut trips[vehicle as usize];
-                if trip.goal == j {
-                    self.pending[j].pop_front();
-                    self.waiting -= 1;
-                    arrivals.push(vehicle as usize);
-                    self.finished += 1;
-                    self.travel_ticks += u64::from(tick - trip.started);
-                    continue;
-                }
-                if !Self::refresh_route(
-                    &self.net,
-                    &mut self.router,
-                    &self.costs,
-                    (&mut self.searches, &mut self.reroutes),
-                    j,
-                    trip,
-                    &mut replan_budget,
-                ) {
-                    continue;
-                }
-                let out = self.entry(trip);
-                if self.lanes[out].incoming == EMPTY && self.lanes[out].slots[0] == EMPTY {
-                    if self.net.links[out].kind == Kind::Ramp {
-                        self.ramps += 1;
-                    }
-                    self.lanes[out].incoming = vehicle;
-                    trip.route.pop();
-                    self.pending[j].pop_front();
-                    self.waiting -= 1;
-                }
-            }
+            if !curb_priority { self.merge_curb(j, tick, trips, arrivals, &mut replan_budget); }
         }
         self.peak = 0;
         self.stopped = 0;
-        for edge in 0..self.lanes.len() {
+        if self.lanes_to_step.is_none() {
+            let mut enabled = vec![false; self.lanes.len()];
+            for &id in self.net.nodes.iter().flat_map(|node| &node.outgoing) {
+                enabled[id] = true;
+            }
+            // Retain occupied, draining, and changed-cost lanes until the next
+            // topology change. Their exact state and cost remain authoritative.
+            self.lanes_to_step = Some(self.lanes.iter().enumerate().filter_map(|(id, lane)| {
+                (enabled[id] || lane.load > 0 || lane.incoming != EMPTY ||
+                    self.costs[id] != self.link_cost(id)).then_some(id)
+            }).collect());
+        }
+        for &edge in self.lanes_to_step.as_ref().unwrap() {
             let lane = &mut self.lanes[edge];
             if lane.load > 0 {
                 let last = lane.slots.len() - 1;
@@ -849,6 +936,54 @@ mod tests {
         }
         assert!(stopped);
         assert_eq!(arrived, (0..40).collect::<Vec<_>>());
+    }
+    #[test]
+    fn congested_departures_do_not_grow_the_source_queue() {
+        let mut traffic = Traffic::new(12);
+        let mut trips: Vec<_> = (0..=DEPARTURE_QUEUE_LIMIT)
+            .map(|_| Trip { goal: 2, ..Default::default() }).collect();
+        for (id, trip) in trips.iter_mut().take(DEPARTURE_QUEUE_LIMIT).enumerate() {
+            assert!(traffic.depart(id, 0, trip));
+        }
+        assert!(!traffic.depart(DEPARTURE_QUEUE_LIMIT, 0, &mut trips[DEPARTURE_QUEUE_LIMIT]));
+        let mut arrivals = Vec::new();
+        for tick in 0..200 {
+            traffic.step(tick, &mut trips, &mut arrivals);
+        }
+        assert!(traffic.depart(DEPARTURE_QUEUE_LIMIT, 0, &mut trips[DEPARTURE_QUEUE_LIMIT]));
+        for tick in 200..400 {
+            traffic.step(tick, &mut trips, &mut arrivals);
+        }
+        arrivals.sort_unstable();
+        assert_eq!(arrivals, (0..=DEPARTURE_QUEUE_LIMIT).collect::<Vec<_>>());
+    }
+    #[test]
+    fn aged_curb_queue_allows_an_independent_destination_to_depart() {
+        let mut traffic = Traffic::new(12);
+        let mut network = Network::new(12);
+        // Close every incoming route to the first car's destination.
+        for node in &mut network.nodes {
+            node.outgoing.retain(|&id| network.links[id].to != 1);
+        }
+        network.nodes[1].incoming.clear();
+        traffic.install(network);
+        let mut trips = [Trip { goal: 1, route: vec![usize::MAX], ..Default::default() },
+            Trip { goal: 6, ..Default::default() }];
+        traffic.pending[0].push_back(0);
+        traffic.waiting = 1;
+        assert!(traffic.depart(1, 0, &mut trips[1]));
+        let mut arrivals = Vec::new();
+        for tick in CONGESTED_TRIP_AGE..CONGESTED_TRIP_AGE + 60 {
+            traffic.step(tick, &mut trips, &mut arrivals);
+        }
+        assert_eq!(arrivals, vec![1]);
+        assert_eq!(traffic.pending[0].front(), Some(&0));
+        traffic.install(Network::new(12));
+        for tick in CONGESTED_TRIP_AGE + 60..CONGESTED_TRIP_AGE + 120 {
+            traffic.step(tick, &mut trips, &mut arrivals);
+        }
+        assert_eq!(arrivals, vec![1, 0]);
+        assert_eq!(traffic.waiting, 0);
     }
     #[test]
     fn protected_crossing_holds_arriving_and_departing_cars() {

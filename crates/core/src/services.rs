@@ -387,6 +387,18 @@ impl City {
             (facility.site, target)
         }).collect()
     }
+    /// Capacity that can currently accept workers, using the same staffing
+    /// and payroll rules for migration, job matching and the advisor.
+    pub(crate) fn operating_job_capacity(&self, site: usize, staff_targets: &BTreeMap<usize, u32>) -> u32 {
+        let funded = if self.services.facilities.contains_key(&site) {
+            self.treasury.saturating_sub(self.committed) >= 120
+        } else {
+            self.logistics.businesses.get(&site).map_or(self.economy.employers >= 120, |firm| firm.balance >= 120)
+        };
+        if !funded || !self.utilities.coverage[site].supplied() { return 0; }
+        staff_targets.get(&site).map_or_else(|| self.job_capacity(site), |&staff| self.specialty_job_capacity(site, staff))
+    }
+
     pub fn update_environment(
         &mut self,
         size: usize,

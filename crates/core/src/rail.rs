@@ -351,6 +351,9 @@ impl Railway {
     pub fn active(&self) -> usize {
         self.riders.len()
     }
+    pub(crate) fn active_rider_ids(&self) -> impl Iterator<Item = usize> + '_ {
+        self.riders.iter().map(|rider| rider.id)
+    }
     pub fn step(&mut self, tick: u32, view: [f32; 4], arrivals: &mut Vec<usize>) {
         self.people.clear();
         self.fleet.clear();

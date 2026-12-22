@@ -49,6 +49,85 @@ mod fiscal_tests {
         assert_eq!(city.treasury, treasury - 3_000);
         assert_eq!(city.logistics.businesses[&0].balance, 3_000);
     }
+
+    #[test]
+    fn private_working_capital_reaches_all_firms_with_equal_need() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 1;
+        kinds[1] = 1;
+        let mut city = City::new("working-capital".into(), true, &kinds, vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.open_businesses(0);
+        for business in city.logistics.businesses.values_mut() { business.balance = 0; }
+        city.economy.employers = 103_000;
+        city.economy.landlords = 0;
+        city.economy.shops = 0;
+        city.economy.contractors = 0;
+        let treasury = city.treasury;
+        city.reinvest_private_income(3600, &BTreeMap::new());
+        assert_eq!(city.treasury, treasury);
+        assert_eq!(city.logistics.businesses[&0].balance, 1_500);
+        assert_eq!(city.logistics.businesses[&1].balance, 1_500);
+        assert_eq!(city.economy.employers, 100_000);
+    }
+
+    #[test]
+    fn recycling_uses_only_material_surplus_while_construction_awaits_delivery() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 3;
+        let mut city = City::new("recycling-reserve".into(), true, &kinds, vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.open_businesses(0);
+        city.logistics.raw = 0;
+        let directive: crate::management::Directive = serde_json::from_value(serde_json::json!({
+            "area":{"id":"free-placement","name":"New homes","polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]},
+            "family":"residential","target":6,"levels":1,"budget":500000,"priority":3,
+            "reserve_service":false,"zone":[1],"roads":[],"road_mode":0
+        })).unwrap();
+        let proposal = city.assess(directive, 12, 0).unwrap();
+        assert!(proposal.blockers.is_empty(), "{:?}", proposal.blockers);
+        city.approve(proposal, 12, 0, crate::management::Metrics::default()).unwrap();
+        let needed = city.plans.iter().flat_map(|plan| &plan.projects)
+            .map(|project| project.material_needed()).sum::<u64>();
+        assert!(needed > 0);
+        city.economy.materials = needed;
+        let workshop = city.logistics.businesses.get_mut(&0).unwrap();
+        workshop.raw = 0;
+        workshop.material = 30;
+        workshop.goods = 0;
+        city.produce(&BTreeMap::from([(0, 3600)]));
+        assert_eq!(city.logistics.businesses[&0].goods, 30);
+        assert_eq!(city.economy.materials, needed);
+        assert_eq!(city.logistics.businesses[&0].material, 0);
+        assert_eq!(city.logistics.material_consumed, 30);
+    }
+
+    #[test]
+    fn recycled_workshops_do_not_trade_each_others_production_buffer() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 3;
+        kinds[1] = 3;
+        let mut city = City::new("recycled-inputs".into(), true, &kinds, vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.open_businesses(0);
+        city.logistics.raw = 0;
+        city.economy.materials = 0;
+        for business in city.logistics.businesses.values_mut() {
+            business.raw = 0;
+            business.material = 100;
+            business.workers = 12;
+            business.balance = 5_000;
+        }
+        let net = Network::new(12);
+        city.prepare_cargo(60, 12, &net);
+        assert!(city.logistics.active_shipments.is_empty());
+        city.logistics.businesses.get_mut(&0).unwrap().material = 300;
+        city.prepare_cargo(120, 12, &net);
+        let shipments: Vec<_> = city.logistics.active_shipments.iter()
+            .map(|&id| &city.logistics.shipments[id]).collect();
+        assert_eq!(shipments.len(), 1);
+        assert_eq!(shipments[0].quantity, 60);
+        assert_eq!(shipments[0].seller, Some(0));
+        assert_eq!(shipments[0].buyer, Some(1));
+        assert_eq!(city.logistics.businesses[&0].material, 240);
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -301,9 +380,16 @@ impl City {
             self.economy.employers += investment;
             self.economy.post(tick, "treasury", "employers/working capital", investment);
         }
+        let mut remaining_need = target - OPERATING_RESERVE;
+        let mut available = self.economy.employers.saturating_sub(OPERATING_RESERVE).min(remaining_need);
         for (site, deficit) in needs {
-            let amount = deficit.min(self.economy.employers.saturating_sub(OPERATING_RESERVE));
-            if amount == 0 { break; }
+            // Share scarce investment according to actual working-capital need.
+            // Site ordering must not leave later firms permanently unfunded.
+            if available == 0 { break; }
+            let amount = ((u128::from(available) * u128::from(deficit)) / u128::from(remaining_need)) as u64;
+            available -= amount;
+            remaining_need -= deficit;
+            if amount == 0 { continue; }
             self.economy.employers -= amount;
             self.logistics.businesses.get_mut(&site).unwrap().balance += amount;
             self.economy.post(tick, "employers", &format!("business/{site}/working capital"), amount);
@@ -314,6 +400,9 @@ impl City {
         let material_needed = self.plans.iter().flat_map(|plan| &plan.projects)
             .filter(|project| matches!(project.status, Status::Queued | Status::Blocked))
             .map(|project| project.material_needed()).sum::<u64>();
+        let mut recyclable_surplus = self.economy.materials
+            .saturating_add(self.logistics.businesses.values().map(|business| business.material).sum::<u64>())
+            .saturating_sub(material_needed);
         let construction_demand = self
             .plans
             .iter()
@@ -362,11 +451,12 @@ impl City {
             business.material += quantity;
             business.goods += quantity;
             business.produced += quantity;
-            if self.logistics.raw == 0 && business.raw < 2 && material_needed == 0 {
-                // Recycled construction material can be processed into consumer
-                // goods after virgin inputs are exhausted. Consume real stock.
-                let recovered = (throughput - quantity).min(business.material);
+            if self.logistics.raw == 0 && business.raw < 2 && recyclable_surplus > 0 {
+                // Actual surplus recovered material can be used while projects
+                // await delivery, preserving the full outstanding material need.
+                let recovered = (throughput - quantity).min(business.material).min(recyclable_surplus);
                 business.material -= recovered;
+                recyclable_surplus -= recovered;
                 self.logistics.material_consumed += recovered;
                 self.logistics.goods_produced += recovered;
                 business.goods += recovered;
@@ -596,6 +686,9 @@ impl City {
         // Markets purchase consumer goods, warehouses buy material, and
         // workshops order raw input from a finite external stock.
         let can_use_recycled = self.logistics.raw == 0 && self.construction_shortfall() == 0;
+        let recycled_target = |b: &Business| {
+            (u64::from(b.workers) * 20).clamp(128, 2048)
+        };
         let mut customers: Vec<_> = self
             .logistics
             .businesses
@@ -610,7 +703,7 @@ impl City {
                     BusinessKind::Workshop if can_use_recycled && b.raw < 2 &&
                         !self.specializations.facilities.get(&b.site).is_some_and(|f| crate::specialized::production_spec(&f.operation).is_some()) => {
                             // A one-day input buffer follows actual staffed throughput.
-                            let target = u64::from(b.workers).saturating_mul(20).clamp(128, 2048);
+                            let target = recycled_target(b);
                             (Commodity::Material, b.material, target, MATERIAL_PRICE)
                         },
                     BusinessKind::Workshop => (Commodity::Raw, b.raw, 2048, RAW_PRICE),
@@ -649,24 +742,40 @@ impl City {
                 .logistics
                 .businesses
                 .values()
-                .filter(|b| {
-                    b.site != buyer && (
-                        (b.kind==BusinessKind::Workshop && match commodity {Commodity::Goods=>b.goods>0,Commodity::Material=>b.material>0,_=>false})
-                        || (self.specializations.facilities.get(&b.site).is_some_and(|f|f.active&&matches!(f.operation.as_str(),"trading_warehouse"|"distribution_warehouse"))
-                            && self.logistics.businesses.get(&buyer).is_some_and(|buyer|buyer.kind!=BusinessKind::Warehouse)
-                            && match commodity {Commodity::Goods=>b.goods>0,Commodity::Material=>b.material>0,Commodity::Raw=>b.raw>0,Commodity::Waste=>false})
-                    )
+                .filter_map(|b| {
+                    if b.site == buyer { return None; }
+                    let workshop = b.kind == BusinessKind::Workshop;
+                    let distributor = self.specializations.facilities.get(&b.site).is_some_and(|f|
+                        f.active && matches!(f.operation.as_str(), "trading_warehouse" | "distribution_warehouse"))
+                        && self.logistics.businesses.get(&buyer).is_some_and(|buyer| buyer.kind != BusinessKind::Warehouse);
+                    if !workshop && !distributor { return None; }
+                    let stock = match commodity {
+                        Commodity::Goods => b.goods,
+                        Commodity::Material => {
+                            // Ordinary workshops need this buffer as recycled
+                            // input. Selling it to another workshop would
+                            // immediately trigger a replacement purchase.
+                            let reserve = if workshop && can_use_recycled && b.raw < 2 &&
+                                !self.specializations.facilities.get(&b.site).is_some_and(|f|
+                                    crate::specialized::production_spec(&f.operation).is_some()) {
+                                recycled_target(b)
+                            } else { 0 };
+                            b.material.saturating_sub(reserve)
+                        },
+                        Commodity::Raw if distributor => b.raw,
+                        _ => 0,
+                    };
+                    (stock > 0).then_some((b.site, stock))
                 })
-                .min_by_key(|b| self.urban.site_node(b.site, size).abs_diff(destination))
-                .map(|b| b.site);
-            let (seller, origin, quantity) = if let Some(supplier) = supplier {
+                .min_by_key(|&(site, _)| self.urban.site_node(site, size).abs_diff(destination));
+            let (seller, origin, quantity) = if let Some((supplier, saleable)) = supplier {
                 let business = self.logistics.businesses.get_mut(&supplier).unwrap();
                 let stock = match commodity {
                     Commodity::Goods=>&mut business.goods,
                     Commodity::Raw=>&mut business.raw,
                     _=>&mut business.material,
                 };
-                let quantity = quantity.min(*stock);
+                let quantity = quantity.min(saleable).min(*stock);
                 *stock -= quantity;
                 (
                     Some(supplier),

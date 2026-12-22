@@ -27,6 +27,22 @@ const checkpointEvery=Number(process.env.PEXI_CHECKPOINT_EVERY??60);
 const checkpointPath = process.env.PEXI_CHECKPOINT;
 const nextCheckpoint = checkpointPath && `${checkpointPath}.next`;
 const expansions = resumeReport?.expansions ?? [];
+const territoryTiers = [12, 24, 48, 64, 96, 128];
+function verifyExpansion(from, to) {
+  const index = territoryTiers.indexOf(from);
+  if (initialSize === 12 && expand) {
+    assert(index >= 0 && territoryTiers[index + 1] === to, `Skipped expansion tier: ${from} to ${to}`);
+  }
+}
+if (initialSize === 12 && expand) {
+  let previous = initialSize;
+  for (const ring of expansions) {
+    assert.equal(ring.from, previous);
+    verifyExpansion(ring.from, ring.to);
+    previous = ring.to;
+  }
+  assert.equal(size, previous, "Checkpoint size does not match its recorded ring history");
+}
 const seed = resumeReport?.seed ?? Number(process.env.PEXI_SEED ?? 1842), view = [44, 44, 200, 150];
 const terrainProfile = resumeReport?.terrainProfile ?? process.env.PEXI_TERRAIN ?? "default";
 let foundingSurvey = resumeReport?.foundingSurvey;
@@ -189,6 +205,7 @@ async function decide(day, city, residentCount) {
     try{
       const next=await run.command({command:"commission_territory",id:pending.id});
       assert.equal(next.size,pending.target);
+      verifyExpansion(size,next.size);
       assert.equal(next.treasury,city.treasury-pending.fee);
       expansions.push({day,from:size,to:next.size,residents:residentCount,treasury:next.treasury,fee:pending.fee,starterCost:pending.starter_budget,committedAfter:next.committed});
       size=next.size;entireCity=cityArea();cooldown.clear();placementFailures.clear();districtFailures.clear();
@@ -209,6 +226,7 @@ async function decide(day, city, residentCount) {
         assert.equal(reserved.treasury,city.treasury);
         const next=await run.command({command:"commission_territory",id:reserved.territory_progress.pending.id});
         assert.equal(next.size,quote.target); assert.equal(next.treasury,city.treasury-quote.fee);
+        verifyExpansion(size,next.size);
         if(quote.starter_assessed)assert.equal(next.committed,city.committed+quote.starter_budget);
         size=next.size; entireCity=cityArea(); cooldown.clear();placementFailures.clear();districtFailures.clear();
         expansions.push({day,from:quote.current,to:size,residents:residentCount,treasury:next.treasury,fee:quote.fee,starterCost:quote.starter_assessed?quote.starter_budget:undefined,committedAfter:next.committed});
@@ -280,7 +298,7 @@ async function result(day, city, householdFunds, accounts) {
     policy: city.strategy.policy, income: latest?.income ?? 0, expenses: latest?.expenses ?? 0,
     monthlyIncome: finances.income, monthlyExpenses: finances.expenses,
     shipmentRecords: accounts.shipment_records, ledgerRecords: accounts.ledger_records,
-    activeCargo: accounts.active_cargo, tripSlots: accounts.trip_slots,
+    activeCargo: accounts.active_cargo, delayedCargo: accounts.delayed_cargo?.slice(0, 3), tripSlots: accounts.trip_slots,
     householdRecords: accounts.household_records,
     daysSinceApproval: day - lastApprovalDay, longestIdle: Math.max(longestIdle, day - lastApprovalDay),
     cashFailures, earlyFailures, blockers: { ...blockers }, stalls: { ...stalls }, idleReasons: { ...idleReasons },
@@ -337,4 +355,9 @@ try { for (let day = resumeSample?.day ?? 0; day < days; day++) {
   }
   if(expand && size===stopSize) break;
 } } finally { bridge?.stdin.end(); }
+if (expand && stopSize === 0 && initialSize === 12 && days >= 36_500) {
+  assert.equal(outcomes.at(-1)?.day, days);
+  assert.equal(size, 128, "The city did not qualify for every ring during the complete run");
+  assert.deepEqual(expansions.map(ring => ring.to), territoryTiers.slice(1));
+}
 console.log(`Completed ${outcomes.at(-1)?.day ?? 0} simulated days (${annual} checkpoints), ${checks} valid automatic approval preflights; final size ${size}.`);

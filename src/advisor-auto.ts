@@ -121,6 +121,21 @@ export function automaticAction(city: ManagedCity, advice: Advice, preferred: Qu
   return { advice: guidance, plan, policy };
 }
 
+function satisfactionGoal(city: ManagedCity) {
+  const expansion = city.expansion;
+  const residents = city.strategy.history.at(-1)?.residents ?? 0;
+  return expansion?.target === 128 && residents >= expansion.required_residents * 0.85
+    ? expansion.required_satisfaction + 5 : expansion?.required_satisfaction ?? 70;
+}
+
+function parkDemand(city: ManagedCity, id: number, goal: number) {
+  const field = city.services.fields[id];
+  const residents = city.residents_by_site[id];
+  // One point of satisfaction corresponds to three amenity points in the
+  // simulation. Weight the remaining useful improvement by actual occupants.
+  return residents * Math.max(0, Math.min(100 - field.amenity, (goal - field.satisfaction) * 3));
+}
+
 /** Fill actual unmet needs, and keep creating serviced capacity as the city fills. */
 export function automaticDevelopment(city: ManagedCity, available = (_plan: QuickPlan) => true): QuickPlan | undefined {
   if (hasPendingConstruction(city)) return;
@@ -143,16 +158,15 @@ export function automaticDevelopment(city: ManagedCity, available = (_plan: Quic
   const recyclable = city.economy.materials + workshops.reduce((sum, business) => sum + business.material, 0);
   const processingCapacity = workshops.length * 24 * 20;
   const needIndustry = city.logistics.raw > 0 && !workshops.length ||
-    city.logistics.raw === 0 && recyclable > day.occupied * 7 && processingCapacity < day.occupied;
-  if (needIndustry && marketStock < day.occupied * 2 && available({ family: "industry" }) &&
+    city.logistics.raw === 0 && recyclable > day.residents * 7 && processingCapacity < day.residents;
+  if (needIndustry && marketStock < day.residents * 2 && available({ family: "industry" }) &&
       businesses.some(business => business.kind === "market"))
     return { family: "industry", target: 24, priority: 4 };
   const expansion=city.expansion;
-  const satisfactionGoal=expansion && expansion.target===128 && day.residents>=expansion.required_residents*0.85 ? expansion.required_satisfaction+5 : expansion?.required_satisfaction??70;
-  if((!expansion || day.residents>=expansion.required_residents*(expansion.target===128?0.6:0.9)) && day.satisfaction<satisfactionGoal){
+  const goal = satisfactionGoal(city);
+  if((!expansion || day.residents>=expansion.required_residents*(expansion.target===128?0.6:0.9)) && day.satisfaction<goal){
     const park:QuickPlan={family:"service",service:"park",target:100,priority:4};
-    const underserved=city.sites.some((site,id)=>[0,5,19,25].includes(site.kind)&&
-      city.services.fields[id].amenity<75&&city.services.fields[id].satisfaction<satisfactionGoal);
+    const underserved=city.sites.some((_,id)=>parkDemand(city, id, goal)>0);
     if(underserved&&available(park))return park;
   }
   const minimumHousing = { settlement: 32, town: 100, city: 375, metropolis: 1250, megacity:3000, capital:0 }[city.strategy.stage];
@@ -212,9 +226,17 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
     const waste = plan.family === "waste";
     // Locate new collection capacity near actual refuse and parks near homes
     // that can still benefit from additional amenity.
-    const pressure = city.sites.map((site, id) => waste
+    const goal = satisfactionGoal(city);
+    const pressure = city.sites.map((_, id) => waste
       ? city.utilities.waste.stored[id]
-      : [0, 5, 19, 25].includes(site.kind) ? Math.max(0, 75-city.services.fields[id].amenity) * site.levels : 0);
+      : parkDemand(city, id, goal));
+    // Explicit park advice can be relevant even when the current rank's
+    // satisfaction floor is already met. Survey actual residents who can
+    // still benefit from the requested facility.
+    if (!waste && !pressure.some(value => value > 0)) {
+      for (let id = 0; id < pressure.length; id++)
+        pressure[id] = city.residents_by_site[id] * Math.max(0, 100-city.services.fields[id].amenity);
+    }
     let best = -1, bestScore = 0;
     for (let id=0; id<eligible.length; id++) {
       if (!eligible[id] || failedLots.has(id)) continue;
