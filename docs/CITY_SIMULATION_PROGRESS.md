@@ -292,3 +292,5 @@ Auto can widen a rejected large-city waste catchment before surveying distant si
 Power and water allocation uses dense per-pass conduit capacity and flow arrays while retaining authoritative grid loads and deterministic traversal. Actual three-day replay snapshots matched byte-for-byte across all four terrain checkpoints.
 
 Mixed-size profile restoration accepts the full unsigned 32-bit procedural seed range used by planetary founding. The archived Coastal Capital browser round trip verified a newly founded 12 × 12 city with seed 3,563,704,533.
+
+Traffic avoids junction resolution when no vehicle can cross or depart at that junction, preserving all occupied lane, queue and trip state. Exact native replay parity and measured timings on the four terrain checkpoints are recorded in the territory plan.

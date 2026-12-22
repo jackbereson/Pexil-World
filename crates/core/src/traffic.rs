@@ -443,7 +443,10 @@ impl Traffic {
         for j in 0..n {
             let node = &self.net.nodes[j];
             let degree = node.incoming.len();
-            if degree == 0 && self.pending[j].is_empty() {
+            // A junction without a waiting departure or a vehicle at an
+            // incoming lane exit has nothing to reserve during this tick.
+            if self.pending[j].is_empty() && node.incoming.iter()
+                .all(|&edge| *self.lanes[edge].slots.last().unwrap() == EMPTY) {
                 continue;
             }
             let crossing = if node.circle {
@@ -678,7 +681,9 @@ impl Traffic {
         // of entry capacity. Include the observed downstream queue in the
         // route cost so through trips can use available parallel streets.
         let queue = self.pending[self.net.links[id].to].len() as u32;
-        let queue_delay = queue.saturating_mul((base / lane.slots.len() as u32).max(1));
+        let queue_delay = if queue == 0 { 0 } else {
+            queue.saturating_mul((base / lane.slots.len() as u32).max(1))
+        };
         base.saturating_add(penalty * penalty * 4).saturating_add(queue_delay).min(u32::MAX - 1)
     }
     pub fn sample(&mut self, view: [f32; 4]) {
