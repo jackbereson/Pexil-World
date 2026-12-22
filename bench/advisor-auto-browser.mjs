@@ -33,10 +33,28 @@ try {
       },
     });
   });
-  await page.goto("http://localhost:5194/?mode=planning&size=12");
+  await page.goto("http://localhost:5194/");
+  await page.click('[data-menu-action="profiles"]');
+  await page.click('[data-menu-action="new"]');
+  await page.fill('[name="profileName"]', "PEXI Auto browser smoke");
+  await page.fill('[name="cityName"]', "Auto Horizon");
+  await page.locator('#profileForm button[type="submit"]').click();
+  await page.waitForURL(/profile=/);
+  await page.waitForSelector("#freeFoundingFields", { timeout: 60000 });
+  const bounds = await page.locator("#regionalCanvas").boundingBox();
+  assert(bounds);
+  const confirm = page.locator("#confirmCitySite");
+  for (const [x, y] of [[0.48,0.5],[0.44,0.4],[0.36,0.5],[0.55,0.38],[0.5,0.62],[0.58,0.54],[0.33,0.38]]) {
+    await page.mouse.click(bounds.x + bounds.width * x, bounds.y + bounds.height * y);
+    await page.waitForTimeout(300);
+    if (await confirm.isEnabled()) break;
+  }
+  assert(await confirm.isEnabled(), await page.locator("#foundingSiteStatus").textContent());
+  await confirm.click();
+  await page.waitForSelector("#regionalCanvas", { state: "hidden", timeout: 60000 });
   const play = page.locator("#pexiAutoPlay");
   const pause = page.locator("#pexiAutoPause");
-  await page.locator("#foundSettlement").waitFor();
+  await page.locator("#guideStarter").waitFor();
   await page.evaluate(() => {
     const events = { clicks: [], visible: {} };
     window.pexiTestEvents = events;
@@ -48,7 +66,7 @@ try {
     }).observe(document.body, { subtree: true, attributes: true });
     document.addEventListener("click", (event) => {
       const id = event.target.id;
-      if (!["foundSettlement", "guideStarter", "approveProposal"].includes(id)) return;
+      if (!["guideStarter", "approveProposal"].includes(id)) return;
       const cursor = document.getElementById("pexiAutoCursor");
       events.clicks.push({ id, time: performance.now(), target: cursor.dataset.target, phase: cursor.dataset.phase });
     }, true);
@@ -56,32 +74,27 @@ try {
   assert.equal(await pause.getAttribute("aria-pressed"), "true");
   assert.equal(await play.getAttribute("aria-pressed"), "false");
   await page.waitForTimeout(1700);
-  assert(await page.locator("#foundSettlement").isVisible());
-  await page.screenshot({ path: "bench/pexi-auto-paused.png" });
+  assert(await page.locator("#guideStarter").isVisible());
+  if (process.env.PEXI_CAPTURE_DIR) await page.screenshot({ path: `${process.env.PEXI_CAPTURE_DIR}/pexi-auto-paused.png` });
   await play.click();
   assert.equal(await play.getAttribute("aria-pressed"), "true");
-  await page.locator('#pexiAutoCursor[data-target="foundSettlement"][data-phase="moving"]').waitFor();
+  await page.locator('#pexiAutoCursor[data-target="guideStarter"][data-phase="moving"]').waitFor();
   await pause.click();
   await page.waitForTimeout(900);
-  assert(await page.locator("#foundSettlement").isVisible());
-  assert(await page.locator("#pexiAutoCursor").isHidden());
-  await play.click();
-  await page.locator("#guideStarter").waitFor();
-  await pause.click();
-  await page.waitForTimeout(2000);
   assert(await page.locator("#guideStarter").isVisible());
+  assert(await page.locator("#pexiAutoCursor").isHidden());
   assert(await page.locator("#proposalReview").isHidden());
   await play.click();
   await page.locator("#portfolio").waitFor({ timeout: 60000 });
   await page.locator('#pexiAutoCursor[data-target="approveProposal"][data-phase="clicked"] .pexi-cursor-bot').waitFor();
-  await page.screenshot({ path: "bench/pexi-auto-active.png" });
+  if (process.env.PEXI_CAPTURE_DIR) await page.screenshot({ path: `${process.env.PEXI_CAPTURE_DIR}/pexi-auto-active.png` });
   const events = await page.evaluate(() => window.pexiTestEvents);
-  assert.deepEqual(events.clicks.map(({ id }) => id), ["foundSettlement", "guideStarter", "approveProposal"]);
+  assert.deepEqual(events.clicks.map(({ id }) => id), ["guideStarter", "approveProposal"]);
   for (const click of events.clicks) {
     assert.equal(click.target, click.id);
     assert.equal(click.phase, "clicked");
   }
-  assert(events.clicks[2].time - events.visible.proposalReview >= 2000,
+  assert(events.clicks[1].time - events.visible.proposalReview >= 2000,
     "Approval must wait at least two seconds after the worker assessment finishes");
   const clock = page.locator("#planPause");
   for (let i = 0; i < 4 && await clock.getAttribute("data-rate") !== "0"; i++) await clock.click();
@@ -104,7 +117,7 @@ try {
   assert.equal(await pin.getAttribute("data-project"), id);
   assert.equal(Number(await pin.getAttribute("data-site")), plot - 1);
   assert.match(await page.locator("#queueDetail").textContent(), new RegExp("Plot " + plot));
-  await page.screenshot({ path: "bench/pexi-queue.png" });
+  if (process.env.PEXI_CAPTURE_DIR) await page.screenshot({ path: `${process.env.PEXI_CAPTURE_DIR}/pexi-queue.png` });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => {
     const robot = document.querySelector("#pexiToggle").getBoundingClientRect();
@@ -120,7 +133,7 @@ try {
       pin.top > document.querySelector("#pexiAdvisor").getBoundingClientRect().bottom &&
       pin.bottom < document.querySelector("#planningRail").getBoundingClientRect().top;
   });
-  await page.screenshot({ path: "bench/pexi-auto-mobile.png" });
+  if (process.env.PEXI_CAPTURE_DIR) await page.screenshot({ path: `${process.env.PEXI_CAPTURE_DIR}/pexi-auto-mobile.png` });
   assert.deepEqual(errors, []);
   console.log("PASS PEXI default pause, visible cursor, pause during movement, post-assessment delay, manual speed override and horizontal mobile controls");
 } finally {
