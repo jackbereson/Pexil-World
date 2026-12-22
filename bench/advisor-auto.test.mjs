@@ -5,8 +5,7 @@ import { areaLots, rectangle } from "../src/planning.ts";
 import { AutomaticDistrictFailures, automaticAction, automaticDevelopment, automaticDevelopmentPolicy, automaticDistrict, automaticFundingPolicy, automaticPlacementState, canAutoApprove } from "../src/advisor-auto.ts";
 import { pitch } from "../src/world.ts";
 
-function cityWithFunds(budget) {
-  const size = 32;
+function cityWithFunds(budget, size = 32) {
   const run = residents({ size, count: 0, seed: 1842, kinds: new Int8Array(size * size).fill(-1) });
   const area = { id: "survey", name: "Survey", polygon: rectangle(-100, -100, 250, 250) };
   run.command({ command: "initialize", id: "auto-budget", founded: false, levels: Array(size * size).fill(1), locks: Array(size * size).fill(false) });
@@ -255,4 +254,35 @@ test("Auto waits for existing unfunded commercial posts before purchasing more",
     { family: "employment" }, () => true, false);
   assert.notEqual(decision.plan?.family, "employment");
   assert.notEqual(automaticDevelopment(city)?.family, "employment");
+});
+
+test("A fully occupied Capital with funded vacancies builds homes before optional amenity surveys", () => {
+  const { run } = cityWithFunds(2_000_000, 128);
+  const city = run.command({ command: "ui_state" });
+  city.strategy.stage = "capital";
+  city.strategy.history.push({ residents: 10000, employed: 7000, housing: 5000, occupied: 5000, satisfaction: 66 });
+  city.job_capacity = 8000;
+  city.utilities.waste.facilities[1] = { site: 1, capacity: 20000, stock: 0, processed: 0 };
+  city.residents_by_site[10] = 10000;
+  city.services.fields[10].satisfaction = 66;
+  city.services.fields[10].amenity = 55;
+  city.services.fields[10].health = 90;
+  assert.equal(automaticDevelopment(city)?.family, "residential");
+  city.job_capacity = 7000;
+  assert.equal(automaticDevelopment(city)?.service, "park");
+});
+
+test("A failed large-city waste survey widens its catchment before choosing a distant site", () => {
+  const size = 128, { run, directive } = cityWithFunds(2_000_000, size);
+  const city = run.command({ command: "ui_state" }), edge = (1 - size / 2) * pitch;
+  const hotspot = 64 * size + 64;
+  city.sites[hotspot].kind = 0;
+  city.utilities.waste.stored[hotspot] = 1000;
+  const whole = { id: "free-placement", name: "Entire city", polygon: rectangle(edge, edge, edge + size * pitch, edge + size * pitch) };
+  const plan = { family: "waste" };
+  const first = automaticDistrict(city, plan, 130, [directive.area], size, new Int32Array(0), whole);
+  const retry = automaticDistrict(city, plan, 130, [directive.area], size, new Int32Array(0), whole, [first.area]);
+  assert(retry.area.id.startsWith("auto-waste-wide-"));
+  assert(areaLots(retry.area, size).length > areaLots(first.area, size).length);
+  assert(areaLots(retry.area, size).includes(hotspot));
 });

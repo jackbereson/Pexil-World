@@ -183,6 +183,14 @@ export function automaticDevelopment(city: ManagedCity, available = (_plan: Quic
       const school: QuickPlan = { family: "service", service: "school", target: Math.min(100, localSchoolNeed), priority: 4 };
       if (available(school)) return school;
     }
+    // Capital can continue growing when homes are nearly full and there are
+    // funded vacancies. Optional amenity surveys must not indefinitely displace
+    // housing after the city has secured the final territory.
+    if (!expansion && city.size === 128 && day.housing > 0 && day.satisfaction >= 65 &&
+        day.occupied >= day.housing * 0.95 && (city.job_capacity ?? 0) >= day.employed + 48 &&
+        available({ family: "residential" })) {
+      return { family: "residential", target: 48, priority: 4 };
+    }
     const park: QuickPlan = { family: "service", service: "park", target: 100, priority: 4 };
     const amenityPotential = city.sites.reduce((total, _, id) => total + parkDemand(city, id, goal), 0) /
       Math.max(1, day.residents * 3);
@@ -254,6 +262,23 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
     plan.family === "industry" || plan.family === "logistics" ? 24 : 0;
   const required = perPlot ? Math.ceil(target / perPlot) : 1;
   const edge = (1 - size / 2) * pitch;
+  if (plan.family === "waste" && size >= 96) {
+    // Collection is routed over the street network. When the first neighborhood
+    // survey cannot find access, include a larger connected catchment before
+    // moving farther from the actual refuse demand.
+    const prefix = `auto-waste-${size}-`;
+    for (const failed of failedAreas) {
+      if (!failed.id.startsWith(prefix)) continue;
+      const center = Number(failed.id.slice(prefix.length));
+      const id = `auto-waste-wide-${size}-${center}`;
+      if (failedIds.has(id)) continue;
+      const x = center % size, z = Math.floor(center / size);
+      const left = Math.max(0, x - 8), top = Math.max(0, z - 8);
+      const right = Math.min(size, x + 9), bottom = Math.min(size, z + 9);
+      return { area: { id, name: "Connected waste collection catchment",
+        polygon: rectangle(edge + left * pitch, edge + top * pitch, edge + right * pitch, edge + bottom * pitch) }, target };
+    }
+  }
   if (plan.family === "waste" || plan.family === "service" &&
       (plan.service === "park" || plan.service === "school" || plan.service === "clinic" ||
         plan.service === "police" && plan.priority !== 5)) {

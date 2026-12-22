@@ -369,3 +369,7 @@ All four terrains have now commissioned the five sequential paid rings. Coastal 
 | Floodplain | 19 | 59 | 195 | 894 | 8415 |
 
 Cargo, population, utility, construction and budget results remain under long-duration verification. The release suite passed 93 native tests (one ignored), Clippy, all 194 Wasm tests, lint, build and the updated real-founding building cashflow browser scenario.
+
+A separate release-Wasm replay loaded the archived Floodplain day-8,730 Capital checkpoint, founded an eligible independent 12 × 12 settlement, approved its starter infrastructure and commissioned a regional corridor. A real ten-unit material shipment charged 450 credits through escrow. Shipment delivery and the full campaign state matched after a mid-shipment snapshot restore, with 2,013,200,000 total campaign credits conserved. This replay did not modify the ongoing long-play checkpoints.
+
+Coastal day 4,110 had fully occupied housing (5,892 of 5,892) and 12,225 funded jobs for 8,416 employed residents. The local waste survey rejected every requested unit. A second assessment enlarged the same collection catchment, found a feasible 130-unit proposal for 7,200 credits and reserved precisely that amount with all 2,003,200,000 credits conserved. PEXI now retries a wider collection catchment on large maps when the first neighborhood fails, and prioritizes housing over optional amenity improvement at a well-served, almost-full Capital with funded vacancies. All four running scenarios resumed with the updated Auto logic at days 7,200, 4,110, 4,980 and 9,330.
