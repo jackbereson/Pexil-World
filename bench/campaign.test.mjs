@@ -929,8 +929,27 @@ test("Station pressure bulkheads, lift journeys, repair, exterior topology and s
   const exterior=()=>run.command({command:"campaign_state"}).station_exterior;
   const send=(action,level=0,assess=false)=>run.command({command:"station_deck",deck:level,request:{revision:deck(level).revision,action,assess}});
   const safe=(order,level=1,assess=false)=>send({type:"safety",order},level,assess);
-  assert.equal(exterior(),null);
+  const preview = exterior();
+  // The first campaign query initializes the campaign; repeated preview queries are read-only.
+  const savedPreview = run.snapshot();
+  assert.deepEqual(exterior(),preview);
+  assert.equal(preview.preview,true);
+  assert.equal(preview.moduleCount,34);
+  assert.equal(preview.levels.length,1);
+  const interior = deck();
+  const half = interior.aisleWidth/2+2;
+  const rects = interior.hulls.map((h,id)=>{
+    const [x,y,dir]=interior.positions[id];
+    const len=h.kind===3?interior.sectorLength:interior.shells[h.kind][1];
+    return dir===0?[x,y-half,len,2*half]:dir===1?[x-half,y,2*half,len]:dir===2?[x-len,y-half,len,2*half]:[x-half,y-len,2*half,len];
+  });
+  assert.deepEqual(preview.levels[0].hulls.map(h=>h.rect),rects);
+  assert.deepEqual(preview.levels[0].passages,interior.passages.map(([[x,y],[u,v]])=>[Math.min(x,u)-half,Math.min(y,v)-half,Math.abs(x-u)+2*half,Math.abs(y-v)+2*half]));
+  assert.deepEqual(run.snapshot(),savedPreview);
   send({type:"launch"});
+  assert.equal(exterior().preview,false);
+  assert.deepEqual(exterior().levels[0].hulls.map(h=>h.rect),rects);
+  assert.deepEqual(exterior().levels[0].passages,preview.levels[0].passages);
   assert.equal(exterior().moduleCount,34);
   assert.equal(exterior().levels[0].ready,false);
   run.advance(view,false,40);

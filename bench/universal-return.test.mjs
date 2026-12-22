@@ -26,3 +26,14 @@ test("V1 accepts old Galaxy views and validates optional return coordinates", ()
     assert.equal(validUniversalView({ ...view, cityReturn: bad }), false);
   }
 });
+
+test("station camera focus persists with validated deck-local coordinates", () => {
+  const view = bodyView("earth_orbit", "planet");
+  const focus = { deck: 1, x: -12, z: 26, zoom: .6 };
+  assert(validUniversalView(view));
+  assert(validUniversalView({ ...view, stationFocus: focus }));
+  assert(!validUniversalView({ ...bodyView("terra","planet"), stationFocus: focus }));
+  for (const invalid of [null, {...focus, deck:3}, {...focus, x:Infinity}, {...focus,z:2049}, {...focus,zoom:6}]) {
+    assert(!validUniversalView({ ...view, stationFocus: invalid }));
+  }
+});

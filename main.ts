@@ -1,4 +1,5 @@
 import { stationDeck } from "./src/universal-map/station-deck";
+import type { StationFocus } from "./src/universal-map/catalog";
 import { celestial, objectById } from "./src/universal-map/catalog";
 import { cityAdvice, missingEmergencyService, type Advice } from "./src/advisor.ts";
 import { BuildQueue, projectLabel } from "./src/build-queue";
@@ -3059,8 +3060,9 @@ const enterStation = stationDeck(
       void population.command<Campaign>({command:"campaign_state"}).then(next=>{campaign=next;renderRegion();}).catch(error=>notice(String(error)));
     }
   },
+  focus => regionalMap.returnStation(focus),
 );
-el("regionalCanvas").addEventListener("stationdeck", enterStation);
+el("regionalCanvas").addEventListener("stationdeck", event => enterStation((event as CustomEvent<StationFocus | undefined>).detail));
 const regionalMap = new UniversalMap(
   document.getElementById("regionalCanvas") as HTMLCanvasElement,
   el("universalLabels"),
@@ -3350,8 +3352,11 @@ function renderRegion() {
     el("universalLevel").textContent = "Station overview";
     el("regionContext").textContent = "ORBITAL STATION";
     el("regionTitle").textContent = "Earth orbit";
-    const structure=campaign.station_exterior;
-    el("regionStatus").textContent = structure ? `${structure.moduleCount} modules · ${structure.levels.length} decks · ${structure.levels.filter(d=>!d.safe).length} isolated` : "Drag to orbit · Zoom in twice to build";
+    const structure = campaign.station_exterior;
+    const decks = `${structure.levels.length} ${structure.levels.length === 1 ? "deck" : "decks"}`;
+    const pending = structure.levels.flatMap(level => level.hulls).filter(hull => !hull.ready).length;
+    const status = structure.preview ? "Launch preview" : pending ? `${pending} assembling` : `${structure.levels.filter(level => !level.safe).length} isolated`;
+    el("regionStatus").textContent = `${structure.moduleCount} modules · ${decks} · ${status}`;
   } else if (scale === "planet" && !observation && !uncharted) {
     el("regionContext").textContent = "PLANET";
     el("regionTitle").textContent = bodyInfo(body).name;
@@ -3593,7 +3598,7 @@ function setMapCollapsed(collapsed: boolean) {
 on("mapCollapse", () => setMapCollapsed(!el("mapContent").hidden));
 on("mapDrill", () => {
   const level = el("mapDrill").dataset.level;
-  if (level === "station") return enterStation();
+  if (level === "station") return enterStation(regionalMap.stationSelection());
   if (isMapScale(level)) regionalMap.navigate(level);
 });
 on("regionReturn", closeRegion);

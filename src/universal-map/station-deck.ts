@@ -8,12 +8,14 @@ import {
   type Point,
 } from "./deck-art";
 import "./station-deck.css";
+import type { StationFocus } from "./catalog";
 
 export function stationDeck(
   command: <R>(message: object) => Promise<R>,
   paused: () => boolean,
   changed: () => void,
   locationChanged: () => void,
+  returned: (focus: StationFocus) => void,
 ) {
   const panel = document.createElement("dialog");
   panel.id = "stationDeck";
@@ -75,6 +77,10 @@ export function stationDeck(
   let focus = -1;
   let trackedCrew: number | undefined;
   let desiredDeck = 0;
+  let entryFocus: StationFocus | undefined;
+  let overviewZoom = 0.05;
+  let overviewX = 0, overviewY = 0;
+  let returnFocus: StationFocus | undefined;
   type Assessment = {
     revision: number;
     payer: string;
@@ -288,8 +294,11 @@ export function stationDeck(
       (innerHeight - 200) / (Math.max(...ys) - Math.min(...ys) + 100),
     );
     zoom = Math.max(0.045, zoom);
+    overviewZoom = zoom;
     x = innerWidth / 2 - ((Math.min(...xs) + Math.max(...xs)) * zoom) / 2;
     y = innerHeight / 2 - 18 - ((Math.min(...ys) + Math.max(...ys)) * zoom) / 2;
+    overviewX = x; overviewY = y;
+    returnFocus = undefined;
     if (area.selectedIndex > 0 && d.expanded) {
       const zone = area.selectedIndex;
       const center = project(0, [0, 0, -140, 40][zone]);
@@ -305,6 +314,7 @@ export function stationDeck(
       y = innerHeight / 2 - 23 - center[1] * zoom;
     }
     hover = undefined;
+    panel.dataset.zoom = zoom.toFixed(5);
   }
   function status(message: string) {
     notice = message;
@@ -353,6 +363,8 @@ export function stationDeck(
     ].join("/");
     if (hud === lastHud) return;
     lastHud = hud;
+    panel.dataset.zoom = zoom.toFixed(5);
+    panel.dataset.focus = `${((innerWidth/2-x)/zoom/32 + (innerHeight/2-y)/zoom/16).toFixed(3)},${((innerHeight/2-y)/zoom/16 - (innerWidth/2-x)/zoom/32).toFixed(3)}`;
     watch.hidden = !d.crew.length;
     const member = d.crew[focus];
     watch.textContent = member
@@ -743,7 +755,20 @@ export function stationDeck(
       }
       panel.dataset.phase = d.revision ? "active" : "preview";
       panel.dataset.revision = String(d.revision);
-      if (first || expanded || changedDeck) fit();
+      if (first || expanded || changedDeck) {
+        const previous = {x, y, zoom, overviewZoom};
+        fit();
+        if (expanded && !first && !changedDeck && previous.zoom > previous.overviewZoom * 1.01) {
+          x = previous.x; y = previous.y; zoom = Math.max(overviewZoom,previous.zoom);
+        }
+      }
+      if (first && entryFocus && entryFocus.deck === next.deckIndex) {
+        const [u, v] = project(entryFocus.x, entryFocus.z);
+        zoom = Math.max(overviewZoom, Math.min(5, entryFocus.zoom ?? Math.max(0.55, overviewZoom * 2.5)));
+        x = innerWidth / 2 - u * zoom;
+        y = innerHeight / 2 - v * zoom;
+      }
+      if (first) entryFocus = undefined;
       if (changedDeck && focus >= 0 && trackedCrew !== undefined) {
         const member = next.crew[focus];
         const [u, v] = project(member.from[0] / 2, member.from[1] / 2);
@@ -814,19 +839,31 @@ export function stationDeck(
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
-    if (!d) return;
-    if (e.deltaY > 0 && zoom <= 0.051) {
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1);
+    if (!d) {
+      if (delta > 0) panel.close();
+      return;
+    }
+    if (delta > 0 && zoom <= overviewZoom * 1.005) {
       panel.close();
       return;
     }
     const next = Math.min(
       5,
-      Math.max(0.05, zoom * Math.exp(-e.deltaY * 0.0015)),
+      Math.max(overviewZoom, zoom * Math.exp(-delta * 0.0015)),
     );
+    if (delta < 0) returnFocus = undefined;
     x = e.clientX + ((x - e.clientX) * next) / zoom;
     y = e.clientY + ((y - e.clientY) * next) / zoom;
+    if (delta > 0 && next === overviewZoom) {
+      const u = (innerWidth / 2 - x) / next / 32;
+      const v = (innerHeight / 2 - y) / next / 16;
+      returnFocus = {deck: d.deckIndex, x:u+v, z:v-u, zoom:Math.max(next,Math.min(zoom,1.5))};
+      x = overviewX; y = overviewY;
+    }
     zoom = next;
     hover = undefined;
+    panel.dataset.zoom = zoom.toFixed(5);
   };
   get("deckRemove").onclick = () => {
     remove = !remove;
@@ -863,6 +900,11 @@ export function stationDeck(
     get("deckSafety").setAttribute("aria-expanded", "false");
     get("deckLogistics").setAttribute("aria-expanded", "false");
     get("deckOverview").setAttribute("aria-expanded", "false");
+    if (d) {
+      const u = (innerWidth / 2 - x) / zoom / 32;
+      const v = (innerHeight / 2 - y) / zoom / 16;
+      returned(returnFocus ?? {deck: d.deckIndex, x: u + v, z: v - u, zoom});
+    }
     barHome.after(bar);
     locationChanged();
     epoch++;
@@ -875,16 +917,18 @@ export function stationDeck(
     d = undefined;
     window.removeEventListener("resize", fit);
   };
-  return () => {
+  return (target?: StationFocus) => {
     if (panel.open) return;
-    desiredDeck = 0;
+    entryFocus = target;
+    returnFocus = undefined;
+    desiredDeck = target?.deck ?? 0;
     focus = -1;
     trackedCrew = undefined;
     display ??= deckRenderer(canvas);
     panel.prepend(bar);
+    panel.dataset.phase = "loading";
     panel.showModal();
     locationChanged();
-    panel.dataset.phase = "loading";
     get("deckHint").textContent = "Opening deck…";
     rooms.onchange?.(new Event("change"));
     window.addEventListener("resize", fit);

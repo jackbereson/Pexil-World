@@ -109,6 +109,7 @@ export type Intelligence = {
   eta: [number | null, number | null];
 };
 export type StationExterior = {
+  preview: boolean;
   moduleCount: number;
   levels: {
     index: number;
@@ -125,7 +126,7 @@ export type StationExterior = {
   }[];
 };
 export type Campaign = {
-  station_exterior?: StationExterior | null;
+  station_exterior: StationExterior;
   frontier: {
     sectors: Intelligence[];
     fleets: [Fleet, Fleet];
