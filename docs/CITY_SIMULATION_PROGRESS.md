@@ -288,3 +288,5 @@ Ordinary supplied commercial workplaces now earn service revenue from actual hou
 Household discretionary commercial spending is bounded by attended capacity, actual savings beyond a month's rent and a daily demand limit. It recirculates genuine private funds, with no changes to expansion criteria. See the territory plan for the matched Coastal checkpoint replay.
 
 Auto can widen a rejected large-city waste catchment before surveying distant sites. At maximum territory it prioritizes housing for funded vacancies when residences are almost full and satisfaction supports development.
+
+Power and water allocation uses dense per-pass conduit capacity and flow arrays while retaining authoritative grid loads and deterministic traversal. Actual three-day replay snapshots matched byte-for-byte across all four terrain checkpoints.

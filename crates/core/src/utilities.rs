@@ -269,12 +269,17 @@ impl Grid {
         let edges = &topology.edges;
         let count = topology.count;
         let mut adjacency = vec![vec![]; count];
-        for link in self.conduits.values_mut() {
-            link.load = 0;
+        // Topology segment IDs are dense even though commissioned conduits
+        // are sparse. Keep this pass's capacities and flows indexed by those
+        // IDs, then publish the actual loads to the authoritative grid.
+        let mut capacities = vec![0u32; edges.len()];
+        let mut loads = vec![0u32; edges.len()];
+        for link in self.conduits.values() {
             if !link.open || link.condition == 0 {
                 continue;
             }
             let [a, b] = edges[link.segment];
+            capacities[link.segment] = link.capacity * u32::from(link.condition) / 100;
             adjacency[a].push((b, link.segment));
             adjacency[b].push((a, link.segment));
         }
@@ -310,9 +315,7 @@ impl Grid {
         }
         for &node in order.iter().rev() {
             if let Some((p, segment)) = parent[node] {
-                let link = &self.conduits[&segment];
-                let capacity = link.capacity * u32::from(link.condition) / 100;
-                total[p] += total[node].min(capacity);
+                total[p] += total[node].min(capacities[segment]);
             }
         }
         let mut available = vec![0u32; count];
@@ -333,29 +336,26 @@ impl Grid {
             }
         }
         let mut supplied = vec![0; demand.len()];
-        let mut root_used = BTreeMap::<usize, u32>::new();
+        let mut root_used = vec![0u32; count];
         for &node in &order {
             let mut remaining = available[node];
             for &id in &site_ids[node] {
                 let allocation = remaining.min(demand[id]);
                 supplied[id] = allocation;
                 remaining -= allocation;
-                *root_used.entry(root[node].unwrap()).or_default() += allocation;
+                root_used[root[node].unwrap()] += allocation;
             }
             for &(child, segment) in &adjacency[node] {
                 if parent[child] != Some((node, segment)) {
                     continue;
                 }
-                let link = self.conduits.get_mut(&segment).unwrap();
-                let capacity = link.capacity * u32::from(link.condition) / 100;
-                let flow = remaining.min(total[child]).min(capacity);
-                link.load = flow;
+                let flow = remaining.min(total[child]).min(capacities[segment]);
                 available[child] = flow;
                 remaining -= flow;
             }
         }
         for (&node, sources) in &source_nodes {
-            let mut used = root_used.get(&node).copied().unwrap_or(0);
+            let mut used = root_used[node];
             for &id in sources {
                 let source = &mut self.sources[id];
                 source.used = used.min(source.capacity + source.storage);
@@ -370,7 +370,7 @@ impl Grid {
         }
         for &node in order.iter().rev() {
             if let Some((p, segment)) = parent[node] {
-                self.conduits.get_mut(&segment).unwrap().load = actual[node];
+                loads[segment] = actual[node];
                 actual[p] += actual[node];
             }
         }
@@ -400,10 +400,7 @@ impl Grid {
                         }
                     }
                     for &(next, segment) in &adjacency[node] {
-                        let link = &self.conduits[&segment];
-                        if parents[next].is_none()
-                            && link.load < link.capacity * u32::from(link.condition) / 100
-                        {
+                        if parents[next].is_none() && loads[segment] < capacities[segment] {
                             parents[next] = Some((node, segment));
                             queue.push_back(next);
                         }
@@ -422,8 +419,7 @@ impl Grid {
                 let mut path = vec![];
                 while node != start {
                     let (next, segment) = parents[node].unwrap();
-                    let link = &self.conduits[&segment];
-                    flow = flow.min(link.capacity * u32::from(link.condition) / 100 - link.load);
+                    flow = flow.min(capacities[segment] - loads[segment]);
                     path.push(segment);
                     node = next;
                 }
@@ -431,11 +427,14 @@ impl Grid {
                     break;
                 }
                 for segment in path {
-                    self.conduits.get_mut(&segment).unwrap().load += flow;
+                    loads[segment] += flow;
                 }
                 self.sources[source].used += flow;
                 supplied[id] += flow;
             }
+        }
+        for link in self.conduits.values_mut() {
+            link.load = loads.get(link.segment).copied().unwrap_or(0);
         }
         if accrue {
             for source in &mut self.sources {
