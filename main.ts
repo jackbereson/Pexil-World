@@ -2,7 +2,7 @@ import { stationDeck } from "./src/universal-map/station-deck";
 import type { StationFocus } from "./src/universal-map/catalog";
 import { celestial, objectById } from "./src/universal-map/catalog";
 import { cityAdvice, missingEmergencyService, type Advice } from "./src/advisor.ts";
-import { automaticAction, automaticDevelopmentPolicy, automaticDistrict, automaticFundingPolicy, automaticPlacementState, automaticTerritory, canAutoApprove, constructionFunds, noAutomaticPlacement } from "./src/advisor-auto.ts";
+import { AutomaticDistrictFailures, automaticAction, automaticDevelopmentPolicy, automaticDistrict, automaticFundingPolicy, automaticPlacementState, automaticTerritory, canAutoApprove, constructionFunds, noAutomaticPlacement } from "./src/advisor-auto.ts";
 import { BuildQueue, projectLabel } from "./src/build-queue";
 import { connectGameMenu } from "./src/game-menu";
 import { activeProfile, profileUrl, storeProfileProject } from "./src/profiles";
@@ -2591,6 +2591,8 @@ let advisorAutoProposal: Proposal | undefined;
 let advisorAutoRetries = 0;
 const advisorAutoFailures = new Map<string, number>();
 const advisorAutoPlacementFailures = new Map<string, string>();
+const advisorAutoDistrictFailures = new AutomaticDistrictFailures();
+let advisorAutoSurveyedIntent: string | undefined;
 const advisorAutoPolicyDay = new Map<string, number>();
 let advisorAutoLastAction = "";
 let advisorAutoNextAction = 0;
@@ -2655,6 +2657,7 @@ function setAdvisorAuto(enabled: boolean) {
       advisorAutoProposal = proposal;
       advisorAutoRetries = 0;
       advisorAutoPlacementFailures.clear();
+      advisorAutoDistrictFailures.clear();
     }
   }
   advisorAutoEnabled = enabled;
@@ -4557,18 +4560,23 @@ function prepareQuickPlan(plan: QuickPlan) {
   }
   if (automatic) {
     advisorAutoRetries = 0;
+    advisorAutoSurveyedIntent = undefined;
     if (!plan.areaId && plan.service !== "fire" && plan.service !== "police" &&
         ["residential", "employment", "industry", "logistics", "service", "waste", "utility"].includes(plan.family)) {
       const target = plan.target ?? buildSpec(plan.family, plan.service ?? "school", plan.utility ?? "both").presets[1];
       const candidates = [areaState(), ...state.planning.areas].filter((area): area is NonNullable<typeof area> => !!area);
-      const selection = automaticDistrict(managed, plan, target, candidates, size, projectOverlay.streets, freePlacementArea);
+      const intent = autoIntent(managed, plan);
+      const day = Math.floor((population.latest?.tick ?? 0) / 3600);
+      const failed = advisorAutoDistrictFailures.areas(intent, size, day);
+      const selection = automaticDistrict(managed, plan, target, candidates, size, projectOverlay.streets, freePlacementArea, failed);
       if (!selection) {
         advisorAutoFailures.set(autoIntent(managed, plan), (population.latest?.tick ?? 0) + 7200);
-        advisorAutoPlacementFailures.set(autoIntent(managed, plan), automaticPlacementState(managed));
+        if (!failed.length) advisorAutoPlacementFailures.set(intent, automaticPlacementState(managed));
         notice("PEXI could not find an eligible district for this project.");
         return;
       }
       const { area } = selection;
+      if (plan.family !== "utility") advisorAutoSurveyedIntent = intent;
       if (!state.planning.areas.some(candidate => candidate.id === area.id)) {
         state.planning.areas.push(area);
         updateAreas();
@@ -6379,8 +6387,13 @@ function resolveAutoProposal() {
   // Release review pause and let income, deliveries and other districts make
   // progress. Do not repeatedly assess the same blocked investment every frame.
   advisorAutoFailures.set(autoIntent(managed, proposal.directive), (population.latest?.tick ?? 0) + 7200);
-  if (noAutomaticPlacement(proposal))
-    advisorAutoPlacementFailures.set(autoIntent(managed, proposal.directive), automaticPlacementState(managed));
+  if (noAutomaticPlacement(proposal)) {
+    const intent = autoIntent(managed, proposal.directive);
+    const day = Math.floor((population.latest?.tick ?? 0) / 3600);
+    if (advisorAutoSurveyedIntent === intent)
+      advisorAutoDistrictFailures.record(intent, proposal.directive.area, size, day);
+    else advisorAutoPlacementFailures.set(intent, automaticPlacementState(managed));
+  }
   notice("PEXI postponed a blocked project. It will reconsider after the city advances.");
   clearProjectDraft();
   openPlanningView("district");

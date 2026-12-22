@@ -1,4 +1,5 @@
 import {
+  AutomaticDistrictFailures,
   automaticAction,
   automaticDistrict,
   automaticFundingPolicy,
@@ -25,6 +26,7 @@ type Execute = (command: object) => unknown;
 export class BackgroundAdvisor {
   private cursor = 0;
   private failed = new Map<string, string>();
+  private districtFailures = new AutomaticDistrictFailures();
   private cooldown = new Map<string, number>();
   private policyDay = new Map<string, number>();
 
@@ -116,6 +118,7 @@ export class BackgroundAdvisor {
           edge + size * pitch,
         ),
       };
+    let surveyed = false;
     let area =
       plan.areaId === whole.id
         ? whole
@@ -141,6 +144,7 @@ export class BackgroundAdvisor {
         "utility",
       ].includes(plan.family)
     ) {
+      const failed = this.districtFailures.areas(intent(plan), size, day);
       const selection = automaticDistrict(
         city,
         plan,
@@ -149,13 +153,16 @@ export class BackgroundAdvisor {
         size,
         new Int32Array(0),
         whole,
+        failed,
       );
       if (!selection) {
-        this.failed.set(intent(plan), automaticPlacementState(city));
+        if (!failed.length) this.failed.set(intent(plan), automaticPlacementState(city));
+        this.cooldown.set(intent(plan), day + 2);
         return;
       }
       area = selection.area;
       target = selection.target;
+      surveyed = plan.family !== "utility";
     }
     const directive: Directive = {
       area: area ?? whole,
@@ -184,8 +191,10 @@ export class BackgroundAdvisor {
       manage({ command: "policy", revision: city.revision, policy });
       return;
     }
-    if (noAutomaticPlacement(proposal))
-      this.failed.set(intent(plan), automaticPlacementState(city));
+    if (noAutomaticPlacement(proposal)) {
+      if (surveyed && area) this.districtFailures.record(intent(plan), area, size, day);
+      else this.failed.set(intent(plan), automaticPlacementState(city));
+    }
     this.cooldown.set(intent(plan), day + 2);
   }
 }

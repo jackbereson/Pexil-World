@@ -15,6 +15,39 @@ fn household_payment(balances: &mut [i64], members: &[usize], due: u64) -> u64 {
     }
     due - remaining
 }
+
+fn record_journey(completed: &mut u32, total: &mut u64, recent: &mut u32, ticks: u32) {
+    // The lifetime counters remain available for diagnostics. Wellbeing uses
+    // a smoothed average of actual recent journeys so improvements take effect.
+    let observation = u64::from(ticks).saturating_mul(16).max(1).min(u64::from(u32::MAX));
+    *recent = if *recent == 0 { observation as u32 } else {
+        ((u64::from(*recent) * 7 + observation + 4) / 8) as u32
+    };
+    *completed += 1;
+    *total += u64::from(ticks);
+}
+
+pub(crate) type RecentTravelSnapshot = std::collections::BTreeMap<String, Vec<u32>>;
+
+pub(crate) fn capture_recent_travel(active: &Population, campaign: Option<&crate::campaign::Campaign>) -> RecentTravelSnapshot {
+    std::iter::once(active).chain(campaign.into_iter().flat_map(|region| region.offscreen.values()))
+        .filter_map(|population| {
+            let city = population.management.as_ref()?;
+            population.recent_travel.iter().any(|&ticks| ticks > 0)
+                .then(|| (city.id.clone(), population.recent_travel.clone()))
+        }).collect()
+}
+
+pub(crate) fn restore_recent_travel(active: &mut Population, campaign: Option<&mut crate::campaign::Campaign>, mut snapshot: RecentTravelSnapshot) -> bool {
+    for population in std::iter::once(active).chain(campaign.into_iter().flat_map(|region| region.offscreen.values_mut())) {
+        if let Some(saved) = population.management.as_ref().and_then(|city| snapshot.remove(&city.id)) {
+            if saved.len() != population.plots.len() { return false; }
+            population.recent_travel = saved;
+        }
+        population.initialize_recent_travel();
+    }
+    snapshot.is_empty()
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Population {
     tick: u32,
@@ -36,6 +69,8 @@ pub struct Population {
     attendance: Vec<u16>,
     completed: Vec<u32>,
     travel_ticks: Vec<u64>,
+    #[serde(skip)]
+    recent_travel: Vec<u32>,
     people: Vec<crate::services::Person>,
     bus_walks: std::collections::BTreeMap<usize, crate::bus::PassengerWalk>,
     pub visible_walkers: Vec<[f32; 5]>,
@@ -45,6 +80,12 @@ pub struct Population {
     report: Vec<f64>,
 }
 impl Population {
+    pub(crate) fn initialize_recent_travel(&mut self) {
+        if self.recent_travel.len() != self.plots.len() {
+            self.recent_travel = self.travel_ticks.iter().zip(&self.completed).map(|(&ticks, &count)|
+                ticks.checked_div(u64::from(count)).unwrap_or(0).saturating_mul(16).min(u64::from(u32::MAX)) as u32).collect();
+        }
+    }
     pub(crate) fn reserve_territory(&mut self, revision: u64, target: usize) -> Result<serde_json::Value, String> {
         let city = self.management.as_mut().ok_or("City not initialized")?;
         if let Some(pending) = &city.territory_progress.pending {
@@ -114,6 +155,7 @@ impl Population {
         // Create a detached candidate so invalid graph or journey mappings never mutate the current city.
         let bytes=bincode::serialize(self).map_err(|error|error.to_string())?;
         let mut candidate:Population=bincode::deserialize(&bytes).map_err(|error|error.to_string())?;
+        candidate.recent_travel.clone_from(&self.recent_travel);
         let next=candidate.management.as_mut().unwrap();
         next.urban=city.urban.clone();next.events=city.events.clone();next.specializations=city.specializations.clone();next.event_world=city.event_world;
         next.territory=city.territory.clone();
@@ -197,6 +239,7 @@ impl Population {
             attendance: vec![0; count],
             completed: vec![0; count],
             travel_ticks: vec![0; count],
+            recent_travel: vec![0; count],
             people: (0..count)
                 .map(|id| {
                     crate::services::Person::adult(seed ^ (id as u32).wrapping_mul(2654435761))
@@ -814,6 +857,8 @@ impl Population {
         }
         let mut used_homes = vec![0; self.kinds.len()];
         let mut used_jobs = vec![0; self.kinds.len()];
+        let staff_targets = city.operating_staff_targets();
+        let jobs = |site| staff_targets.get(&site).map_or_else(|| city.job_capacity(site), |&staff| city.specialty_job_capacity(site, staff));
         for household in &city.households {
             if household.active {
                 used_homes[household.home] += 1;
@@ -829,7 +874,7 @@ impl Population {
             .iter()
             .enumerate()
             .filter(|(id, _)| {
-                city.job_capacity(*id) > used_jobs[*id]
+                jobs(*id) > used_jobs[*id]
                     && city.utilities.coverage[*id].supplied()
                     && (if city.services.facilities.contains_key(id) {
                         city.treasury.saturating_sub(city.committed) >= 120
@@ -840,7 +885,7 @@ impl Population {
                             .map_or(city.economy.employers >= 120, |firm| firm.balance >= 120)
                     })
             })
-            .map(|(id, _)| (id, city.job_capacity(id) - used_jobs[id]))
+            .map(|(id, _)| (id, jobs(id) - used_jobs[id]))
             .collect();
         let mut arrivals = Vec::new();
         let demolition = city.demolition_sites();
@@ -905,6 +950,7 @@ impl Population {
                 self.attendance.push(0);
                 self.completed.push(0);
                 self.travel_ticks.push(0);
+                self.recent_travel.push(0);
                 let seed = self.seed ^ (id as u32).wrapping_mul(2654435761);
                 self.people.push(if employed {
                     crate::services::Person::adult(seed)
@@ -1000,19 +1046,35 @@ impl Population {
             return;
         }
         let mut counts = vec![0u32; self.kinds.len()];
+        let targets = city.operating_staff_targets();
         for (id, &[_, work]) in self.plots.iter().enumerate() {
             if self.active[id] && self.employed[id] {
                 counts[work as usize] += 1;
             }
         }
+        // Release surplus public-service posts when the employee is home, so
+        // freed workers can take reachable vacancies in the private economy.
+        if targets.iter().any(|(&site, &target)| counts[site] > target) {
+            for id in 0..self.plots.len() {
+                let site = self.plots[id][1] as usize;
+                if self.active[id] && self.employed[id] && self.at[id] == self.home[id] && self.people[id].appointment.is_none()
+                    && targets.get(&site).is_some_and(|&target| counts[site] > target) {
+                    self.employed[id] = false;
+                    self.work[id] = self.home[id];
+                    self.plots[id][1] = self.plots[id][0];
+                    counts[site] -= 1;
+                }
+            }
+        }
         for facility in city.services.facilities.values() {
             let site = facility.site;
-            if !city.utilities.coverage[site].supplied() || counts[site] >= facility.staff_needed() {
+            let target = targets[&site];
+            if !city.utilities.coverage[site].supplied() || counts[site] >= target {
                 continue;
             }
             let node = self.node_for(site);
             let reachable = self.traffic.net.round_trip_reachable(node as usize);
-            while counts[site] < facility.staff_needed() {
+            while counts[site] < target {
                 let candidate = (0..self.plots.len())
                     .filter(|&id| {
                         self.active[id]
@@ -1075,9 +1137,15 @@ impl Population {
         // A mature city may have thousands of empty plots and very few
         // available positions. Eliminate unavailable plots once per matching
         // pass, retaining the original ascending site order for tie-breaking.
+        let staff_targets = city.operating_staff_targets();
         let vacancies: Vec<_> = city.sites.iter().enumerate().filter_map(|(site, _)| {
-            let capacity = city.job_capacity(site);
-            (capacity > used[site] && city.utilities.coverage[site].supplied())
+            let capacity = staff_targets.get(&site).map_or_else(|| city.job_capacity(site), |&staff| city.specialty_job_capacity(site, staff));
+            let funded = if city.services.facilities.contains_key(&site) {
+                city.treasury.saturating_sub(city.committed) >= 120
+            } else {
+                city.logistics.businesses.get(&site).map_or(city.economy.employers >= 120, |firm| firm.balance >= 120)
+            };
+            (capacity > used[site] && city.utilities.coverage[site].supplied() && funded)
                 .then_some((site, capacity))
         }).collect();
         let mut remaining_slots: u64 = vacancies.iter()
@@ -1086,9 +1154,9 @@ impl Population {
             return;
         }
         let mut reachability = std::collections::BTreeMap::new();
+        let rebalance = self.tick > 0 && (self.tick as usize).is_multiple_of(DAY);
         for id in 0..self.plots.len() {
             if !self.active[id]
-                || self.employed[id]
                 || !(18..65).contains(&self.people[id].age)
                 || self.at[id] != self.home[id]
                 || self.people[id].appointment.is_some()
@@ -1096,6 +1164,18 @@ impl Population {
                 continue;
             }
             let home = self.plots[id][0] as usize;
+            let old_work = self.plots[id][1] as usize;
+            let distance = |site: usize| {
+                (home / self.size).abs_diff(site / self.size)
+                    + (home % self.size).abs_diff(site % self.size)
+            };
+            // Revisit long private-sector commutes once per day when a new
+            // nearby vacancy becomes available. Do not remove civic staff or
+            // interrupt anyone who is travelling or attending an appointment.
+            let employed = self.employed[id];
+            if employed && (!rebalance || distance(old_work) < 8 || city.services.facilities.contains_key(&old_work)) {
+                continue;
+            }
             let origin = self.home[id] as usize;
             let reachable = reachability.entry(origin).or_insert_with(|| {
                 let mut reachable = self.traffic.net.round_trip_reachable(origin);
@@ -1103,13 +1183,12 @@ impl Population {
                 reachable
             });
             let site = vacancies.iter().copied()
-                .filter(|&(site, capacity)| capacity > used[site] && reachable[self.node_for(site) as usize])
-                .min_by_key(|(site, _)| {
-                    (home / self.size).abs_diff(*site / self.size)
-                        + (home % self.size).abs_diff(*site % self.size)
-                })
+                .filter(|&(site, capacity)| capacity > used[site] && reachable[self.node_for(site) as usize] &&
+                    (!employed || distance(site) + 3 <= distance(old_work)))
+                .min_by_key(|(site, _)| distance(*site))
                 .map(|(site, _)| site);
             let Some(site) = site else { continue };
+            if employed { used[old_work] -= 1; }
             self.work[id] = self.node_for(site);
             self.plots[id][1] = site as u16;
             self.employed[id] = true;
@@ -1279,11 +1358,7 @@ impl Population {
                 .saturating_add(1)
                 .min(100)
                 .saturating_sub((exposure + illness).min(100) as u8);
-            let commute = if self.completed[id] > 0 {
-                (self.travel_ticks[id] / u64::from(self.completed[id])).min(180) as i32 / 3
-            } else {
-                0
-            };
+            let commute = (self.recent_travel[id] / 16).min(180) as i32 / 3;
             let satisfaction = 85 + i32::from(env.amenity) / 3 + i32::from(env.safety) / 5
                 - i32::from(env.noise) / 2
                 - i32::from(env.pollution) / 2
@@ -1413,8 +1488,7 @@ impl Population {
             }
             self.at[id] = destination as u16;
             if arrived {
-                self.completed[id] += 1;
-                self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+                record_journey(&mut self.completed[id], &mut self.travel_ticks[id], &mut self.recent_travel[id], self.tick - self.trips[id].started);
                 if paid {
                     self.pay_transit_fare(id);
                 }
@@ -1484,8 +1558,7 @@ impl Population {
         for id in finished {
             self.bus_walks.remove(&id);
             self.at[id] = self.trips[id].goal as u16;
-            self.completed[id] += 1;
-            self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+            record_journey(&mut self.completed[id], &mut self.travel_ticks[id], &mut self.recent_travel[id], self.tick - self.trips[id].started);
             self.pay_transit_fare(id);
         }
     }
@@ -2070,16 +2143,20 @@ impl Population {
         migration_cap: usize,
         habitat_operational: bool,
     ) -> &[f64] {
+        self.step_with_habitat_sampled(view, migration_cap, habitat_operational, true)
+    }
+
+    pub(crate) fn step_with_habitat_sampled(&mut self, view: [f32; 4], migration_cap: usize, habitat_operational: bool, sample: bool) -> &[f64] {
         let management = !self
             .management
             .as_ref()
             .is_some_and(|city| city.urban.sandbox);
-        self.step_with_management(view, migration_cap, habitat_operational, management)
+        self.step_with_management(view, migration_cap, habitat_operational, management, sample)
     }
     // A detached presentation copy keeps its streets and commissioned sites
     // fixed while their occupants, vehicles and signals move at viewing speed.
     pub fn step_motion(&mut self, view: [f32; 4]) -> &[f64] {
-        self.step_with_management(view, 0, true, false)
+        self.step_with_management(view, 0, true, false, true)
     }
     fn step_with_management(
         &mut self,
@@ -2087,7 +2164,9 @@ impl Population {
         migration_cap: usize,
         habitat_operational: bool,
         advance_management: bool,
+        sample: bool,
     ) -> &[f64] {
+        self.initialize_recent_travel();
         if advance_management && self.tick.is_multiple_of(150) {
             if let Some(city) = self.management.as_mut() {
                 city.update_weather(self.tick, self.seed);
@@ -2194,8 +2273,7 @@ impl Population {
                 continue;
             }
             self.at[id] = self.trips[id].goal as u16;
-            self.completed[id] += 1;
-            self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+            record_journey(&mut self.completed[id], &mut self.travel_ticks[id], &mut self.recent_travel[id], self.tick - self.trips[id].started);
             if arrival_index < rail_arrivals {
                 fare_payers.push(id);
             }
@@ -2224,8 +2302,7 @@ impl Population {
             }
             self.bus_walks.remove(&id);
             self.at[id] = self.trips[id].goal as u16;
-            self.completed[id] += 1;
-            self.travel_ticks[id] += u64::from(self.tick - self.trips[id].started);
+            record_journey(&mut self.completed[id], &mut self.travel_ticks[id], &mut self.recent_travel[id], self.tick - self.trips[id].started);
             fare_payers.push(id);
         }
         for id in fare_payers {
@@ -2393,6 +2470,9 @@ impl Population {
             }
             net = self.balance.iter().sum();
         }
+        // A native playtest can omit intermediate presentation samples. All
+        // daily simulation, mobility and accounting still advance every tick.
+        if !sample { return &self.report; }
         self.sample_walks(view);
         let t = &mut self.traffic;
         t.sample(view);
@@ -2807,39 +2887,11 @@ mod tests {
             );
             assert_eq!(population.at[0], TRAVELLING);
             let arrival = state.specializations.mobility.rides[&0].arrives;
-            // Replay a real version-23 snapshot in the middle of the journey.
+            // Replay the current full-state format in the middle of the journey.
+            // The explicit legacy fixture above separately covers version 22.
             crate::PEOPLE.with_borrow_mut(|p| *p = Some(population));
             crate::CAMPAIGN.with_borrow_mut(|c| *c = None);
             assert!(crate::snapshot_save() > 0);
-            {
-                use bincode::Options;
-                let decoded = crate::SNAPSHOT
-                    .with_borrow(|bytes| {
-                        crate::snapshot_options().deserialize::<(
-                            u32,
-                            Population,
-                            Option<crate::campaign::Campaign>,
-                            crate::urban_geometry::Snapshot,
-                            crate::events::Snapshot,
-                            crate::specialized::Snapshot,
-                        )>(bytes)
-                    })
-                    .unwrap();
-                let (_, mut restored, mut campaign, urban, event_data, ops) = decoded;
-                assert!(
-                    crate::urban_geometry::restore(&mut restored, campaign.as_mut(), urban),
-                    "urban {design}"
-                );
-                assert!(
-                    crate::events::restore(&mut restored, campaign.as_mut(), event_data, false),
-                    "events {design}"
-                );
-                assert!(
-                    crate::specialized::restore(&mut restored, campaign.as_mut(), ops),
-                    "specializations {design}"
-                );
-                assert!(restored.matches(size, 12), "population {design}");
-            }
             assert!(crate::snapshot_load(size, 12), "snapshot {design}");
             let mut population = crate::PEOPLE.with_borrow_mut(|p| p.take().unwrap());
             assert_eq!(
@@ -3463,7 +3515,7 @@ mod tests {
     #[test]
     fn retired_freight_slots_compact_without_losing_a_live_delivery() {
         use crate::logistics::{CargoState, Commodity, Shipment, FREIGHT_BASE};
-        let mut population = Population::new(0, 1842, 12, &vec![-1; 144]);
+        let mut population = Population::new(0, 1842, 12, &[-1; 144]);
         population.management_command(Command::Initialize {
             id: "freight-slots".into(), founded: true, levels: vec![1; 144], locks: vec![false; 144], view_only: false,
         }).unwrap();
@@ -3554,5 +3606,39 @@ mod tests {
         let long = scenario(143);
         assert!(short.1 < long.1);
         assert!(short.0 > long.0);
+    }
+
+    #[test]
+    fn recent_journeys_respond_to_real_improvements_without_losing_lifetime_totals() {
+        let (mut completed, mut total, mut recent) = (0, 0, 0);
+        for _ in 0..1000 { record_journey(&mut completed, &mut total, &mut recent, 180); }
+        assert_eq!(recent / 16, 180);
+        for _ in 0..40 { record_journey(&mut completed, &mut total, &mut recent, 30); }
+        assert!(recent / 16 < 32);
+        assert_eq!(completed, 1040);
+        assert_eq!(total, 181200);
+    }
+
+    #[test]
+    fn headless_ticks_preserve_the_complete_simulation_and_final_render_sample() {
+        let create = || {
+            let mut kinds = vec![-1; 144];
+            kinds[0] = 0;
+            kinds[16] = 1;
+            let mut population = Population::new(12, 1842, 12, &kinds);
+            population.management_command(Command::Initialize {
+                id: "headless-parity".into(), founded: true, levels: vec![1; 144], locks: vec![false; 144], view_only: false,
+            }).unwrap();
+            population
+        };
+        let mut rendered = create();
+        let mut headless = create();
+        let view = [44.,44.,200.,150.];
+        for tick in 0..7200 {
+            rendered.step(view);
+            headless.step_with_habitat_sampled(view,100_000,true,tick==7199);
+        }
+        assert_eq!(headless.recent_travel, rendered.recent_travel);
+        assert_eq!(bincode::serialize(&headless).unwrap(), bincode::serialize(&rendered).unwrap());
     }
 }

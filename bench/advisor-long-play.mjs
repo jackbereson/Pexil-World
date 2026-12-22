@@ -11,7 +11,7 @@ import { cityAdvice } from "../src/advisor.ts";
 import { planForAdvice, recommendedRepairDistrict } from "../src/overview.ts";
 import { buildSpec } from "../src/build-templates.ts";
 import { finishTier } from "../src/surface-materials.ts";
-import { automaticAction, automaticDistrict, automaticFundingPolicy, automaticPlacementState, automaticTerritory, canAutoApprove, constructionFunds, noAutomaticPlacement } from "../src/advisor-auto.ts";
+import { AutomaticDistrictFailures, automaticAction, automaticDistrict, automaticFundingPolicy, automaticPlacementState, automaticTerritory, canAutoApprove, constructionFunds, noAutomaticPlacement } from "../src/advisor-auto.ts";
 
 const days = Number(process.argv[2] ?? 36_500);
 const output = process.argv[3] ?? "bench/advisor-long-play-result.json";
@@ -95,6 +95,7 @@ let selected = survey;
 let lastPolicyDay = -3;
 const cooldown = new Map();
 const placementFailures = new Map();
+const districtFailures = new AutomaticDistrictFailures();
 const outcomes = resumeReport?.samples ?? [];
 const approvals = Object.assign(Object.create(null),resumeSample?.approvals), blockers = Object.assign(Object.create(null),resumeSample?.blockers), stalls = Object.assign(Object.create(null),resumeSample?.stalls), idleReasons = Object.assign(Object.create(null),resumeSample?.idleReasons);
 let policyChanges = resumeSample?.policyChanges??0, promotions = resumeSample?.promotions??0, checks = resumeSample?.preflightChecks??0, minimumFunds = resumeSample?.minimumFunds??funds, annual = 0, peakResidents = resumeSample?.peakResidents??0;
@@ -121,6 +122,7 @@ async function approve(city, proposal, day) {
 async function planProject(city, plan, day, starter = false) {
   const areas = city.areas.length ? city.areas : [survey];
   let area = plan.areaId === entireCity.id ? entireCity : plan.areaId ? areas.find(a => a.id === plan.areaId) : selected;
+  let surveyed = false;
   let target = plan.target ?? buildSpec(plan.family, plan.service ?? "school", plan.utility ?? "both").presets[1];
   if (plan.family === "repair") {
     const repair = recommendedRepairDistrict(city, plan.areaId ? areas.filter(a => a.id === plan.areaId) : areas, size) ?? recommendedRepairDistrict(city, [entireCity], size);
@@ -133,14 +135,16 @@ async function planProject(city, plan, day, starter = false) {
     const incident = city.services.incidents.find(item => item.status === "waiting" && item.kind === (plan.service === "fire" ? "fire" : "safety"));
     if (incident) area = areas.find(a => areaLots(a, size).includes(incident.site)) ?? entireCity;
   } else if (!starter && !plan.areaId && ["residential", "employment", "industry", "logistics", "service", "waste", "utility"].includes(plan.family)) {
-    const selection = automaticDistrict(city, plan, target, [selected, ...areas], size, new Int32Array(0), entireCity);
+    const failed = districtFailures.areas(intent(plan), size, day);
+    const selection = automaticDistrict(city, plan, target, [selected, ...areas], size, new Int32Array(0), entireCity, failed);
     if (!selection) {
       bump(blockers, `${intent(plan)}:no eligible land`);
-      placementFailures.set(intent(plan), automaticPlacementState(city));
+      if (!failed.length) placementFailures.set(intent(plan), automaticPlacementState(city));
       return false;
     }
     area = selection.area;
     target = selection.target;
+    surveyed = plan.family !== "utility";
   }
   if (!area) return false;
   let starterJobs = starter ? 32 : 0;
@@ -159,7 +163,10 @@ async function planProject(city, plan, day, starter = false) {
     const fresh = await state();
     if (canAutoApprove(fresh, proposal)) { await approve(fresh, proposal, day); return true; }
     for (const reason of proposal.blockers) bump(blockers, `${intent(plan)}:${reason.replace(/\s*\(.*\)$/, "")}`);
-    if (noAutomaticPlacement(proposal)) placementFailures.set(intent(plan), automaticPlacementState(fresh));
+    if (noAutomaticPlacement(proposal)) {
+      if (surveyed) districtFailures.record(intent(plan), area, size, day);
+      else placementFailures.set(intent(plan), automaticPlacementState(fresh));
+    }
     const policy = automaticFundingPolicy(fresh, proposal);
     if (policy) {
       await run.command({ command: "policy", revision: fresh.revision, policy });
@@ -184,7 +191,7 @@ async function decide(day, city, residentCount) {
       assert.equal(next.size,pending.target);
       assert.equal(next.treasury,city.treasury-pending.fee);
       expansions.push({day,from:size,to:next.size,residents:residentCount,treasury:next.treasury,fee:pending.fee,starterCost:pending.starter_budget,committedAfter:next.committed});
-      size=next.size;entireCity=cityArea();cooldown.clear();placementFailures.clear();
+      size=next.size;entireCity=cityArea();cooldown.clear();placementFailures.clear();districtFailures.clear();
       console.log("EXPANSION",JSON.stringify(expansions.at(-1)));
       return;
     }catch(error){
@@ -203,7 +210,7 @@ async function decide(day, city, residentCount) {
         const next=await run.command({command:"commission_territory",id:reserved.territory_progress.pending.id});
         assert.equal(next.size,quote.target); assert.equal(next.treasury,city.treasury-quote.fee);
         if(quote.starter_assessed)assert.equal(next.committed,city.committed+quote.starter_budget);
-        size=next.size; entireCity=cityArea(); cooldown.clear();placementFailures.clear();
+        size=next.size; entireCity=cityArea(); cooldown.clear();placementFailures.clear();districtFailures.clear();
         expansions.push({day,from:quote.current,to:size,residents:residentCount,treasury:next.treasury,fee:quote.fee,starterCost:quote.starter_assessed?quote.starter_budget:undefined,committedAfter:next.committed});
         console.log("EXPANSION",JSON.stringify(expansions.at(-1)));
         return;
@@ -247,6 +254,7 @@ async function decide(day, city, residentCount) {
 
 async function result(day, city, householdFunds, accounts) {
   const latest = city.strategy.history.at(-1);
+  const finances = await run.command({ command: "treasury_report", days: 30 });
   const projects = city.plans.flatMap(plan => plan.projects);
   const businesses = Object.values(city.logistics.businesses);
   const totalFunds = accounts.total_funds;
@@ -270,6 +278,7 @@ async function result(day, city, householdFunds, accounts) {
     power: { capacity: city.utilities.power.capacity, demand: city.utilities.power.demand, delivered: city.utilities.power.delivered },
     water: { capacity: city.utilities.water.capacity, demand: city.utilities.water.demand, delivered: city.utilities.water.delivered },
     policy: city.strategy.policy, income: latest?.income ?? 0, expenses: latest?.expenses ?? 0,
+    monthlyIncome: finances.income, monthlyExpenses: finances.expenses,
     shipmentRecords: accounts.shipment_records, ledgerRecords: accounts.ledger_records,
     activeCargo: accounts.active_cargo, tripSlots: accounts.trip_slots,
     householdRecords: accounts.household_records,

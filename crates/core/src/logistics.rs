@@ -22,6 +22,34 @@ pub enum Commodity {
     Raw,
     Waste,
 }
+
+#[cfg(test)]
+mod fiscal_tests {
+    use super::*;
+
+    #[test]
+    fn municipal_working_capital_is_limited_by_actual_operating_surplus() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 1;
+        let mut city = City::new("fiscal-test".into(), true, &kinds, vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.open_businesses(0);
+        city.economy.employers = 100_000;
+        city.logistics.businesses.get_mut(&0).unwrap().balance = 0;
+        city.strategy.history = (1..=30).map(|day| crate::strategy::Day {
+            tick: day * 3600, residents: 96, housing: 48, occupied: 48, employed: 48,
+            service_percent: 100, satisfaction: 70, pollution: 0, treasury: city.treasury,
+            committed: 0, income: 0, expenses: 10_000, debt: 0,
+        }).collect();
+        let treasury = city.treasury;
+        city.reinvest_private_income(30 * 3600, &BTreeMap::new());
+        assert_eq!(city.treasury, treasury);
+        assert_eq!(city.logistics.businesses[&0].balance, 0);
+        for day in &mut city.strategy.history { day.income = 3_000; }
+        city.reinvest_private_income(30 * 3600, &BTreeMap::new());
+        assert_eq!(city.treasury, treasury - 3_000);
+        assert_eq!(city.logistics.businesses[&0].balance, 3_000);
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BusinessKind {
@@ -262,7 +290,13 @@ impl City {
             let operating_reserve = self.strategy.history.iter().rev().take(30)
                 .map(|day| day.expenses).sum::<u64>().max(OPERATING_RESERVE);
             let available = self.treasury.saturating_sub(self.committed).saturating_sub(operating_reserve);
-            let investment = needed.min(available);
+            // Business working capital is discretionary investment. Fund it
+            // from recurring municipal surplus, not from a shrinking reserve
+            // when essential public services already exceed revenue.
+            let monthly_income = self.strategy.history.iter().rev().take(30)
+                .map(|day| day.income).sum::<u64>();
+            let surplus = monthly_income.saturating_sub(self.recent_operating_expenses(tick));
+            let investment = needed.min(available).min(surplus / 30);
             self.treasury -= investment;
             self.economy.employers += investment;
             self.economy.post(tick, "treasury", "employers/working capital", investment);

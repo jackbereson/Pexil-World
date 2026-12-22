@@ -51,6 +51,10 @@ fn main() -> io::Result<()> {
                 continue;
             }
             "advance" => {
+                core::advance_population_headless(request["ticks"].as_u64().unwrap(), [44., 44., 200., 150.]);
+                report()
+            }
+            "advance_rendered" => {
                 for _ in 0..request["ticks"].as_u64().unwrap() {
                     core::tick_population(44., 44., 200., 150.);
                 }

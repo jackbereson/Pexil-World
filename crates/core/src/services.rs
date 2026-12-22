@@ -3,6 +3,26 @@ use crate::management::City;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod staffing_tests {
+    use super::*;
+
+    #[test]
+    fn clinic_staffing_preserves_headroom_without_funding_unused_capacity() {
+        let mut city = City::new("clinic-staffing".into(), true, &[-1; 144], vec![1; 144], vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.services.commission(0, ServiceKind::Clinic, 60);
+        city.services.commission(1, ServiceKind::Clinic, 60);
+        assert_eq!(city.operating_staff_targets()[&0], 15);
+        city.record_day(3600, 96, 48, 70);
+        city.services.patients = 40;
+        let staffed = city.operating_staff_targets();
+        assert_eq!(staffed[&0], 6);
+        assert_eq!(staffed[&1], 6);
+        city.services.patients = 120;
+        assert_eq!(city.operating_staff_targets()[&0], 15);
+    }
+}
+
 pub const MAINTENANCE_RADIUS: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +360,32 @@ impl City {
         let ordinary = self.services.facilities.get(&site)
             .map_or_else(|| self.sites[site].jobs(), Facility::staff_needed);
         self.specialty_job_capacity(site, ordinary)
+    }
+
+    /// Keep a staffed local network with headroom for actual daily demand.
+    /// Physical capacity remains available for periods of higher demand.
+    pub(crate) fn operating_staff_targets(&self) -> BTreeMap<usize, u32> {
+        let capacity = |kind| self.services.facilities.values()
+            .filter(|facility| facility.kind == kind && self.utilities.coverage[facility.site].supplied())
+            .map(|facility| u64::from(facility.capacity)).sum::<u64>();
+        let school = capacity(ServiceKind::School);
+        let clinic = capacity(ServiceKind::Clinic);
+        self.services.facilities.values().map(|facility| {
+            let demand_and_capacity = match facility.kind {
+                ServiceKind::School => Some((self.services.students, school)),
+                ServiceKind::Clinic => Some((self.services.patients, clinic)),
+                _ => None,
+            };
+            let mut target = facility.staff_needed();
+            if let Some((demand, capacity)) = demand_and_capacity.filter(|_| !self.strategy.history.is_empty()) {
+                if capacity > 0 && self.utilities.coverage[facility.site].supplied() {
+                    let required = (u64::from(demand) * 115).div_ceil(100);
+                    let seats = (u64::from(facility.capacity) * required).div_ceil(capacity).min(u64::from(facility.capacity));
+                    target = (seats as u32).div_ceil(facility.kind.ratio()).max(1).min(target);
+                }
+            }
+            (facility.site, target)
+        }).collect()
     }
     pub fn update_environment(
         &mut self,

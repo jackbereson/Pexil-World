@@ -42,6 +42,28 @@ export function automaticPlacementState(city: ManagedCity) {
     city.terrain?.flooded.join(","), city.terrain?.closed.join(",")].join("|");
 }
 
+/** Reconsider failed surveys after a month, or when a new territory is opened. */
+export class AutomaticDistrictFailures {
+  private entries = new Map<string, { area: Area; size: number; until: number }[]>();
+
+  record(intent: string, area: Area, size: number, day: number) {
+    const entries = this.entries.get(intent) ?? [];
+    const active = entries.filter(entry => entry.size === size && entry.until > day &&
+      entry.area.id !== area.id);
+    active.push({ area, size, until: day + 30 });
+    this.entries.set(intent, active);
+  }
+
+  areas(intent: string, size: number, day: number) {
+    const active = (this.entries.get(intent) ?? []).filter(entry => entry.size === size && entry.until > day);
+    if (active.length) this.entries.set(intent, active);
+    else this.entries.delete(intent);
+    return active.map(entry => entry.area);
+  }
+
+  clear() { this.entries.clear(); }
+}
+
 export function noAutomaticPlacement(proposal: Proposal) {
   return proposal.blockers.some(reason =>
     (proposal.capacity === 0 && /^Only 0 of .*capacity fits vacant/.test(reason)) ||
@@ -129,7 +151,8 @@ export function automaticDevelopment(city: ManagedCity, available = (_plan: Quic
   const satisfactionGoal=expansion && expansion.target===128 && day.residents>=expansion.required_residents*0.85 ? expansion.required_satisfaction+5 : expansion?.required_satisfaction??70;
   if((!expansion || day.residents>=expansion.required_residents*(expansion.target===128?0.6:0.9)) && day.satisfaction<satisfactionGoal){
     const park:QuickPlan={family:"service",service:"park",target:100,priority:4};
-    const underserved=city.sites.some((site,id)=>[0,5,19,25].includes(site.kind)&&city.services.fields[id].amenity<35);
+    const underserved=city.sites.some((site,id)=>[0,5,19,25].includes(site.kind)&&
+      city.services.fields[id].amenity<75&&city.services.fields[id].satisfaction<satisfactionGoal);
     if(underserved&&available(park))return park;
   }
   const minimumHousing = { settlement: 32, town: 100, city: 375, metropolis: 1250, megacity:3000, capital:0 }[city.strategy.stage];
@@ -144,7 +167,7 @@ export function automaticDevelopment(city: ManagedCity, available = (_plan: Quic
 
 /** Reuse the normal placement eligibility check and survey an adjacent-sized block when needed. */
 export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: number,
-  areas: Area[], size: number, streets: Int32Array, entireCity: Area) {
+  areas: Area[], size: number, streets: Int32Array, entireCity: Area, failedAreas: Area[] = []) {
   if (plan.family === "utility") {
     // Repair actual delivery bottlenecks near the affected buildings. Adding
     // another source to a previously selected district cannot fix a remote
@@ -178,25 +201,30 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
       target: Math.max(100, Math.ceil(shortage * 1.15)) };
   }
   const rules = placementRules(city, entireCity, size, streets, plan.family, target, 0);
+  const failedIds = new Set(failedAreas.map(area => area.id));
+  const failedLots = new Set(failedAreas.flatMap(area => areaLots(area, size)));
   const eligible = city.sites.map((_, id) => !rules.plotReason(id));
   const perPlot = plan.family === "residential" ? 6*(plan.levels??2) : plan.family === "employment" ? 8*(plan.levels??2) :
     plan.family === "industry" || plan.family === "logistics" ? 24 : 0;
   const required = perPlot ? Math.ceil(target / perPlot) : 1;
   const edge = (1 - size / 2) * pitch;
-  if (plan.family === "service" && plan.service === "park") {
-    // Parks affect reachable homes within six parcels. Survey vacant lots by
-    // their surrounding housing and current amenity instead of raw land area.
+  if (plan.family === "waste" || plan.family === "service" && plan.service === "park") {
+    const waste = plan.family === "waste";
+    // Locate new collection capacity near actual refuse and parks near homes
+    // that can still benefit from additional amenity.
+    const pressure = city.sites.map((site, id) => waste
+      ? city.utilities.waste.stored[id]
+      : [0, 5, 19, 25].includes(site.kind) ? Math.max(0, 75-city.services.fields[id].amenity) * site.levels : 0);
     let best = -1, bestScore = 0;
     for (let id=0; id<eligible.length; id++) {
-      if (!eligible[id]) continue;
+      if (!eligible[id] || failedLots.has(id)) continue;
       const x=id%size, z=Math.floor(id/size);
       let score=0;
       for (let row=Math.max(0,z-6);row<=Math.min(size-1,z+6);row++) {
         for (let col=Math.max(0,x-6);col<=Math.min(size-1,x+6);col++) {
           const distance=Math.abs(row-z)+Math.abs(col-x);
           if(distance>6)continue;
-          const home=row*size+col, site=city.sites[home];
-          if([0,5,19,25].includes(site.kind))score+=Math.max(0,60-city.services.fields[home].amenity)*site.levels/(distance+1);
+          score+=pressure[row*size+col]/(distance+1);
         }
       }
       if(score>bestScore){best=id;bestScore=score;}
@@ -206,13 +234,14 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
       // Include the surrounding street junctions and space for utility work.
       // A single-lot area cannot normally contain a street segment midpoint.
       const left=Math.max(0,x-2),top=Math.max(0,z-2),right=Math.min(size,x+3),bottom=Math.min(size,z+3);
-      return {area:{id:`auto-park-${size}-${best}`,name:"Neighborhood park",polygon:rectangle(edge+left*pitch,edge+top*pitch,edge+right*pitch,edge+bottom*pitch)},target};
+      return {area:{id:`auto-${waste ? "waste" : "park"}-${size}-${best}`,name:waste ? "Neighborhood waste collection" : "Neighborhood park",polygon:rectangle(edge+left*pitch,edge+top*pitch,edge+right*pitch,edge+bottom*pitch)},target};
     }
+    if (!waste) return;
   }
   // Funding assessment may consume another eligible parcel for utilities.
   // Prefer a district with room for that infrastructure before using up its
   // final vacant plot. The fallback still considers isolated vacant land.
-  const existing = areas.map(area => ({ area, count: areaLots(area, size).filter(id => eligible[id]).length }))
+  const existing = areas.filter(area => !failedIds.has(area.id)).map(area => ({ area, count: areaLots(area, size).filter(id => eligible[id]).length }))
     .filter(candidate => candidate.count >= required + 1)
     .sort((a, b) => b.count - a.count)[0]?.area;
   if (existing) return { area: existing, target };
@@ -222,6 +251,7 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
   let area: Area | undefined;
   for (let row = 0; row < size; row += block) {
     for (let col = 0; col < size; col += block) {
+      if (failedIds.has(`auto-district-${size}-${col}-${row}`)) continue;
       const right = Math.min(size, col + block), bottom = Math.min(size, row + block);
       let count = 0;
       for (let z = row; z < bottom; z++)

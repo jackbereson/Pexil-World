@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { residents } from "../src/residents.ts";
 import { areaLots, rectangle } from "../src/planning.ts";
-import { automaticAction, automaticDevelopment, automaticDevelopmentPolicy, automaticDistrict, automaticFundingPolicy, automaticPlacementState, canAutoApprove } from "../src/advisor-auto.ts";
+import { AutomaticDistrictFailures, automaticAction, automaticDevelopment, automaticDevelopmentPolicy, automaticDistrict, automaticFundingPolicy, automaticPlacementState, canAutoApprove } from "../src/advisor-auto.ts";
 import { pitch } from "../src/world.ts";
 
 function cityWithFunds(budget) {
@@ -154,4 +154,37 @@ test("Auto surveys a different district when the selected area cannot fit buildi
   assert.equal(automaticPlacementState(city), previous);
   city.sites[0].kind = 10;
   assert.notEqual(automaticPlacementState(city), previous);
+});
+
+test("Auto surveys new waste treatment around the actual growing refuse backlog", () => {
+  const { run, directive } = cityWithFunds(2_000_000);
+  const city = run.command({ command: "ui_state" }), size = 32, edge = (1 - size / 2) * pitch;
+  const hotspot = 26 * size + 25;
+  city.sites[hotspot].kind = 0;
+  city.utilities.waste.stored[hotspot] = 2400;
+  const whole = { id: "free-placement", name: "Entire city", polygon: rectangle(edge, edge, edge + size * pitch, edge + size * pitch) };
+  const selection = automaticDistrict(city, { family: "waste" }, 300, [directive.area], size, new Int32Array(0), whole);
+  assert(selection);
+  assert(areaLots(selection.area, size).includes(hotspot));
+  assert.notEqual(selection.area.id, directive.area.id);
+});
+
+test("Auto surveys a different neighborhood after a rejected park proposal", () => {
+  const { run, directive } = cityWithFunds(2_000_000);
+  const city = run.command({ command: "ui_state" }), size = 32, edge = (1 - size / 2) * pitch;
+  const hotspot = 26 * size + 25;
+  city.sites[hotspot].kind = 0;
+  city.sites[hotspot].levels = 4;
+  const whole = { id: "free-placement", name: "Entire city", polygon: rectangle(edge, edge, edge + size * pitch, edge + size * pitch) };
+  const plan = { family: "service", service: "park" };
+  const first = automaticDistrict(city, plan, 100, [directive.area], size, new Int32Array(0), whole);
+  assert(first);
+  const failures = new AutomaticDistrictFailures();
+  failures.record("park", first.area, size, 10);
+  const second = automaticDistrict(city, plan, 100, [directive.area], size, new Int32Array(0), whole, failures.areas("park", size, 12));
+  assert(second);
+  assert.notEqual(second.area.id, first.area.id);
+  const secondCenter = Number(second.area.id.split("-").at(-1));
+  assert(!areaLots(first.area, size).includes(secondCenter));
+  assert.deepEqual(failures.areas("park", size, 40), []);
 });

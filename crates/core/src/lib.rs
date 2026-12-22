@@ -223,19 +223,30 @@ pub extern "C" fn apply_lots() -> bool {
 }
 #[no_mangle]
 pub extern "C" fn tick_population(x: f32, y: f32, w: f32, h: f32) -> *const f64 {
+    tick_population_sampled([x,y,w,h], true)
+}
+
+fn tick_population_sampled(view: [f32; 4], sample: bool) -> *const f64 {
     PEOPLE.with_borrow_mut(|p| {
         let population = p.as_mut().expect("init_population before tick");
         CAMPAIGN.with_borrow_mut(|campaign| {
             if let Some(c) = campaign {
                 let (cap, operational) = c.habitat(population);
-                population.step_with_habitat([x, y, w, h], cap, operational);
+                if sample { population.step_with_habitat(view, cap, operational); }
+                else { population.step_with_habitat_sampled(view, cap, operational, false); }
                 c.advance(population);
             } else {
-                population.step([x, y, w, h]);
+                if sample { population.step(view); }
+                else { population.step_with_habitat_sampled(view, 100_000, true, false); }
             }
         });
         population.report().as_ptr()
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn advance_population_headless(ticks: u64, view: [f32; 4]) {
+    for tick in 0..ticks { tick_population_sampled(view, tick + 1 == ticks); }
 }
 
 #[no_mangle]
@@ -291,6 +302,7 @@ const STATION_SAFETY_VERSION:u32=29;
 const TERRITORY_VERSION:u32=30;
 const TERRITORY_PROGRESS_VERSION:u32=31;
 const FREIGHT_SLOTS_VERSION:u32=32;
+const RECENT_TRAVEL_VERSION:u32=33;
 const SNAPSHOT_LIMIT: u64 = 128 * 1024 * 1024;
 fn snapshot_options() -> impl Options {
     bincode::DefaultOptions::new()
@@ -309,8 +321,13 @@ pub extern "C" fn snapshot_save() -> usize {
                 let operations = specialized::capture(active, campaign.as_ref());
                 let territories=territory::capture(active,campaign.as_ref());
                 let progress=territory::capture_progress(active,campaign.as_ref());
+                let recent_travel=population::capture_recent_travel(active,campaign.as_ref());
                 let freight = std::iter::once(active).chain(campaign.iter().flat_map(|c| c.offscreen.values()))
                     .any(|p| p.management.as_ref().is_some_and(|city| !city.logistics.shipments.is_empty()));
+                if !recent_travel.is_empty() {
+                    let strategic=campaign.as_ref().map(|r|(&r.frontier,&r.station,&r.station.operations,&r.station.upper_decks,&r.station.safety));
+                    return snapshot_options().serialize(&(RECENT_TRAVEL_VERSION,active,campaign,urban,incidents,operations,territories,strategic,progress,recent_travel)).unwrap();
+                }
                 if !progress.is_empty() || freight {
                     let strategic=campaign.as_ref().map(|r|(&r.frontier,&r.station,&r.station.operations,&r.station.upper_decks,&r.station.safety));
                     return snapshot_options().serialize(&(FREIGHT_SLOTS_VERSION,active,campaign,urban,incidents,operations,territories,strategic,progress)).unwrap();
@@ -350,6 +367,14 @@ pub extern "C" fn motion_snapshot_save() -> usize {
     PEOPLE.with_borrow(|p| {
         SNAPSHOT.with_borrow_mut(|bytes| {
             let active = p.as_ref().unwrap();
+            let recent_travel = population::capture_recent_travel(active, None);
+            if !recent_travel.is_empty() {
+                type Strategic = (frontier::Frontier, station::Station, station::operations::Operations, Vec<station::Station>, station::safety::Safety);
+                *bytes = snapshot_options().serialize(&(RECENT_TRAVEL_VERSION, active, None::<campaign::Campaign>,
+                    urban_geometry::capture(active, None), events::capture(active, None), specialized::capture(active, None),
+                    territory::capture(active, None), None::<Strategic>, territory::capture_progress(active, None), recent_travel)).unwrap();
+                return bytes.len();
+            }
             if active.management.as_ref().is_some_and(|city| !city.logistics.shipments.is_empty()) {
                 type Strategic = (frontier::Frontier, station::Station, station::operations::Operations, Vec<station::Station>, station::safety::Safety);
                 *bytes = snapshot_options().serialize(&(FREIGHT_SLOTS_VERSION, active, None::<campaign::Campaign>,
@@ -382,6 +407,7 @@ pub extern "C" fn snapshot_ptr(length: usize) -> *mut u8 {
 fn install_snapshot(mut pop: Population, mut campaign: Option<campaign::Campaign>, version: u32) -> bool {
     for population in std::iter::once(&mut pop).chain(campaign.iter_mut().flat_map(|c| c.offscreen.values_mut())) {
         if !population.migrate_freight_slots(version < FREIGHT_SLOTS_VERSION) { return false; }
+        population.initialize_recent_travel();
     }
     // Only credit validated, founded cities. Publish nothing if any ledger would overflow.
     if version < 24 {
@@ -419,15 +445,24 @@ fn install_snapshot(mut pop: Population, mut campaign: Option<campaign::Campaign
 
 #[no_mangle]
 pub extern "C" fn snapshot_load(size: usize, count: usize) -> bool {
-    if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&TERRITORY_PROGRESS_VERSION.to_le_bytes()) || bytes.starts_with(&FREIGHT_SLOTS_VERSION.to_le_bytes())) {
+    if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&TERRITORY_PROGRESS_VERSION.to_le_bytes()) || bytes.starts_with(&FREIGHT_SLOTS_VERSION.to_le_bytes()) || bytes.starts_with(&RECENT_TRAVEL_VERSION.to_le_bytes())) {
         type Strategic=(frontier::Frontier,station::Station,station::operations::Operations,Vec<station::Station>,station::safety::Safety);
-        let Ok((version,mut pop,mut region,urban,incidents,operations,territories,strategic,progress))=SNAPSHOT.with_borrow(|bytes|snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>,territory::ProgressSnapshot)>(bytes)) else {return false;};
+        let decoded = SNAPSHOT.with_borrow(|bytes| {
+            if bytes.starts_with(&RECENT_TRAVEL_VERSION.to_le_bytes()) {
+                snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>,territory::ProgressSnapshot,population::RecentTravelSnapshot)>(bytes)
+            } else {
+                snapshot_options().deserialize::<(u32,Population,Option<campaign::Campaign>,urban_geometry::Snapshot,events::Snapshot,specialized::Snapshot,territory::Snapshot,Option<Strategic>,territory::ProgressSnapshot)>(bytes)
+                    .map(|(version,pop,region,urban,incidents,operations,territories,strategic,progress)| (version,pop,region,urban,incidents,operations,territories,strategic,progress,population::RecentTravelSnapshot::new()))
+            }
+        });
+        let Ok((version,mut pop,mut region,urban,incidents,operations,territories,strategic,progress,recent_travel))=decoded else {return false;};
         if let Some((frontier,mut deck,ops,decks,safety))=strategic {
             let Some(c)=region.as_mut() else {return false;};
             if deck.started()&&(!deck.valid(pop.clock())||!ops.valid_or_default(pop.clock())){return false;}
             deck.operations=ops;deck.upper_decks=decks;deck.safety=safety;c.frontier=frontier;c.station=deck;
         }
         if !urban_geometry::restore(&mut pop,region.as_mut(),urban)||!events::restore(&mut pop,region.as_mut(),incidents,false)||!specialized::restore(&mut pop,region.as_mut(),operations)||!territory::restore(&mut pop,region.as_mut(),territories)||!territory::restore_progress(&mut pop,region.as_mut(),progress)||!pop.matches(size,count)||!region.as_ref().is_none_or(|c|c.validate(&pop)){return false;}
+        if !population::restore_recent_travel(&mut pop,region.as_mut(),recent_travel){return false;}
         return install_snapshot(pop,region,version);
     }
     if SNAPSHOT.with_borrow(|bytes|bytes.starts_with(&TERRITORY_VERSION.to_le_bytes())) {
