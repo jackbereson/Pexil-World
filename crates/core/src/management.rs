@@ -2091,21 +2091,71 @@ impl City {
         if shortage(&forecast.coverage[site]) == 0 { return None; }
         let node = self.site_node(site, size);
         let roads = topology.commissioned_incident_roads(self, node);
-        let (power, water) = sites.iter().enumerate().filter(|(id, _)| self.site_node(*id, size) == node)
+        let (node_power, node_water) = sites.iter().enumerate().filter(|(id, _)| self.site_node(*id, size) == node)
             .map(|(_, site)| crate::utilities::load(site)).fold((0u32, 0u32), |(p, w), (a, b)| (p + a, w + b));
-        let power = if directive.utility == Some(Utility::Water) { 0 } else { power.max(directive.target).min(100_000) };
-        let water = if directive.utility == Some(Utility::Power) { 0 } else { water.max(if directive.utility.is_some() { directive.target } else { directive.target.div_ceil(2) }).min(100_000) };
-        let cost = 4000 + roads.len() as u64 * 500 + u64::from(power + water) * 40;
         let mut blockers = vec![];
         if roads.is_empty() { blockers.push("The undersupplied parcel has no commissioned utility corridor".into()); }
         let previous = forecast.coverage.iter().map(shortage).sum::<u32>();
         let work = match directive.utility {
-            Some(Utility::Power) => { forecast.commission_one_topology(Utility::Power, &topology, Some(site), &roads, power); Work::Power },
-            Some(Utility::Water) => { forecast.commission_one_topology(Utility::Water, &topology, Some(site), &roads, water); Work::Water },
-            None => { forecast.commission_topology(&topology, Some(site), &roads, power, water); Work::Utilities },
+            Some(Utility::Power) => Work::Power,
+            Some(Utility::Water) => Work::Water,
+            None => Work::Utilities,
         };
-        forecast.solve_topology(&topology, &sites, false);
-        if forecast.coverage.iter().map(shortage).sum::<u32>() >= previous || shortage(&forecast.coverage[site]) != 0 {
+        const MAX_CAPACITY: u32 = 100_000;
+        let assess_supply = |power, water| {
+            let mut candidate = forecast.clone();
+            match directive.utility {
+                Some(Utility::Power) => candidate.commission_one_topology(Utility::Power, &topology, Some(site), &roads, power),
+                Some(Utility::Water) => candidate.commission_one_topology(Utility::Water, &topology, Some(site), &roads, water),
+                None => candidate.commission_topology(&topology, Some(site), &roads, power, water),
+            };
+            candidate.solve_topology(&topology, &sites, false);
+            candidate.coverage.iter().map(shortage).sum::<u32>() < previous
+                && shortage(&candidate.coverage[site]) == 0
+        };
+        let assess_capacity = |target: u32| {
+            let power = if directive.utility == Some(Utility::Water) { 0 } else { node_power.max(target).min(MAX_CAPACITY) };
+            let water = if directive.utility == Some(Utility::Power) { 0 } else { node_water.max(if directive.utility.is_some() { target } else { target.div_ceil(2) }).min(MAX_CAPACITY) };
+            (power, water, assess_supply(power, water))
+        };
+        let mut target = directive.target.min(MAX_CAPACITY);
+        // Repair existing corridors first when the current generating sources
+        // can already cover the load after restoring their service condition.
+        let repair_only = !roads.is_empty() && assess_supply(0, 0);
+        let (mut power, mut water, mut restored) = if repair_only {
+            (0, 0, true)
+        } else { assess_capacity(target) };
+        if !restored && !roads.is_empty() {
+            // The local load is a minimum. A new source can redistribute
+            // upstream service areas, so retry sizing on the real network and
+            // narrow the feasible range before quoting the funded project.
+            let mut rejected = target;
+            let mut next = target.max(power).max(water).max(100).saturating_mul(2).min(MAX_CAPACITY);
+            while next > rejected {
+                let (candidate_power, candidate_water, valid) = assess_capacity(next);
+                if valid {
+                    target = next;
+                    (power, water, restored) = (candidate_power, candidate_water, true);
+                    break;
+                }
+                rejected = next;
+                next = next.saturating_mul(2).min(MAX_CAPACITY);
+            }
+            if restored {
+                while target - rejected > 1 {
+                    let mid = rejected + (target - rejected) / 2;
+                    let (candidate_power, candidate_water, valid) = assess_capacity(mid);
+                    if valid {
+                        target = mid;
+                        (power, water) = (candidate_power, candidate_water);
+                    } else {
+                        rejected = mid;
+                    }
+                }
+            }
+        }
+        let cost = 4000 + roads.len() as u64 * 500 + u64::from(power + water) * 40;
+        if !restored {
             blockers.push("Reinforcement would not restore the assessed utility shortage".into());
         }
         self.check_project_funding(directive, cost, &mut blockers);
@@ -2118,7 +2168,8 @@ impl City {
         };
         Some(Proposal { revision: self.revision, tick, directive: directive.clone(), projects: vec![project],
             cost, capacity: power + water, reserve: None, blockers,
-            notes: vec!["Reinforce the affected parcel junction using prospective construction demand".into()] })
+            notes: vec![if repair_only { "Restore commissioned utility corridors using existing generation" }
+                else { "Reinforce the affected parcel junction using prospective construction demand" }.into()] })
     }
 
     // Every project receives its own committed money and finite external
@@ -2893,4 +2944,83 @@ pub enum Command {
         site: usize,
     },
     Summary,
+}
+
+#[cfg(test)]
+mod utility_reinforcement_tests {
+    use super::*;
+    use crate::utilities::{self, Utility};
+
+    #[test]
+    fn auto_reinforcement_repairs_worn_corridors_before_buying_generation() {
+        let mut kinds = [-1; 144];
+        let site = 143;
+        kinds[site] = 1;
+        let mut levels = vec![1; 144];
+        levels[site] = 4;
+        let mut city = City::new("utility-repair".into(), true, &kinds, levels, vec![false; 144], vec![0; crate::plan::segments(12)]).unwrap();
+        city.treasury = 500_000;
+        let topology = city.utility_topology(12);
+        let roads = topology.commissioned_incident_roads(&city, city.site_node(site, 12));
+        assert!(!roads.is_empty());
+        for road in &roads { city.utilities.power.conduits.get_mut(road).unwrap().condition = 1; }
+        city.solve_utilities(12, false);
+        assert!(city.utilities.coverage[site].power < city.utilities.coverage[site].power_demand);
+        let directive: Directive = serde_json::from_value(serde_json::json!({
+            "area":{"id":"auto-utility-test","name":"Utility repair","polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]},
+            "family":"utility","utility":"power","target":100,"levels":1,"budget":500000,"priority":5,
+            "reserve_service":false,"zone":[],"roads":[],"road_mode":0
+        })).unwrap();
+        let saved = serde_json::to_vec(&city).unwrap();
+        let proposal = city.assess_utility_reinforcement(&directive, &[site], 12, 0).unwrap();
+        assert!(proposal.blockers.is_empty(), "{:?}", proposal.blockers);
+        assert_eq!(proposal.projects[0].power_capacity, 0);
+        assert_eq!(proposal.cost, 4000 + roads.len() as u64 * 500);
+        assert_eq!(serde_json::to_vec(&city).unwrap(), saved);
+    }
+
+    #[test]
+    fn auto_reinforcement_sizes_for_network_redistribution() {
+        let size = 24;
+        let mut random = 52u32;
+        let mut pick = |limit: u32| {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            (random >> 16) % limit
+        };
+        let kinds: Vec<_> = (0..size*size).map(|_| [-1, -1, -1, 0, 1, 3][pick(6) as usize]).collect();
+        let levels: Vec<_> = (0..size*size).map(|_| 1 + pick(4) as u8).collect();
+        let mut city = City::new("reinforcement".into(), true, &kinds, levels, vec![false; size*size], vec![0; crate::plan::segments(size)]).unwrap();
+        city.treasury = 1_000_000;
+        for conduit in city.utilities.power.conduits.values_mut() { conduit.capacity = 40 + pick(600); }
+        let demand: u32 = city.sites.iter().map(|site| utilities::load(site).0).sum();
+        city.utilities.power.sources[0].capacity = demand / 4;
+        let topology = city.utility_topology(size);
+        for _ in 0..8 {
+            city.utilities.commission_one_topology(Utility::Power, &topology, Some(pick((size*size) as u32) as usize), &[], demand / 8 + pick(400));
+        }
+        city.solve_utilities(size, false);
+        let site = 288;
+        let node = city.site_node(site, size);
+        let roads = topology.commissioned_incident_roads(&city, node);
+        let shortage = |grid: &utilities::Utilities| grid.power.demand - grid.power.delivered;
+        let before = shortage(&city.utilities);
+        assert!(city.utilities.coverage[site].power < city.utilities.coverage[site].power_demand);
+        let minimum = city.sites.iter().enumerate().filter(|(id, _)| city.site_node(*id, size) == node)
+            .map(|(_, site)| utilities::load(site).0).sum::<u32>().max(100);
+        assert_eq!(minimum, 144);
+        let mut insufficient = city.utilities.clone();
+        insufficient.commission_one_topology(Utility::Power, &topology, Some(site), &roads, minimum);
+        insufficient.solve_topology(&topology, &city.sites, false);
+        assert!(shortage(&insufficient) >= before || insufficient.coverage[site].power < insufficient.coverage[site].power_demand);
+        let directive: Directive = serde_json::from_value(serde_json::json!({
+            "area":{"id":"auto-utility-test","name":"Utility test","polygon":[[-250,-250],[350,-250],[350,350],[-250,350]]},
+            "family":"utility","utility":"power","target":100,"levels":1,"budget":1000000,"priority":5,
+            "reserve_service":false,"zone":[],"roads":[],"road_mode":0
+        })).unwrap();
+        let saved = serde_json::to_vec(&city).unwrap();
+        let proposal = city.assess_utility_reinforcement(&directive, &[site], size, 0).unwrap();
+        assert!(proposal.blockers.is_empty(), "{:?}", proposal.blockers);
+        assert!(proposal.projects[0].power_capacity > minimum);
+        assert_eq!(serde_json::to_vec(&city).unwrap(), saved);
+    }
 }
