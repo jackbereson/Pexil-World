@@ -2558,6 +2558,10 @@ impl City {
         let staff_targets = self.operating_staff_targets();
         let operating_jobs_by_site: Vec<_> = (0..self.sites.len()).map(|id| self.operating_job_capacity(id, &staff_targets)).collect();
         let operating_jobs: u32 = operating_jobs_by_site.iter().sum();
+        let unfunded_private_jobs: u32 = self.logistics.businesses.keys().copied()
+            .filter(|&site| self.utilities.coverage[site].supplied())
+            .map(|site| self.job_capacity(site).saturating_sub(operating_jobs_by_site[site]))
+            .sum();
         let mut value = serde_json::json!({
             "id": self.id, "name": self.name, "founded": self.founded, "greenfield": self.greenfield,
             "size": self.sites.len().isqrt(), "territory": self.territory, "expansion": crate::territory::assessment(self,self.sites.len().isqrt()),
@@ -2579,6 +2583,7 @@ impl City {
         value["territory_progress"] = serde_json::json!(self.territory_progress);
         value["residents_by_site"] = serde_json::json!(residents_by_site);
         value["operating_jobs_by_site"] = serde_json::json!(operating_jobs_by_site);
+        value["unfunded_private_jobs"] = serde_json::json!(unfunded_private_jobs);
         value
     }
     pub(crate) fn demolition_sites(&self) -> BTreeSet<usize> {

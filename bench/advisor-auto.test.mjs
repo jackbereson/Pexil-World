@@ -242,3 +242,17 @@ test("Auto addresses local safety when useful park amenity is already saturated"
   assert.equal(plan?.service, "police");
   assert.equal(plan?.target, 24);
 });
+
+test("Auto waits for existing unfunded commercial posts before purchasing more", () => {
+  const { run } = cityWithFunds(2_000_000);
+  const city = run.command({ command: "ui_state" });
+  city.strategy.stage = "town";
+  city.strategy.history.push({ residents: 96, employed: 48, housing: 100, occupied: 48, satisfaction: 80 });
+  city.job_capacity = 48;
+  city.unfunded_private_jobs = 64;
+  city.utilities.waste.facilities[1] = { site: 1, capacity: 1000, stock: 0, processed: 0 };
+  const decision = automaticAction(city, { title: "Build jobs", target: "buildJobs" },
+    { family: "employment" }, () => true, false);
+  assert.notEqual(decision.plan?.family, "employment");
+  assert.notEqual(automaticDevelopment(city)?.family, "employment");
+});

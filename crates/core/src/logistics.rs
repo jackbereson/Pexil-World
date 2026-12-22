@@ -12,6 +12,7 @@ pub const MATERIAL_PRICE: u64 = 10;
 // wholesale price above sixteen credits to cover that real production cost.
 pub const GOODS_PRICE: u64 = 18;
 pub const GOODS_RETAIL_PRICE: u64 = 40;
+pub const COMMERCIAL_SERVICE_PRICE: u64 = 15;
 pub const RAW_PRICE: u64 = 2;
 const BLOCKED_ROUTE_REASSESS_TICKS: u32 = 7 * 3600;
 

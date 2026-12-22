@@ -1756,6 +1756,7 @@ impl Population {
         let mut firm_wages = std::collections::BTreeMap::<usize, u64>::new();
         let mut public_wages = 0;
         let mut market_sales = std::collections::BTreeMap::<usize, u64>::new();
+        let mut service_sales = std::collections::BTreeMap::<usize, u64>::new();
         let mut rents = 0;
         let mut sales = 0;
         let mut taxes = 0;
@@ -1796,6 +1797,17 @@ impl Population {
             taxes += tax;
             city.economy.cash_feedback.record(self.tick, site, CashKind::Received, tax);
         }
+        // Ordinary commercial sites can supply labor-based services as well
+        // as finite material goods. Each service uses actual staff attendance;
+        // the same unit of attended time cannot sell the service twice.
+        let mut commercial_capacity: std::collections::BTreeMap<usize, u64> = city.logistics.businesses.values()
+            .filter(|business| business.kind == crate::logistics::BusinessKind::Market &&
+                !city.specializations.facilities.contains_key(&business.site) &&
+                city.utilities.coverage[business.site].supplied())
+            .filter_map(|business| {
+                let capacity = attendance.get(&business.site).copied().unwrap_or(0) / 120;
+                (capacity > 0).then_some((business.site, capacity))
+            }).collect();
         for household in &mut city.households {
             if !household.active {
                 continue;
@@ -1860,6 +1872,27 @@ impl Population {
                 city.economy.shops += purchase;
                 sales += purchase;
             }
+            let service = commercial_capacity.iter_mut()
+                .filter(|(_, capacity)| **capacity > 0)
+                .min_by_key(|(site, _)| {
+                    (**site / self.size).abs_diff(home / self.size)
+                        + (**site % self.size).abs_diff(home % self.size)
+                });
+            if let Some((&site, capacity)) = service {
+                let price = crate::logistics::COMMERCIAL_SERVICE_PRICE;
+                let savings = household.members.iter().map(|&id| self.balance[id].max(0) as u64).sum::<u64>();
+                // Essential rent is paid first and households retain another
+                // day's rent before purchasing ordinary commercial services.
+                let quantity = (household.members.len() as u64 * 2)
+                    .min(*capacity).min(savings.saturating_sub(due) / price);
+                if quantity > 0 {
+                    let payment = household_payment(&mut self.balance, &household.members, quantity * price);
+                    debug_assert_eq!(payment, quantity * price);
+                    *capacity -= quantity;
+                    city.logistics.businesses.get_mut(&site).unwrap().balance += payment;
+                    *service_sales.entry(site).or_default() += payment;
+                }
+            }
         }
         for (site, amount) in firm_wages {
             city.economy
@@ -1869,6 +1902,10 @@ impl Population {
         city.economy.post(self.tick, "treasury", "public service staff", public_wages);
         for (site, amount) in market_sales {
             city.economy.post(self.tick, "households", &format!("business/{site}"), amount);
+            city.economy.cash_feedback.record(self.tick, site, CashKind::Received, amount);
+        }
+        for (site, amount) in service_sales {
+            city.economy.post(self.tick, "households/commercial services", &format!("business/{site}"), amount);
             city.economy.cash_feedback.record(self.tick, site, CashKind::Received, amount);
         }
         if !city.specializations.is_empty() {
@@ -3539,6 +3576,31 @@ mod tests {
         let hybrid = measure(&mut population, 3600);
         println!("p95_change_percent={:.2}", (hybrid / baseline - 1.) * 100.);
         assert!(population.completed.iter().sum::<u32>() > 0);
+    }
+
+    #[test]
+    fn staffed_commercial_services_use_actual_household_payments_without_goods() {
+        let mut kinds = [-1; 144];
+        kinds[0] = 0;
+        kinds[8] = 1;
+        let mut population = Population::new(2, 1842, 12, &kinds);
+        population.management_command(Command::Initialize {
+            id: "commercial-services".into(), founded: true, levels: vec![1; 144],
+            locks: vec![false; 144], view_only: true,
+        }).unwrap();
+        let city = population.management.as_mut().unwrap();
+        city.treasury -= 200;
+        population.balance.fill(100);
+        population.attendance[0] = 1800;
+        city.logistics.businesses.get_mut(&8).unwrap().goods = 0;
+        city.logistics.external_goods = 0;
+        let total = population.total_funds();
+        population.settle_day();
+        let city = population.management.as_ref().unwrap();
+        assert_eq!(city.logistics.goods_sold, 0);
+        assert_eq!(population.total_funds(), total);
+        assert!(city.economy.ledger.iter().any(|entry| entry.from == "households/commercial services"
+            && entry.to == "business/8" && entry.amount == 60));
     }
 
     #[test]

@@ -71,6 +71,11 @@ export function noAutomaticPlacement(proposal: Proposal) {
     reason === "The undersupplied parcel has no commissioned utility corridor");
 }
 
+/** Existing businesses need funded payroll before another commercial district. */
+function canAddEmployment(city: ManagedCity, plan: QuickPlan) {
+  return plan.family !== "employment" || (city.unfunded_private_jobs ?? 0) < Math.max(8, plan.target ?? 32);
+}
+
 /** Shared policy and development decision for the live advisor and long-play harness. */
 export function automaticAction(city: ManagedCity, advice: Advice, preferred: QuickPlan | undefined,
   planAvailable: (plan: QuickPlan) => boolean, policyDue: boolean) {
@@ -78,7 +83,8 @@ export function automaticAction(city: ManagedCity, advice: Advice, preferred: Qu
   // upgrades, but a vacant-parcel plan cannot proceed until land is freed.
   const hasVacantLand = city.sites.some(site => site.kind < 0 && !site.locked);
   const available = (plan: QuickPlan) => (hasVacantLand ||
-    !["residential", "employment", "industry", "logistics", "service", "waste"].includes(plan.family)) && planAvailable(plan);
+    !["residential", "employment", "industry", "logistics", "service", "waste"].includes(plan.family)) &&
+    canAddEmployment(city, plan) && planAvailable(plan);
   let plan = preferred && available(preferred) ? preferred : undefined;
   let guidance = advice;
   if (advice.target === "guideStarter" || !city.founded) return { advice: guidance, plan, policy: undefined };
@@ -196,7 +202,8 @@ export function automaticDevelopment(city: ManagedCity, available = (_plan: Quic
   }
   const minimumHousing = { settlement: 32, town: 100, city: 375, metropolis: 1250, megacity:3000, capital:0 }[city.strategy.stage];
   if ((day.employed < day.residents * 0.45 ||
-      (day.occupied < day.housing * 0.85 && (city.job_capacity ?? Infinity) <= day.employed + 4)) && available({ family: "employment" }))
+      (day.occupied < day.housing * 0.85 && (city.job_capacity ?? Infinity) <= day.employed + 4)) &&
+      canAddEmployment(city, { family: "employment", target: 32 }) && available({ family: "employment" }))
     return { family: "employment", target: 32, priority: 4 };
   if ((day.housing < minimumHousing || day.occupied >= day.housing * 0.85) && available({ family: "residential" }))
     return { family: "residential", target: 48, priority: 4 };

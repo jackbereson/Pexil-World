@@ -330,6 +330,7 @@ export type ManagedCity = {
   expansion?: TerritoryExpansion | null;
   construction_shortfall?: number;
   job_capacity?: number;
+  unfunded_private_jobs?: number;
   id: string;
   name: string;
   founded: boolean;
