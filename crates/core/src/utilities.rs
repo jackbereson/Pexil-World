@@ -375,22 +375,30 @@ impl Grid {
             }
         }
         let mut no_reserve = vec![false; count];
+        // Residual searches visit dense topology nodes repeatedly. Retain the
+        // initial source ordering and reuse their temporary search storage.
+        let mut sources_at_node = vec![None; count];
+        for (&node, sources) in &source_nodes {
+            sources_at_node[node] = Some(sources.as_slice());
+        }
+        let mut remaining_reserve: u64 = self.sources.iter().filter(|source| source.open)
+            .map(|source| u64::from(source.capacity + source.storage - source.used)).sum();
+        let mut parents = vec![None; count];
+        let mut path = Vec::new();
         for (id, &wanted) in demand.iter().enumerate() {
             let start = topology.sites[id];
             while supplied[id] < wanted
                 && root[start].is_some()
                 && !no_reserve[start]
-                && self
-                    .sources
-                    .iter()
-                    .any(|s| s.open && s.used < s.capacity + s.storage)
+                && remaining_reserve > 0
             {
-                let mut parents = vec![None; count];
-                let mut queue = VecDeque::from([start]);
+                parents.fill(None);
+                queue.clear();
+                queue.push_back(start);
                 parents[start] = Some((start, usize::MAX));
                 let mut found = None;
                 while let Some(node) = queue.pop_front() {
-                    if let Some(sources) = source_nodes.get(&node) {
+                    if let Some(sources) = sources_at_node[node] {
                         if let Some(&source) = sources.iter().find(|&&i| {
                             let s = &self.sources[i];
                             s.used < s.capacity + s.storage
@@ -416,7 +424,7 @@ impl Grid {
                 };
                 let s = &self.sources[source];
                 let mut flow = (wanted - supplied[id]).min(s.capacity + s.storage - s.used);
-                let mut path = vec![];
+                path.clear();
                 while node != start {
                     let (next, segment) = parents[node].unwrap();
                     flow = flow.min(capacities[segment] - loads[segment]);
@@ -426,10 +434,11 @@ impl Grid {
                 if flow == 0 {
                     break;
                 }
-                for segment in path {
+                for &segment in &path {
                     loads[segment] += flow;
                 }
                 self.sources[source].used += flow;
+                remaining_reserve -= u64::from(flow);
                 supplied[id] += flow;
             }
         }

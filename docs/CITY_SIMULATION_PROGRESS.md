@@ -310,3 +310,5 @@ Monthly fiscal policy also reviews an annualized 90-day deficit to respond to su
 The long-play audit includes observed recent journey duration for employed residents and real home/work junction groups. The territory plan records an isolated, normally funded shuttle replay and observed passenger completion and journey-time outcomes.
 
 Locally stocked construction and recycled materials now pay their actual local depot operators on delivery. Imported goods and raw inputs continue to settle with external suppliers. Mature Inland and Highland checkpoint replays confirmed that the correction retains operating liquidity while preserving actual prices and total funds. The long-play report includes funded job capacity and a complete reconciliation of cash accounts, including external suppliers and escrow.
+
+Residual utility flow searches reuse their temporary traversal storage and look up sources by dense topology node. Three-day native checkpoint replays produced matching complete snapshot hashes on each terrain, preserving deterministic allocation and all actual accounting. See the territory plan for the concurrent performance measurements.
