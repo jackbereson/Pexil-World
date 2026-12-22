@@ -13,11 +13,30 @@ try {
   page.setDefaultTimeout(30000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("http://localhost:5194/?mode=planning&size=12");
-  await page.waitForSelector("#foundSettlement");
+  await page.goto("http://localhost:5194/");
+  await page.click('[data-menu-action="profiles"]');
+  await page.click('[data-menu-action="new"]');
+  await page.fill('[name="profileName"]', "Building cashflow smoke");
+  await page.fill('[name="cityName"]', "Cashflow Horizon");
+  await page.locator('#profileForm button[type="submit"]').click();
+  await page.waitForURL(/profile=/);
+  await page.waitForSelector("#freeFoundingFields", { timeout: 60000 });
+  await page.fill("#freeCityBudget", "500000");
+  const bounds = await page.locator("#regionalCanvas").boundingBox();
+  assert(bounds);
+  const confirm = page.locator("#confirmCitySite");
+  for (const [x, y] of [
+    [0.48, 0.5], [0.44, 0.4], [0.36, 0.5], [0.55, 0.38],
+    [0.5, 0.62], [0.58, 0.54], [0.33, 0.38],
+  ]) {
+    await page.mouse.click(bounds.x + bounds.width * x, bounds.y + bounds.height * y);
+    await page.waitForTimeout(300);
+    if (await confirm.isEnabled()) break;
+  }
+  assert(await confirm.isEnabled(), await page.locator("#foundingSiteStatus").textContent());
+  await confirm.click();
+  await page.waitForSelector("#regionalCanvas", { state: "hidden", timeout: 60000 });
   await setSimulationRate(page, 0);
-  await page.fill("#startingBudget", "500000");
-  await page.click("#foundSettlement");
   await page.waitForSelector("#directiveForm");
   await page.evaluate(() => {
     window.cashFeedbackObserved = [];
