@@ -344,6 +344,7 @@ export type ManagedCity = {
   sites: Site[];
   residents_by_site: number[];
   operating_jobs_by_site: number[];
+  road_access?: boolean[];
   maintenance_radius: number;
   areas: Area[];
   plans: ApprovedPlan[];

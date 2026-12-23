@@ -37,7 +37,7 @@ export function automaticPlacementState(city: ManagedCity) {
   const shortages = city.utilities.coverage.flatMap((service, id) =>
     service.power < service.power_demand || service.water < service.water_demand ?
       [`${id}:${service.power}/${service.power_demand}:${service.water}/${service.water_demand}`] : []);
-  return [vacant.join(","), reserved.join(","), city.serviced.join(","), city.urban?.revision,
+  return [vacant.join(","), reserved.join(","), city.serviced.join(","), city.road_modes.join(","), city.urban?.revision,
     city.utilities.power.capacity, city.utilities.water.capacity, shortages.join(","),
     city.terrain?.flooded.join(","), city.terrain?.closed.join(",")].join("|");
 }
@@ -304,8 +304,12 @@ export function automaticDistrict(city: ManagedCity, plan: QuickPlan, target: nu
         pressure[id] = city.residents_by_site[id] * Math.max(0, 100-city.services.fields[id].amenity);
     }
     let best = -1, bestScore = 0;
+    // Optional amenities serve existing neighborhoods. On mature maps the
+    // engine reports actual two-way access to each parcel entrance, so Auto
+    // can avoid repeatedly surveying disconnected vacant terrain.
+    const connected = service === "park" || service === "police" ? city.road_access : undefined;
     for (let id=0; id<eligible.length; id++) {
-      if (!eligible[id] || failedLots.has(id)) continue;
+      if (!eligible[id] || failedLots.has(id) || connected && !connected[id]) continue;
       const x=id%size, z=Math.floor(id/size);
       let score=0;
       for (let row=Math.max(0,z-6);row<=Math.min(size-1,z+6);row++) {

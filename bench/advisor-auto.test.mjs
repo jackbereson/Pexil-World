@@ -226,6 +226,32 @@ test("Auto surveys a different neighborhood after a rejected park proposal", () 
   assert.deepEqual(failures.areas("park", size, 40), []);
 });
 
+test("Mature-city optional amenities use real commissioned parcel entrances", () => {
+  const size = 128, edge = (1 - size / 2) * pitch;
+  const { run, directive } = cityWithFunds(2_000_000, size);
+  const starter = run.command({ command: "assess", directive: { ...directive, target: 48, starter_jobs: 32 } });
+  assert.deepEqual(starter.blockers, []);
+  run.command({ command: "approve", proposal: starter });
+  for (let day = 0; day < 12; day++) run.advance([44, 44, 240, 145], false, 3600);
+  const city = run.command({ command: "ui_state" });
+  assert.equal(city.road_access.length, size * size);
+  assert(city.road_access.some(Boolean));
+  assert(city.road_access.some(access => !access));
+  const whole = { id: "free-placement", name: "Entire city", polygon: rectangle(edge, edge, edge + size * pitch, edge + size * pitch) };
+  // Stress the survey with high demand near a disconnected vacant parcel.
+  const disconnected = 20 * size + 20;
+  assert.equal(city.road_access[disconnected], false);
+  city.residents_by_site[disconnected] = 1000;
+  city.services.fields[disconnected].satisfaction = 0;
+  const plan = { family: "service", service: "park", priority: 4 };
+  const selection = automaticDistrict(city, plan, 100, [], size, new Int32Array(0), whole);
+  assert(selection);
+  const center = Number(selection.area.id.split("-").at(-1));
+  assert.equal(city.road_access[center], true);
+  const proposal = run.command({ command: "assess", directive: { ...directive, area: selection.area, family: "service", service: "park", target: 100, starter_jobs: 0, priority: 4 } });
+  assert(canAutoApprove(city, proposal), proposal.blockers.join(" · "));
+});
+
 test("Auto places employment near occupied districts with unmet funded job capacity", () => {
   const { run, directive } = cityWithFunds(2_000_000);
   const city = run.command({ command: "ui_state" }), size = 32, edge = (1 - size / 2) * pitch;

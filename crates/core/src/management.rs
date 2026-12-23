@@ -2613,9 +2613,10 @@ impl City {
             .filter(|&site| self.utilities.coverage[site].supplied())
             .map(|site| self.job_capacity(site).saturating_sub(operating_jobs_by_site[site]))
             .sum();
+        let size = self.sites.len().isqrt();
         let mut value = serde_json::json!({
             "id": self.id, "name": self.name, "founded": self.founded, "greenfield": self.greenfield,
-            "size": self.sites.len().isqrt(), "territory": self.territory, "expansion": crate::territory::assessment(self,self.sites.len().isqrt()),
+            "size": size, "territory": self.territory, "expansion": crate::territory::assessment(self,size),
             "treasury": self.treasury, "committed": self.committed, "spent": self.spent, "revision": self.revision,
             "sites": self.sites, "areas": self.areas, "plans": self.plans, "serviced": self.serviced,
             "construction_shortfall": self.construction_shortfall(),
@@ -2635,6 +2636,17 @@ impl City {
         value["residents_by_site"] = serde_json::json!(residents_by_site);
         value["operating_jobs_by_site"] = serde_json::json!(operating_jobs_by_site);
         value["unfunded_private_jobs"] = serde_json::json!(unfunded_private_jobs);
+        // At mature territory, Auto locates optional neighborhood services
+        // on the existing street network. A vacant surveyed parcel alone
+        // does not establish an entrance on the commissioned topology.
+        if self.founded && self.greenfield && size >= 96 {
+            let net = self.surface_network(size);
+            let road_access: Vec<_> = (0..self.sites.len()).map(|site| {
+                net.nodes.get(self.site_node(site, size)).is_some_and(|node|
+                    !node.incoming.is_empty() && !node.outgoing.is_empty())
+            }).collect();
+            value["road_access"] = serde_json::json!(road_access);
+        }
         value
     }
     pub(crate) fn demolition_sites(&self) -> BTreeSet<usize> {
